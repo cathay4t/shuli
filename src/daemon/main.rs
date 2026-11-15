@@ -7,7 +7,7 @@ mod ipsec;
 
 use std::{collections::HashMap, path::Path, process::ExitCode};
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use tokio::{
     signal,
     signal::unix::{SignalKind, signal as unix_signal},
@@ -374,7 +374,7 @@ async fn run_wifi_interfaces(
 }
 
 /// Resolve the interface name.  `"any"` or absent picks the first
-/// available wifi interface via nispor.
+/// available wifi interface.
 async fn resolve_iface_name(
     interface: Option<&str>,
 ) -> Result<String, shuli_core::WifiError> {
@@ -383,20 +383,34 @@ async fn resolve_iface_name(
     {
         return Ok(name.to_string());
     }
-    // Find the first wifi interface.
-    let mut filter = nispor::NetStateFilter::minimum();
-    filter.iface = Some(nispor::NetStateIfaceFilter::minimum());
-    let np_state = nispor::NetState::retrieve_with_filter_async(&filter)
-        .await
-        .map_err(|e| {
-            shuli_core::WifiError::new(
-                shuli_core::ErrorKind::Nl80211,
-                format!("nispor: {e}"),
-            )
-        })?;
-    for np_iface in np_state.ifaces.values() {
-        if np_iface.iface_type == nispor::IfaceType::Wifi {
-            return Ok(np_iface.name.to_string());
+    let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| {
+        shuli_core::WifiError::new(
+            shuli_core::ErrorKind::Nl80211,
+            format!("rtnetlink: {e}"),
+        )
+    })?;
+    tokio::spawn(conn);
+    let mut links = handle.link().get().execute();
+    while let Some(link) = links.try_next().await.map_err(|e| {
+        shuli_core::WifiError::new(
+            shuli_core::ErrorKind::Nl80211,
+            format!("link get: {e}"),
+        )
+    })? {
+        let Some(name) = link.attributes.iter().find_map(|attr| match attr {
+            rtnetlink::packet_route::link::LinkAttribute::IfName(name) => {
+                Some(name)
+            }
+            _ => None,
+        }) else {
+            continue;
+        };
+        if std::path::Path::new("/sys/class/net")
+            .join(name)
+            .join("phy80211")
+            .exists()
+        {
+            return Ok(name.clone());
         }
     }
     Err(shuli_core::WifiError::new(

@@ -21,10 +21,7 @@ use netlink_packet_core::{
     NetlinkMessage, NetlinkPayload,
 };
 use netlink_packet_xfrm::{IPPROTO_ESP, XfrmMessage};
-use netlink_proto::{
-    ConnectionHandle,
-    sys::{SocketAddr, protocols::NETLINK_XFRM},
-};
+use netlink_proto::{ConnectionHandle, sys::SocketAddr};
 use tokio::task::JoinHandle;
 
 pub use self::{interface::XfrmInterface, monitor::XfrmEvent};
@@ -123,9 +120,9 @@ struct PolicyRecord {
 /// Async XFRM manager.
 pub struct XfrmManager {
     handle: ConnectionHandle<XfrmMessage>,
-    _conn_task: JoinHandle<()>,
+    _conn_task: JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
     rtnl: rtnetlink::Handle,
-    _rtnl_task: JoinHandle<()>,
+    _rtnl_task: JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
     monitor: Option<monitor::XfrmMonitor>,
     interfaces: HashMap<String, XfrmInterface>,
     sas: HashMap<SaRecord, ()>,
@@ -137,7 +134,7 @@ impl XfrmManager {
     pub async fn new() -> Result<Self, IpsecError> {
         let (conn, handle, _messages) = netlink_proto::new_connection::<
             XfrmMessage,
-        >(NETLINK_XFRM)
+        >(libc::NETLINK_XFRM as isize)
         .map_err(|e| IpsecError::new(IpsecErrorKind::Netlink, e.to_string()))?;
         let conn_task = tokio::spawn(conn);
 
@@ -570,6 +567,9 @@ async fn request_once(
         .map_err(|e| IpsecError::new(IpsecErrorKind::Netlink, e.to_string()))?;
     let mut responses = Vec::new();
     while let Some(message) = stream.next().await {
+        let message = message.map_err(|e| {
+            IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
+        })?;
         match message.payload {
             NetlinkPayload::Error(error) => {
                 if let Some(code) = error.code {

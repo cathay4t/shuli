@@ -27,7 +27,7 @@ futures.workspace = true
 log.workspace = true
 libc.workspace = true
 netlink-packet-core.workspace = true
-netlink-packet-xfrm = { path = "/home/fge/Source/netlink/netlink-packet-xfrm" }
+netlink-packet-xfrm.workspace = true
 netlink-proto.workspace = true
 netlink-sys.workspace = true
 rtnetlink.workspace = true

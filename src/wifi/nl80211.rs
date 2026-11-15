@@ -294,11 +294,7 @@ impl ShuliNl80211Connection {
         let mut msg = NetlinkMessage::from(GenlMessage::from_payload(nl_msg));
         msg.header.flags = NLM_F_REQUEST | NLM_F_ACK;
         let mut stream = self.handle.request(msg).await?;
-        while let Some(response) = stream
-            .try_next()
-            .await
-            .map_err(Nl80211Error::DecodeFailed)?
-        {
+        while let Some(response) = stream.try_next().await? {
             if let NetlinkPayload::Error(err) = response.payload {
                 return Err(Nl80211Error::NetlinkError(err));
             }

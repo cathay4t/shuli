@@ -34,7 +34,7 @@ use crate::{
     scan::{SecurityType, best_retry_candidate, format_ssids},
 };
 
-type Nl80211EventMsg = NetlinkMessage<genetlink::message::RawGenlMessage>;
+type Nl80211EventMsg = NetlinkMessage<genetlink::RawGenlMessage>;
 pub(crate) type WifiEventSender =
     futures::channel::mpsc::UnboundedSender<WifiEvent>;
 pub(crate) type WifiEventReceiver =

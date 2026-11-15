@@ -27,8 +27,8 @@
 
 use std::sync::LazyLock;
 
-use genetlink::message::map_to_rawgenlmsg;
-use netlink_packet_core::NetlinkMessage;
+use genetlink::RawGenlMessage;
+use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -48,6 +48,24 @@ use crate::{
 };
 
 static WIFI_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn map_to_rawgenlmsg(
+    msg: NetlinkMessage<GenlMessage<Nl80211Message>>,
+) -> NetlinkMessage<RawGenlMessage> {
+    let NetlinkMessage {
+        header, payload, ..
+    } = msg;
+    let payload = match payload {
+        NetlinkPayload::InnerMessage(genlmsg) => NetlinkPayload::InnerMessage(
+            RawGenlMessage::from_genlmsg(genlmsg)
+                .expect("serialize nl80211 message"),
+        ),
+        payload => {
+            panic!("unexpected non-payload netlink message: {payload:?}")
+        }
+    };
+    NetlinkMessage::new(header, payload)
+}
 
 /// Force the FullMAC CONNECT path on the mac80211 hwsim radio.
 fn force_fullmac(config: &mut WifiConfig, control_port: ControlPortMode) {

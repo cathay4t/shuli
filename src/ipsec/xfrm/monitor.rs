@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    os::fd::{FromRawFd, IntoRawFd},
-};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures::StreamExt;
 use netlink_packet_core::NetlinkPayload;
 use netlink_packet_xfrm::{XfrmMessage, constants::AF_INET};
-use netlink_proto::sys::protocols::NETLINK_XFRM;
-use netlink_sys::TokioSocket;
+use netlink_sys::{AsyncSocket, TokioSocket};
 
 use crate::error::{IpsecError, IpsecErrorKind};
 
@@ -47,16 +43,17 @@ pub(crate) struct XfrmMonitor {
         netlink_packet_core::NetlinkMessage<XfrmMessage>,
         netlink_proto::sys::SocketAddr,
     )>,
-    _task: tokio::task::JoinHandle<()>,
+    _task:
+        tokio::task::JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
 }
 
 impl XfrmMonitor {
     pub(crate) fn new() -> Result<Self, IpsecError> {
-        let mut socket =
-            netlink_sys::Socket::new(NETLINK_XFRM).map_err(|e| {
+        let socket =
+            TokioSocket::new(libc::NETLINK_XFRM as isize).map_err(|e| {
                 IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
             })?;
-        socket.bind_auto().map_err(|e| {
+        socket.socket_ref().bind_auto().map_err(|e| {
             IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
         })?;
         for group in [
@@ -66,14 +63,10 @@ impl XfrmMonitor {
             XFRMNLGRP_POLICY,
             XFRMNLGRP_REPORT,
         ] {
-            socket.add_membership(group).map_err(|e| {
+            socket.socket_ref().add_membership(group).map_err(|e| {
                 IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
             })?;
         }
-        let raw = socket.into_raw_fd();
-        // SAFETY: the fd is valid and ownership is transferred exactly
-        // once into TokioSocket.
-        let socket = unsafe { TokioSocket::from_raw_fd(raw) };
         let (connection, _handle, messages) =
             netlink_proto::from_socket_with_codec::<
                 XfrmMessage,
