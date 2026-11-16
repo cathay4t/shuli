@@ -9,7 +9,11 @@ use genetlink::RawGenlMessage;
 use netlink_packet_core::NetlinkMessage;
 use shuli_core::{
     ErrorKind, WifiError,
-    wifi_crypto::{handshake4::MicAlg, sae::SaeAuth},
+    wifi_crypto::{
+        handshake4::MicAlg,
+        owe::{OweAuth, find_owe_dh_element},
+        sae::SaeAuth,
+    },
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -589,7 +593,7 @@ impl ApDaemon {
             u16::from_le_bytes([raw[cap_offset], raw[cap_offset + 1]]);
         let listen_interval =
             u16::from_le_bytes([raw[listen_offset], raw[listen_offset + 1]]);
-        let _assoc_ies = &raw[24 + fixed_len..];
+        let assoc_ies = &raw[24 + fixed_len..];
         let resp_subtype = if reassoc {
             STYPE_REASSOC_RESP
         } else {
@@ -615,6 +619,61 @@ impl ApDaemon {
                 0,
                 true,
             ));
+        }
+        let mut extra_ies = Vec::new();
+        if psk_auth.is_none()
+            && self.bss[index].config.security.mode == SecurityMode::Owe
+        {
+            let Some(dh_data) = find_owe_dh_element(assoc_ies) else {
+                log::warn!(
+                    "OWE association from {} has no DH element",
+                    format_mac(sta)
+                );
+                let bss = &self.bss[index];
+                send_assoc_response(
+                    &mut self.handle,
+                    bss,
+                    sta,
+                    resp_subtype,
+                    capability,
+                    aid,
+                    1,
+                    &[],
+                )
+                .await?;
+                return Ok(());
+            };
+            let mut owe = OweAuth::new();
+            let ap_element = owe.build_dh_element();
+            if let Err(e) = owe.process_sta_dh_element(dh_data) {
+                log::warn!(
+                    "OWE DH exchange with {} failed: {e}",
+                    format_mac(sta)
+                );
+                let bss = &self.bss[index];
+                send_assoc_response(
+                    &mut self.handle,
+                    bss,
+                    sta,
+                    resp_subtype,
+                    capability,
+                    aid,
+                    1,
+                    &[],
+                )
+                .await?;
+                return Ok(());
+            }
+            if let Some(pmk) = owe.pmk() {
+                psk_auth = Some(wpa::PskAuth::from_parts(
+                    &self.bss[index].config,
+                    pmk,
+                    MicAlg::HmacSha256,
+                    0,
+                    true,
+                ));
+                extra_ies = ap_element;
+            }
         }
         if psk_auth.is_none() && !open {
             log::warn!(
@@ -677,7 +736,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(&self.bss[index].config.security),
             aid,
-            &[],
+            &extra_ies,
         );
         let mut frame = ies::mgmt_header(resp_subtype, sta, bssid, bssid);
         frame.extend_from_slice(&body);

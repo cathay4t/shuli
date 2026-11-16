@@ -139,6 +139,61 @@ impl OweAuth {
         Ok(())
     }
 
+    /// Process the STA's OWE DH Parameter Element during an AP-side
+    /// association (the AP is the responder). The PMK/PMKID use the
+    /// RFC 8110 order C (STA) || A (AP).
+    pub fn process_sta_dh_element(
+        &mut self,
+        dh_data: &[u8],
+    ) -> Result<(), WifiError> {
+        if dh_data.len() < 2 + P256_PUBKEY_LEN {
+            return Err(WifiError::new(
+                ErrorKind::AuthFailed,
+                format!("OWE DH element too short: {} bytes", dh_data.len()),
+            ));
+        }
+        let group = u16::from_le_bytes([dh_data[0], dh_data[1]]);
+        if group != GROUP_19 {
+            return Err(WifiError::new(
+                ErrorKind::AuthFailed,
+                format!("unsupported OWE group {group}"),
+            ));
+        }
+        let sta_pubkey_raw = &dh_data[2..2 + P256_PUBKEY_LEN];
+        let mut sec1 = vec![0x02u8];
+        sec1.extend_from_slice(sta_pubkey_raw);
+        let sta_pubkey = PublicKey::from_sec1_bytes(&sec1).map_err(|e| {
+            WifiError::new(
+                ErrorKind::AuthFailed,
+                format!("invalid OWE STA public key: {e}"),
+            )
+        })?;
+        let shared = diffie_hellman(
+            self.secret.to_nonzero_scalar(),
+            sta_pubkey.as_affine(),
+        );
+        let z = shared.raw_secret_bytes();
+        let mut salt = Vec::with_capacity(
+            sta_pubkey_raw.len() + self.our_pubkey_raw.len() + 2,
+        );
+        salt.extend_from_slice(sta_pubkey_raw); // C (STA)
+        salt.extend_from_slice(&self.our_pubkey_raw); // A (AP)
+        salt.extend_from_slice(&GROUP_19.to_le_bytes());
+        let prk = kdf::hkdf_extract_sha256(&salt, z.as_ref());
+        let mut pmk = [0u8; PMK_LEN];
+        kdf::hkdf_expand(&prk, b"OWE Key Generation", &mut pmk);
+        self.pmk = Some(pmk);
+        let mut hash_data =
+            Vec::with_capacity(sta_pubkey_raw.len() + self.our_pubkey_raw.len());
+        hash_data.extend_from_slice(sta_pubkey_raw);
+        hash_data.extend_from_slice(&self.our_pubkey_raw);
+        let hash = Sha256::digest(&hash_data);
+        let mut pmkid = [0u8; 16];
+        pmkid.copy_from_slice(&hash[..16]);
+        self.pmkid = Some(pmkid);
+        Ok(())
+    }
+
     pub fn pmk(&self) -> Option<[u8; PMK_LEN]> {
         self.pmk
     }

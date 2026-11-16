@@ -718,6 +718,17 @@ fn sae_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI", sae_security())
 }
 
+fn owe_ap_config() -> ApConfig {
+    security_ap_config(
+        "Test-WIFI-OWE",
+        SecurityConfig {
+            mode: SecurityMode::Owe,
+            pmf: Pmf::Required,
+            ..Default::default()
+        },
+    )
+}
+
 fn sae_anti_clogging_ap_config() -> ApConfig {
     let mut security = sae_security();
     security.anti_clogging_threshold = Some(0);
@@ -926,6 +937,31 @@ async fn wifi_client_open_connect() {
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_owe_connect() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_owe_connect: test binary not running as \
+             root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(owe_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-OWE", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4715,7 +4751,7 @@ async fn wifi_client_fullmac_rejects_owe() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OWE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-OWE", None);
