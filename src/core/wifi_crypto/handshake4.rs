@@ -691,6 +691,27 @@ pub fn aes_cmac(
     Ok(mic)
 }
 
+/// AES Key Wrap (RFC 3394 / NIST SP 800-38F) for GTK delivery in the
+/// AP's 4-way handshake Message 3. The plaintext must be a multiple of 8
+/// octets (callers pad with `0xdd` first, like hostapd).
+pub fn aes_key_wrap(
+    kek_bytes: &[u8; KEK_LEN],
+    plain: &[u8],
+) -> Result<Vec<u8>, WifiError> {
+    if plain.is_empty() || !plain.len().is_multiple_of(8) {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            "invalid key-wrap plaintext length",
+        ));
+    }
+    let mut out = vec![0u8; plain.len() + 8];
+    let kek = KwAes128::new(&(*kek_bytes).into());
+    kek.wrap_key(plain, &mut out).map_err(|e| {
+        WifiError::new(ErrorKind::HandshakeFailed, format!("key wrap: {e}"))
+    })?;
+    Ok(out)
+}
+
 /// AES Key Unwrap (RFC 3394 / NIST SP 800-38F) for GTK extraction.
 pub fn aes_key_unwrap(
     kek_bytes: &[u8; KEK_LEN],

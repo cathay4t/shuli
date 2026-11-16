@@ -2,12 +2,13 @@
 
 //! Beacon/probe/association information element construction.
 
-use crate::config::{BssConfig, SecurityMode};
+use crate::config::{BssConfig, Cipher, Pmf, SecurityMode};
 
 pub(crate) const EID_SSID: u8 = 0;
 pub(crate) const EID_SUPPORTED_RATES: u8 = 1;
 pub(crate) const EID_DS_PARAM: u8 = 3;
 pub(crate) const EID_ERP: u8 = 42;
+pub(crate) const EID_RSN: u8 = 48;
 pub(crate) const EID_EXT_SUPPORTED_RATES: u8 = 50;
 pub(crate) const EID_EXT_CAPAB: u8 = 127;
 
@@ -79,6 +80,65 @@ pub(crate) fn beacon_head(
     out
 }
 
+fn cipher_selector(cipher: Cipher) -> [u8; 4] {
+    let suite = match cipher {
+        Cipher::Ccmp128 => 4,
+        Cipher::Tkip => 2,
+        Cipher::BipCmac128 => 6,
+        Cipher::BipGmac256 => 12,
+    };
+    [0x00, 0x0f, 0xac, suite]
+}
+
+fn akm_selector(mode: SecurityMode) -> [u8; 4] {
+    let suite = match mode {
+        SecurityMode::Open => 0,
+        SecurityMode::Wpa2Psk => 2,
+        SecurityMode::Wpa2PskSha256 => 6,
+        SecurityMode::Sae => 8,
+        SecurityMode::Owe => 18,
+        SecurityMode::Wpa2Eap => 1,
+        SecurityMode::Wpa3Eap => 5,
+        SecurityMode::FtPsk => 4,
+        SecurityMode::FtSae => 9,
+    };
+    [0x00, 0x0f, 0xac, suite]
+}
+
+/// RSN element for the BSS, or `None` for an open network.
+pub(crate) fn rsne(bss: &BssConfig) -> Option<Vec<u8>> {
+    let security = &bss.security;
+    if security.mode == SecurityMode::Open {
+        return None;
+    }
+    let mut body = Vec::new();
+    body.extend_from_slice(&1u16.to_le_bytes()); // RSN version 1
+    body.extend_from_slice(&cipher_selector(security.group_cipher));
+    body.extend_from_slice(&1u16.to_le_bytes()); // pairwise count
+    body.extend_from_slice(&cipher_selector(security.pairwise_cipher));
+    body.extend_from_slice(&1u16.to_le_bytes()); // AKM count
+    body.extend_from_slice(&akm_selector(security.mode));
+    let mut capabilities = 0u16;
+    if security.pmf != Pmf::Disabled
+        || security.mode == SecurityMode::Sae
+        || security.mode == SecurityMode::Owe
+    {
+        capabilities |= 0x0080; // MFPC
+    }
+    if security.pmf == Pmf::Required
+        || security.mode == SecurityMode::Sae
+        || security.mode == SecurityMode::Owe
+    {
+        capabilities |= 0x0040; // MFPR
+    }
+    body.extend_from_slice(&capabilities.to_le_bytes());
+    if capabilities & 0x0080 != 0 {
+        body.extend_from_slice(&cipher_selector(security.group_mgmt_cipher));
+    }
+    body.extend_from_slice(&0u16.to_le_bytes()); // PMKID count
+    Some(ie(EID_RSN, &body))
+}
+
 /// IEs shared by beacon, probe response and association response frames.
 pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
     let mut out = Vec::new();
@@ -86,6 +146,9 @@ pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
     out.extend_from_slice(&supported_rates_ies());
     out.extend_from_slice(&ds_ie(channel));
     out.extend_from_slice(&erp_ie());
+    if let Some(rsne) = rsne(bss) {
+        out.extend_from_slice(&rsne);
+    }
     if bss.bss_transition || bss.rrm_neighbor_report {
         out.extend_from_slice(&extended_capabilities(
             bss.bss_transition,

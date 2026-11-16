@@ -27,6 +27,8 @@ netlink-sys.workspace = true
 serde.workspace = true
 rmsd_yaml.workspace = true
 libc.workspace = true
+getrandom.workspace = true
+subtle.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

@@ -360,3 +360,63 @@ pub(crate) async fn add_station(
         Err(e) => Err(e),
     }
 }
+
+/// Install the pairwise transient key (PTK) for a station.
+pub(crate) async fn install_ptk(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    mac: [u8; 6],
+    tk: &[u8],
+) -> Result<(), WifiError> {
+    let attrs =
+        wl_nl80211::Nl80211Key::new_ptk(if_index, mac, tk.to_vec()).build();
+    drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+/// Install the group temporal key (GTK).
+pub(crate) async fn install_gtk(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    gtk: &[u8],
+    index: u8,
+) -> Result<(), WifiError> {
+    let attrs =
+        wl_nl80211::Nl80211Key::new_gtk(if_index, gtk.to_vec(), index).build();
+    drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+/// Install the integrity group temporal key (IGTK) with `cipher`.
+pub(crate) async fn install_igtk(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    igtk: &[u8],
+    index: u8,
+    cipher: wl_nl80211::Ieee80211CipherSuite,
+) -> Result<(), WifiError> {
+    use wl_nl80211::{Nl80211Key, Nl80211KeyType};
+    let attrs = Nl80211Key::new(if_index)
+        .key_data(igtk.to_vec())
+        .key_index(index)
+        .cipher(cipher)
+        .seq(vec![0u8; 6])
+        .key_type(Nl80211KeyType::Group)
+        .default_mgmt(true)
+        .build();
+    drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+/// Authorize a station after the 4-way handshake.
+pub(crate) async fn set_station_authorized(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    mac: [u8; 6],
+) -> Result<(), WifiError> {
+    use wl_nl80211::{Nl80211StationFlagUpdate, Nl80211StationSet};
+
+    let flags = Nl80211StationFlagUpdate {
+        mask: wl_nl80211::Nl80211StationFlags::Authorized,
+        set: wl_nl80211::Nl80211StationFlags::Authorized,
+    };
+    let attrs = Nl80211StationSet::new(if_index, mac).flags2(flags).build();
+    drain(handle.station_set(attrs).execute().await).await
+}

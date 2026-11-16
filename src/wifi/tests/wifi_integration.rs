@@ -34,7 +34,9 @@ use std::{
 use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
-use shuli_ap::{ApConfig, BssConfig, RadioConfig};
+use shuli_ap::{
+    ApConfig, BssConfig, Pmf, RadioConfig, SecurityConfig, SecurityMode,
+};
 use tokio::sync::Mutex;
 use wl_nl80211::{
     Ieee80211EapolKeyFrame, Ieee80211ReasonCode, Ieee80211StatusCode,
@@ -211,9 +213,19 @@ impl WifiTestEnv {
     }
 
     /// Provision the radios/netns and start `shuli-apd` with `config`.
-    fn setup_ap(mut config: ApConfig) -> Self {
-        let mut env = Self::provision_with_radios(2);
+    fn setup_ap(config: ApConfig) -> Self {
+        Self::setup_ap_with_radios(config, 2)
+    }
+
+    /// Like [`setup_ap`](Self::setup_ap) with a configurable radio count.
+    fn setup_ap_with_radios(mut config: ApConfig, radios: u32) -> Self {
+        let ssid = config.radios[0].bss[0].ssid.clone();
+        let mut env = Self::provision_with_radios(radios);
         env.start_apd(&mut config);
+        if radios >= 3 {
+            sh_ok(&format!("ip link set {TEST_NIC2} up"));
+            wait_for_ssid_on(TEST_NIC2, &ssid);
+        }
         env
     }
 
@@ -614,11 +626,6 @@ fn write_test_certs() {
         .expect("write eap_user_file");
 }
 
-/// Run `hostapd_cli` against the test AP inside the test netns.
-fn hostapd_cli(args: &str) {
-    hostapd_cli_if(AP_NIC, args);
-}
-
 /// The hostapd/hostapd_cli binaries to use: prefer a locally built
 /// copy in /usr/local/bin (the tests need CONFIG_WNM_AP + CONFIG_IEEE80211R
 /// for the roaming tests, which distro packages may lack), and fall
@@ -667,12 +674,41 @@ fn apd_bin() -> PathBuf {
     BIN.clone()
 }
 
-/// Wait until the AP's SSID is visible in a scan from the STA radio.
-fn wait_for_ssid(ssid: &str) {
+/// Path to the `shuli-apctl` binary.
+fn apctl_bin() -> PathBuf {
+    static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
+        if let Ok(path) = std::env::var("SHULI_APCTL_BIN") {
+            return PathBuf::from(path);
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target");
+        for profile in ["debug", "release"] {
+            let candidate = root.join(profile).join("shuli-apctl");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+        let _ = apd_bin();
+        root.join("debug").join("shuli-apctl")
+    });
+    BIN.clone()
+}
+
+/// Run one control command against the test AP daemon.
+fn ap_cli(args: &str) {
+    let bin = apctl_bin();
+    sh_ok(&format!(
+        "{} -p /tmp/shuli_rs_test_apd.sock {args}",
+        bin.display()
+    ));
+}
+
+/// Wait until the AP's SSID is visible in a scan from `iface`.
+fn wait_for_ssid_on(iface: &str, ssid: &str) {
     for _ in 0..20 {
         let output = Command::new("bash")
             .arg("-c")
-            .arg(format!("iw dev {TEST_NIC} scan | grep -q 'SSID: {ssid}'"))
+            .arg(format!("iw dev {iface} scan | grep -q 'SSID: {ssid}'"))
             .output()
             .expect("scan for AP");
         if output.status.success() {
@@ -682,7 +718,12 @@ fn wait_for_ssid(ssid: &str) {
     }
     let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
         .unwrap_or_default();
-    panic!("AP SSID {ssid} never appeared in a scan:\n{log}");
+    panic!("AP SSID {ssid} never appeared in a scan on {iface}:\n{log}");
+}
+
+/// Wait until the AP's SSID is visible in a scan from the STA radio.
+fn wait_for_ssid(ssid: &str) {
+    wait_for_ssid_on(TEST_NIC, ssid);
 }
 
 /// Synchronously send one control command to the AP daemon.
@@ -715,6 +756,86 @@ fn open_ap_config(ssid: &str) -> ApConfig {
             ..Default::default()
         }],
     }
+}
+
+/// WPA2-PSK BSS configuration used by the PSK connect/roam tests.
+fn psk_ap_config(
+    ssid: &str,
+    passphrase: &str,
+    mode: SecurityMode,
+    pmf: Pmf,
+    bss_transition: bool,
+    rrm: bool,
+) -> ApConfig {
+    let mut bss = BssConfig::new(ssid);
+    bss.security = SecurityConfig {
+        mode,
+        passphrase: Some(passphrase.to_string()),
+        pmf,
+        ..Default::default()
+    };
+    if bss_transition {
+        bss = bss.with_bss_transition();
+    }
+    if rrm {
+        bss = bss.with_rrm_neighbor_report();
+    }
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![bss],
+            ..Default::default()
+        }],
+    }
+}
+
+fn base_psk_ap_config() -> ApConfig {
+    psk_ap_config(
+        "Test-WIFI-PSK",
+        "12345678",
+        SecurityMode::Wpa2Psk,
+        Pmf::Disabled,
+        true,
+        true,
+    )
+}
+
+fn pmf_psk_ap_config() -> ApConfig {
+    psk_ap_config(
+        "Test-WIFI-PSK",
+        "12345678",
+        SecurityMode::Wpa2Psk,
+        Pmf::Optional,
+        false,
+        false,
+    )
+}
+
+fn sha256_psk_ap_config() -> ApConfig {
+    psk_ap_config(
+        "Test-WIFI-PSK-SHA256",
+        "12345678",
+        SecurityMode::Wpa2PskSha256,
+        Pmf::Disabled,
+        false,
+        false,
+    )
+}
+
+fn tkip_ap_config() -> ApConfig {
+    let mut config = psk_ap_config(
+        "Test-WIFI-TKIP",
+        "12345678",
+        SecurityMode::Wpa2Psk,
+        Pmf::Disabled,
+        false,
+        false,
+    );
+    config.radios[0].bss[0].security.group_cipher = shuli_ap::Cipher::Tkip;
+    config
 }
 
 /// Run `hostapd_cli` against a specific BSS interface (multi-BSS setups).
@@ -898,7 +1019,7 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(TKIP_GROUP_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(tkip_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-TKIP", Some("12345678"));
@@ -1088,7 +1209,7 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -1401,7 +1522,7 @@ async fn wifi_client_sae_bip_gmac256() {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(":");
-    hostapd_cli(&format!("SA_QUERY {sta_mac}"));
+    ap_cli(&format!("SA_QUERY {sta_mac}"));
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(4);
     while tokio::time::Instant::now() < deadline {
@@ -1609,7 +1730,7 @@ async fn wifi_client_sae_pmf_sa_query() {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(":");
-    hostapd_cli(&format!("SA_QUERY {sta_mac}"));
+    ap_cli(&format!("SA_QUERY {sta_mac}"));
 
     // hostapd disassociates a STA that does not answer the SA Query
     // within ~2s (response timeout + retries). Keep the client pumping
@@ -1661,7 +1782,7 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_PMF_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(pmf_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -1692,7 +1813,7 @@ async fn wifi_client_wpa2_psk_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -1753,7 +1874,7 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup_with_radios(WPA2_PSK_HOSTAPD_CONF, 3);
+    let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -1854,7 +1975,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("wrong-password"));
@@ -1886,7 +2007,7 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_SHA256_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sha256_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK-SHA256", Some("12345678"));
@@ -2097,7 +2218,7 @@ async fn wifi_client_wpa3_eap_connect() {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(":");
-    hostapd_cli(&format!("SA_QUERY {sta_mac}"));
+    ap_cli(&format!("SA_QUERY {sta_mac}"));
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(4);
     while tokio::time::Instant::now() < deadline {
@@ -2212,7 +2333,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
     // A recoverable AP-reported reason (4, disassoc due to inactivity)
     // must take wpa_supplicant's same-BSS fast path: re-authenticate
     // directly with the cached PMKID, without scanning.
-    hostapd_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
+    ap_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
 
     // Disconnect event -> Failed -> direct re-authentication to the
     // same BSS -> PMKSA-cached association. A scan would mean the
@@ -2390,7 +2511,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
 
     // The AP forgets the PMKSA; the next PMKID-based association is
     // rejected with WLAN_STATUS_INVALID_PMKID.
-    hostapd_cli("PMKSA_FLUSH");
+    ap_cli("PMKSA_FLUSH");
 
     let sta_mac = client
         .ifaces
@@ -2404,7 +2525,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(":");
-    hostapd_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
+    ap_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
 
     // Rejection -> drop the stale PMKSA -> full SAE -> connected. The
     // old behaviour waited out the 15 s attempt timeout, retried the
@@ -2475,7 +2596,7 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -2540,7 +2661,7 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
         .join(":");
     // A non-recoverable AP-reported reason (1, unspecified) must take
     // the scan path: look for an alternative BSS or configured SSID.
-    hostapd_cli(&format!("DISASSOCIATE {sta_mac} reason=1"));
+    ap_cli(&format!("DISASSOCIATE {sta_mac} reason=1"));
 
     // Disconnect event -> immediate scan (for an alternative BSS/SSID)
     // -> PMKSA-cached association. The old 10 s scan-retry backoff would
@@ -2916,7 +3037,7 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -2944,8 +3065,8 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
     // Recoverable AP-initiated disconnect, then take the AP off the air
     // before the client processes the event: the direct same-BSS
     // re-authentication has to fail.
-    hostapd_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
-    hostapd_cli("DISABLE");
+    ap_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
+    ap_cli("DISABLE");
 
     let mut saw_auth = false;
     let mut saw_scan = false;
@@ -3166,7 +3287,7 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -3180,7 +3301,7 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
     drain_pending_events(&mut client).await;
 
     // Every AP goes off the air.
-    hostapd_cli("DISABLE");
+    ap_cli("DISABLE");
 
     // Simulate the state right after the only BSS of the configured
     // SSID rejected the connection attempt: the kernel association is
@@ -3836,7 +3957,8 @@ async fn wifi_client_roam_scan_stays_connected() {
     }
     let _guard = WIFI_LOCK.lock().await;
     // Single-BSS AP: a roam scan can never find a better candidate, so it
-    // must decide to stay.
+    // must decide to stay. This test needs hostapd's 802.11k Neighbor
+    // Report responder until the AP's RRM action-frame handling lands.
     let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3993,7 +4115,7 @@ async fn wifi_client_disconnect_during_roam_scan_reconnects() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -4499,7 +4621,7 @@ async fn wifi_client_fullmac_wpa2_psk_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -4528,7 +4650,7 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));

@@ -14,14 +14,16 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use wl_nl80211::{
-    Nl80211Attr, Nl80211AuthType, Nl80211Event, Nl80211Handle, Nl80211StartAp,
-    Nl80211StopAp,
+    Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
+    Nl80211Event, Nl80211Handle, Nl80211StartAp, Nl80211StopAp,
+    Nl80211WpaVersions,
 };
 
 use crate::{
     config::{ApConfig, BssConfig, RadioConfig, SecurityMode},
     control::{ApControlRequest, ApControlResponse, format_mac},
-    ies, nl,
+    eapol::{EapolFrame, RawEapol},
+    ies, nl, wpa,
 };
 
 const BEACON_INTERVAL: u16 = 100;
@@ -51,6 +53,7 @@ struct RadioRuntime {
 
 struct Station {
     aid: u16,
+    wpa: Option<wpa::StaHandshake>,
 }
 
 struct BssRuntime {
@@ -64,6 +67,8 @@ struct BssRuntime {
     running: bool,
     next_aid: u16,
     stations: HashMap<[u8; 6], Station>,
+    psk_auth: Option<wpa::PskAuth>,
+    eapol: Option<RawEapol>,
 }
 
 impl BssRuntime {
@@ -97,6 +102,7 @@ pub struct ApDaemon {
     )>,
     bss: Vec<BssRuntime>,
     control_rx: mpsc::UnboundedReceiver<ControlCall>,
+    eapol_rx: mpsc::UnboundedReceiver<EapolFrame>,
     control_path: PathBuf,
 }
 
@@ -114,6 +120,7 @@ impl ApDaemon {
             })?;
         tokio::spawn(conn);
 
+        let (eapol_tx, eapol_rx) = mpsc::unbounded_channel();
         let mut radios = Vec::new();
         let mut bss = Vec::new();
         for (radio_index, radio) in config.radios.iter().enumerate() {
@@ -146,8 +153,15 @@ impl ApDaemon {
                 channel: radio.channel,
                 freq,
             });
-            prepare_bsses(&mut handle, &radios, radio, radio_index, &mut bss)
-                .await?;
+            prepare_bsses(
+                &mut handle,
+                &radios,
+                radio,
+                radio_index,
+                &mut bss,
+                &eapol_tx,
+            )
+            .await?;
         }
 
         for bss in &mut bss {
@@ -178,6 +192,7 @@ impl ApDaemon {
             event_rx,
             bss,
             control_rx,
+            eapol_rx,
             control_path,
         })
     }
@@ -195,6 +210,11 @@ impl ApDaemon {
                     };
                     if let Some(event) = Nl80211Event::parse(msg) {
                         self.handle_event(event).await?;
+                    }
+                }
+                frame = self.eapol_rx.recv() => {
+                    if let Some(frame) = frame {
+                        self.handle_eapol(frame).await?;
                     }
                 }
                 call = self.control_rx.recv() => {
@@ -342,27 +362,26 @@ impl ApDaemon {
         let listen_interval =
             u16::from_le_bytes([raw[listen_offset], raw[listen_offset + 1]]);
         let _assoc_ies = &raw[24 + fixed_len..];
-        let (aid, open, mfp) = {
+        let resp_subtype = if reassoc {
+            STYPE_REASSOC_RESP
+        } else {
+            STYPE_ASSOC_RESP
+        };
+        let (aid, psk_auth, open) = {
             let bss = &mut self.bss[index];
             (
                 bss.aid(),
+                bss.psk_auth.clone(),
                 bss.config.security.mode == SecurityMode::Open,
-                bss.config.security.mode != SecurityMode::Open
-                    && bss.config.security.pmf != crate::config::Pmf::Disabled,
             )
         };
-        if !open {
+        if psk_auth.is_none() && !open {
             log::warn!(
                 "dropping association from {}: security mode {:?} is not \
                  implemented yet",
                 format_mac(sta),
                 self.bss[index].config.security.mode
             );
-            let resp_subtype = if subtype == STYPE_REASSOC_REQ {
-                STYPE_REASSOC_RESP
-            } else {
-                STYPE_ASSOC_RESP
-            };
             let bss = &self.bss[index];
             send_assoc_response(
                 &mut self.handle,
@@ -380,7 +399,8 @@ impl ApDaemon {
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         let freq = self.bss[index].freq;
-        let extra_ies = Vec::new();
+        let mfp = psk_auth.as_ref().is_some_and(|auth| auth.mfp);
+        let authorized = open;
         if let Err(e) = nl::add_station(
             &mut self.handle,
             if_index,
@@ -389,7 +409,7 @@ impl ApDaemon {
             capability,
             listen_interval,
             true,
-            true,
+            authorized,
             mfp,
         )
         .await
@@ -400,11 +420,6 @@ impl ApDaemon {
                 self.bss[index].iface
             );
             let bss = &self.bss[index];
-            let resp_subtype = if subtype == STYPE_REASSOC_REQ {
-                STYPE_REASSOC_RESP
-            } else {
-                STYPE_ASSOC_RESP
-            };
             send_assoc_response(
                 &mut self.handle,
                 bss,
@@ -418,26 +433,163 @@ impl ApDaemon {
             .await?;
             return Ok(());
         }
-        let resp_subtype = if subtype == STYPE_REASSOC_REQ {
-            STYPE_REASSOC_RESP
-        } else {
-            STYPE_ASSOC_RESP
-        };
         let body = ies::assoc_resp_body(
             ies::capability_info(&self.bss[index].config.security),
             aid,
-            &extra_ies,
+            &[],
         );
         let mut frame = ies::mgmt_header(resp_subtype, sta, bssid, bssid);
         frame.extend_from_slice(&body);
         nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
-        self.bss[index].stations.insert(sta, Station { aid });
+
+        let wpa_state = if let Some(auth) = psk_auth {
+            let handshake = wpa::StaHandshake::new(&auth, bssid, sta)?;
+            let msg1 = handshake.msg1.clone();
+            if let Some(socket) = &self.bss[index].eapol {
+                socket.send(sta, &msg1)?;
+            }
+            Some(handshake)
+        } else {
+            None
+        };
+        self.bss[index].stations.insert(
+            sta,
+            Station {
+                aid,
+                wpa: wpa_state,
+            },
+        );
         log::info!(
             "{}: station {} associated (AID {})",
             self.bss[index].iface,
             format_mac(sta),
             aid
         );
+        Ok(())
+    }
+
+    async fn handle_eapol(
+        &mut self,
+        frame: EapolFrame,
+    ) -> Result<(), WifiError> {
+        log::debug!(
+            "EAPOL event if={} src={:02x?} len={}",
+            frame.if_index,
+            frame.src,
+            frame.payload.len()
+        );
+        let Some(index) =
+            self.bss.iter().position(|b| b.if_index == frame.if_index)
+        else {
+            return Ok(());
+        };
+        let Some(auth) = self.bss[index].psk_auth.clone() else {
+            return Ok(());
+        };
+        let Some(key) = wpa::parse_key_frame(&frame.payload) else {
+            return Ok(());
+        };
+        let if_index = self.bss[index].if_index;
+        let bssid = self.bss[index].bssid;
+        let sta = frame.src;
+        if wpa::is_msg2(&key) {
+            let (msg3, tk, keys_installed) = {
+                let Some(station) = self.bss[index].stations.get_mut(&sta)
+                else {
+                    return Ok(());
+                };
+                let Some(state) = station.wpa.as_mut() else {
+                    return Ok(());
+                };
+                let msg3 =
+                    match wpa::process_msg2(&auth, state, bssid, sta, &key) {
+                        Ok(msg3) => msg3,
+                        Err(e) => {
+                            log::warn!(
+                                "4-way Message 2 from {} rejected: {e}",
+                                format_mac(sta)
+                            );
+                            return Ok(());
+                        }
+                    };
+                (msg3, state.tk(), state.keys_installed)
+            };
+            // Send Message 3 before installing the PTK: installing the
+            // pairwise key first would make mac80211 encrypt the EAPOL
+            // frame, and the supplicant's raw control-port socket cannot
+            // decrypt it.
+            if let Some(socket) = &self.bss[index].eapol {
+                socket.send(sta, &msg3)?;
+            }
+            if !keys_installed {
+                if let Some(tk) = tk {
+                    nl::install_ptk(&mut self.handle, if_index, sta, &tk)
+                        .await?;
+                    nl::install_gtk(
+                        &mut self.handle,
+                        if_index,
+                        &auth.group.gtk,
+                        auth.group.gtk_index,
+                    )
+                    .await?;
+                    if auth.mfp {
+                        nl::install_igtk(
+                            &mut self.handle,
+                            if_index,
+                            &auth.group.igtk,
+                            auth.group.igtk_index,
+                            match self.bss[index]
+                                .config
+                                .security
+                                .group_mgmt_cipher
+                            {
+                                crate::config::Cipher::BipGmac256 => {
+                                    wl_nl80211::Ieee80211CipherSuite::BipGmac256
+                                }
+                                _ => {
+                                    wl_nl80211::Ieee80211CipherSuite::BipCmac128
+                                }
+                            },
+                        )
+                        .await?;
+                    }
+                }
+                if let Some(station) = self.bss[index].stations.get_mut(&sta)
+                    && let Some(state) = station.wpa.as_mut()
+                {
+                    state.keys_installed = true;
+                }
+            }
+        } else if wpa::is_msg4(&key) {
+            let authorized = {
+                let Some(station) = self.bss[index].stations.get_mut(&sta)
+                else {
+                    return Ok(());
+                };
+                let Some(state) = station.wpa.as_mut() else {
+                    return Ok(());
+                };
+                match wpa::process_msg4(&auth, state, &key) {
+                    Ok(authorized) => authorized,
+                    Err(e) => {
+                        log::warn!(
+                            "4-way Message 4 from {} rejected: {e}",
+                            format_mac(sta)
+                        );
+                        return Ok(());
+                    }
+                }
+            };
+            if authorized {
+                nl::set_station_authorized(&mut self.handle, if_index, sta)
+                    .await?;
+                log::info!(
+                    "{}: station {} authorized",
+                    self.bss[index].iface,
+                    format_mac(sta)
+                );
+            }
+        }
         Ok(())
     }
 
@@ -565,6 +717,7 @@ async fn prepare_bsses(
     radio: &RadioConfig,
     radio_index: usize,
     bsses: &mut Vec<BssRuntime>,
+    eapol_tx: &mpsc::UnboundedSender<EapolFrame>,
 ) -> Result<(), WifiError> {
     let _ = radio_index;
     let rt = &radios[radio_index];
@@ -627,6 +780,14 @@ async fn prepare_bsses(
                 format!("registering frames on {iface}: {}", e.msg),
             )
         })?;
+        let psk_auth = wpa::PskAuth::from_bss(bss);
+        let eapol = if psk_auth.is_some() {
+            let socket = RawEapol::open(if_index)?;
+            socket.spawn_reader(eapol_tx.clone());
+            Some(socket)
+        } else {
+            None
+        };
         bsses.push(BssRuntime {
             config: bss.clone(),
             iface,
@@ -638,6 +799,8 @@ async fn prepare_bsses(
             running: false,
             next_aid: 1,
             stations: HashMap::new(),
+            psk_auth,
+            eapol,
         });
     }
     Ok(())
@@ -734,6 +897,29 @@ async fn register_frames(
     Ok(())
 }
 
+fn cipher_suite(cipher: crate::config::Cipher) -> Ieee80211CipherSuite {
+    match cipher {
+        crate::config::Cipher::Ccmp128 => Ieee80211CipherSuite::Ccmp128,
+        crate::config::Cipher::Tkip => Ieee80211CipherSuite::Tkip,
+        crate::config::Cipher::BipCmac128 => Ieee80211CipherSuite::BipCmac128,
+        crate::config::Cipher::BipGmac256 => Ieee80211CipherSuite::BipGmac256,
+    }
+}
+
+fn akm_suite(mode: SecurityMode) -> Ieee80211AkmSuite {
+    match mode {
+        SecurityMode::Open => Ieee80211AkmSuite::Psk,
+        SecurityMode::Wpa2Psk => Ieee80211AkmSuite::Psk,
+        SecurityMode::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
+        SecurityMode::Sae => Ieee80211AkmSuite::Sae,
+        SecurityMode::Owe => Ieee80211AkmSuite::Owe,
+        SecurityMode::Wpa2Eap => Ieee80211AkmSuite::Ieee8021x,
+        SecurityMode::Wpa3Eap => Ieee80211AkmSuite::Ieee8021xSha256,
+        SecurityMode::FtPsk => Ieee80211AkmSuite::FtPsk,
+        SecurityMode::FtSae => Ieee80211AkmSuite::FtSae,
+    }
+}
+
 async fn start_bss(
     handle: &mut Nl80211Handle,
     bss: &mut BssRuntime,
@@ -746,7 +932,7 @@ async fn start_bss(
     } else {
         wl_nl80211::NL80211_HIDDEN_SSID_NOT_IN_USE
     };
-    let attrs = Nl80211StartAp::new(bss.if_index)
+    let mut attrs = Nl80211StartAp::new(bss.if_index)
         .frequency(bss.freq)
         .beacon_interval(BEACON_INTERVAL as u32)
         .dtim_period(DTIM_PERIOD)
@@ -756,9 +942,19 @@ async fn start_bss(
         .hidden_ssid(hidden)
         .privacy(bss.config.security.mode != SecurityMode::Open)
         .auth_type(Nl80211AuthType::OpenSystem)
+        .control_port(netlink_packet_core::EthernetProtocol::Pae)
         .ie_probe_resp(all_ies.clone())
-        .ie_assoc_resp(all_ies)
-        .build();
+        .ie_assoc_resp(all_ies);
+    if bss.config.security.mode != SecurityMode::Open {
+        attrs = attrs
+            .wpa_versions(Nl80211WpaVersions::WPA2)
+            .akm_suites(vec![akm_suite(bss.config.security.mode)])
+            .ciphers_pairwise(vec![cipher_suite(
+                bss.config.security.pairwise_cipher,
+            )])
+            .cipher_group(cipher_suite(bss.config.security.group_cipher));
+    }
+    let attrs = attrs.build();
     log::debug!(
         "starting AP on {} (ifindex {}, freq {})",
         bss.iface,

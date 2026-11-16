@@ -9,8 +9,10 @@
 mod ap;
 mod config;
 mod control;
+mod eapol;
 mod ies;
 mod nl;
+mod wpa;
 
 pub use self::{
     ap::{ApDaemon, run_daemon},
