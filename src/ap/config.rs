@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `shuli-apd` configuration.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use shuli_core::{ErrorKind, WifiError};
+
+/// Top-level daemon configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApConfig {
+    /// Unix domain socket used by `shuli-apctl`.
+    #[serde(default)]
+    pub control_socket: Option<PathBuf>,
+    /// One entry per wiphy AP radio.
+    #[serde(default)]
+    pub radios: Vec<RadioConfig>,
+}
+
+/// One AP radio (wiphy) and its BSSes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioConfig {
+    /// Wiphy name, e.g. `phy1`.
+    #[serde(default)]
+    pub phy: Option<String>,
+    /// Primary interface name. Created on the wiphy when it does not exist.
+    #[serde(default)]
+    pub interface: Option<String>,
+    /// Primary channel number.
+    #[serde(default = "default_channel")]
+    pub channel: u32,
+    /// `a`, `b`, or `g`.
+    #[serde(default = "default_hw_mode")]
+    pub hw_mode: String,
+    /// Regulatory country code (optional).
+    #[serde(default)]
+    pub country: Option<String>,
+    /// BSSes served by this radio.
+    #[serde(default)]
+    pub bss: Vec<BssConfig>,
+}
+
+impl Default for RadioConfig {
+    fn default() -> Self {
+        Self {
+            phy: None,
+            interface: None,
+            channel: default_channel(),
+            hw_mode: default_hw_mode(),
+            country: None,
+            bss: Vec::new(),
+        }
+    }
+}
+
+/// One BSS (SSID) on a radio.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BssConfig {
+    pub ssid: String,
+    /// Interface name. The primary BSS uses the radio interface; secondary
+    /// BSSes get a generated name when this is absent.
+    #[serde(default)]
+    pub interface: Option<String>,
+    /// BSSID (AP MAC address). Required for secondary BSSes.
+    #[serde(
+        default,
+        serialize_with = "serialize_opt_mac",
+        deserialize_with = "deserialize_opt_mac"
+    )]
+    pub bssid: Option<[u8; 6]>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub bss_transition: bool,
+    #[serde(default)]
+    pub rrm_neighbor_report: bool,
+    #[serde(default)]
+    pub nas_identifier: Option<String>,
+    #[serde(default)]
+    pub security: SecurityConfig,
+}
+
+impl BssConfig {
+    /// A visible, open BSS with the given SSID.
+    pub fn new(ssid: &str) -> Self {
+        Self {
+            ssid: ssid.to_string(),
+            interface: None,
+            bssid: None,
+            hidden: false,
+            bss_transition: false,
+            rrm_neighbor_report: false,
+            nas_identifier: None,
+            security: SecurityConfig::default(),
+        }
+    }
+
+    /// Enable 802.11v BSS Transition Management.
+    pub fn with_bss_transition(mut self) -> Self {
+        self.bss_transition = true;
+        self
+    }
+
+    /// Enable 802.11k Radio Measurement / neighbor reports.
+    pub fn with_rrm_neighbor_report(mut self) -> Self {
+        self.rrm_neighbor_report = true;
+        self
+    }
+}
+
+impl SecurityConfig {
+    /// WPA2-PSK with a passphrase.
+    pub fn wpa2_psk(passphrase: &str) -> Self {
+        Self {
+            mode: SecurityMode::Wpa2Psk,
+            passphrase: Some(passphrase.to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// WPA3-SAE with a password.
+    pub fn sae(password: &str) -> Self {
+        Self {
+            mode: SecurityMode::Sae,
+            sae_password: Some(password.to_string()),
+            pmf: Pmf::Required,
+            ..Default::default()
+        }
+    }
+}
+
+/// Security configuration of a BSS.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecurityConfig {
+    #[serde(default)]
+    pub mode: SecurityMode,
+    /// WPA-PSK passphrase (8..=63 ASCII characters) or 64 hex digits.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// SAE password (or SAE password identifier password).
+    #[serde(default)]
+    pub sae_password: Option<String>,
+    /// SAE password identifier.
+    #[serde(default)]
+    pub sae_password_id: Option<String>,
+    #[serde(default)]
+    pub sae_pwe: SaePwe,
+    #[serde(default)]
+    pub pmf: Pmf,
+    #[serde(default)]
+    pub pairwise_cipher: Cipher,
+    #[serde(default)]
+    pub group_cipher: Cipher,
+    #[serde(default)]
+    pub group_mgmt_cipher: Cipher,
+    /// Transition Disable KDE bitmap, e.g. `0x08`.
+    #[serde(default)]
+    pub transition_disable: Option<u8>,
+    #[serde(default)]
+    pub extended_key_id: bool,
+    /// `anti_clogging_threshold`: 0 requires an anti-clogging token for
+    /// every SAE commit.
+    #[serde(default)]
+    pub anti_clogging_threshold: Option<u32>,
+    #[serde(default)]
+    pub ft: Option<FtConfig>,
+    #[serde(default)]
+    pub eap: Option<EapServerConfig>,
+}
+
+/// Security mode of a BSS.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecurityMode {
+    #[default]
+    Open,
+    Wpa2Psk,
+    Wpa2PskSha256,
+    Sae,
+    Owe,
+    Wpa2Eap,
+    Wpa3Eap,
+    FtPsk,
+    FtSae,
+}
+
+/// SAE PWE derivation mode of the AP.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SaePwe {
+    #[default]
+    Auto,
+    H2e,
+    Hnp,
+}
+
+/// Management frame protection policy.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Pmf {
+    #[default]
+    Disabled,
+    Optional,
+    Required,
+}
+
+/// Cipher suite names used in the YAML configuration.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub enum Cipher {
+    #[default]
+    #[serde(rename = "ccmp")]
+    Ccmp128,
+    #[serde(rename = "tkip")]
+    Tkip,
+    #[serde(rename = "bip-cmac-128")]
+    BipCmac128,
+    #[serde(rename = "bip-gmac-256")]
+    BipGmac256,
+}
+
+/// Fast BSS Transition AP configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FtConfig {
+    /// Mobility domain, 2 octets hex (e.g. `a1b2`).
+    #[serde(default)]
+    pub mobility_domain: Option<String>,
+    #[serde(default)]
+    pub r0_key_lifetime: Option<u32>,
+    #[serde(default)]
+    pub pmk_r1_push: bool,
+    #[serde(default)]
+    pub r0kh: Vec<R0khEntry>,
+    #[serde(default)]
+    pub r1kh: Vec<R1khEntry>,
+}
+
+/// R0KH key entry (`r0kh=<bssid> <nas-id> <key>`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct R0khEntry {
+    pub bssid: String,
+    pub nas_id: String,
+    pub key: String,
+}
+
+/// R1KH key entry (`r1kh=<bssid> <key>`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct R1khEntry {
+    pub bssid: String,
+    pub key: String,
+}
+
+/// Internal EAP-TLS server configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EapServerConfig {
+    pub ca_cert: String,
+    pub server_cert: String,
+    pub private_key: String,
+    /// EAP user file (only EAP-TLS users are accepted).
+    #[serde(default)]
+    pub users: Option<String>,
+}
+
+impl ApConfig {
+    /// Load and deserialize a YAML configuration file.
+    pub fn load(path: &Path) -> Result<Self, WifiError> {
+        let content = std::fs::read_to_string(path).map_err(|e| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("failed to read {}: {e}", path.display()),
+            )
+        })?;
+        let config: Self = rmsd_yaml::from_str(&content).map_err(|e| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("invalid YAML in {}: {e}", path.display()),
+            )
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Serialize this configuration to YAML (used by the tests).
+    pub fn to_yaml(&self) -> Result<String, WifiError> {
+        rmsd_yaml::to_string(self).map_err(|e| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("failed to serialize AP config: {e}"),
+            )
+        })
+    }
+
+    fn validate(&self) -> Result<(), WifiError> {
+        if self.radios.is_empty() {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                "no radios configured",
+            ));
+        }
+        for radio in &self.radios {
+            if radio.bss.is_empty() {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "a radio has no BSS configured",
+                ));
+            }
+            for (i, bss) in radio.bss.iter().enumerate() {
+                if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "secondary BSS {} on SSID {} needs a BSSID or \
+                             interface",
+                            i, bss.ssid
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_channel() -> u32 {
+    1
+}
+
+fn default_hw_mode() -> String {
+    "g".to_string()
+}
+
+fn serialize_opt_mac<S>(
+    mac: &Option<[u8; 6]>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match mac {
+        Some(mac) => serializer.serialize_some(&format!(
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+        )),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn deserialize_opt_mac<'de, D>(
+    deserializer: D,
+) -> Result<Option<[u8; 6]>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value {
+        None => Ok(None),
+        Some(value) => parse_mac(&value)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
+fn parse_mac(value: &str) -> Result<[u8; 6], String> {
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 6 {
+        return Err(format!("invalid MAC address {value}"));
+    }
+    let mut mac = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        mac[i] = u8::from_str_radix(part, 16)
+            .map_err(|e| format!("invalid MAC address {value}: {e}"))?;
+    }
+    Ok(mac)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bss(ssid: &str) -> BssConfig {
+        BssConfig {
+            ssid: ssid.to_string(),
+            interface: None,
+            bssid: Some([0x02, 0, 0, 0, 7, 0]),
+            hidden: false,
+            bss_transition: true,
+            rrm_neighbor_report: true,
+            nas_identifier: None,
+            security: SecurityConfig {
+                mode: SecurityMode::Wpa2Psk,
+                passphrase: Some("12345678".to_string()),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn yaml_roundtrip() {
+        let config = ApConfig {
+            control_socket: Some("/tmp/shuli-apd-test.sock".into()),
+            radios: vec![RadioConfig {
+                phy: Some("phy1".to_string()),
+                interface: Some("wifi_ap".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                country: None,
+                bss: vec![bss("Test-WIFI-PSK")],
+            }],
+        };
+        let yaml = config.to_yaml().unwrap();
+        let parsed: ApConfig = rmsd_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed.radios.len(), 1);
+        assert_eq!(parsed.radios[0].bss[0].ssid, "Test-WIFI-PSK");
+        assert_eq!(parsed.radios[0].bss[0].bssid, Some([0x02, 0, 0, 0, 7, 0]));
+        assert_eq!(
+            parsed.radios[0].bss[0].security.mode,
+            SecurityMode::Wpa2Psk
+        );
+    }
+}

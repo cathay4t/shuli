@@ -25,11 +25,16 @@
 //! Set `RUST_LOG=info` (or `debug`) to get the client's `log` output while
 //! debugging.
 
-use std::sync::LazyLock;
+use std::{
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::LazyLock,
+};
 
 use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
+use shuli_ap::{ApConfig, BssConfig, RadioConfig};
 use tokio::sync::Mutex;
 use wl_nl80211::{
     Ieee80211EapolKeyFrame, Ieee80211ReasonCode, Ieee80211StatusCode,
@@ -101,6 +106,9 @@ const AP_IP2: &str = "192.0.2.2";
 
 struct WifiTestEnv {
     hostapd_pid: Option<String>,
+    apd_child: Option<Child>,
+    apd_socket: Option<PathBuf>,
+    apd_config: Option<PathBuf>,
     /// Extra hwsim interfaces in the default netns (the radios beyond
     /// the STA/AP pair). `Drop` deletes them so `modprobe -r` can
     /// unload the module.
@@ -174,6 +182,9 @@ impl WifiTestEnv {
 
         Self {
             hostapd_pid: None,
+            apd_child: None,
+            apd_socket: None,
+            apd_config: None,
             extra_nics,
         }
     }
@@ -198,12 +209,73 @@ impl WifiTestEnv {
             .map(|s| s.trim().to_string());
         self.hostapd_pid = hostapd_pid;
     }
+
+    /// Provision the radios/netns and start `shuli-apd` with `config`.
+    fn setup_ap(mut config: ApConfig) -> Self {
+        let mut env = Self::provision_with_radios(2);
+        env.start_apd(&mut config);
+        env
+    }
+
+    /// Start the native AP daemon with `config` in the test netns.
+    fn start_apd(&mut self, config: &mut ApConfig) {
+        let socket = PathBuf::from("/tmp/shuli_rs_test_apd.sock");
+        let config_path = PathBuf::from("/tmp/shuli_rs_test_apd.yml");
+        let _ = std::fs::remove_file(&socket);
+        config.control_socket = Some(socket.clone());
+        let yaml = config.to_yaml().expect("serialize AP config");
+        std::fs::write(&config_path, yaml).expect("write AP config");
+
+        let bin = apd_bin();
+        let log = std::fs::File::create("/tmp/shuli_rs_test_apd.log")
+            .expect("create AP log");
+        let stderr = log.try_clone().expect("clone AP log");
+        let child = Command::new("ip")
+            .args([
+                "netns",
+                "exec",
+                TEST_NS,
+                bin.to_str().expect("AP daemon path"),
+                config_path.to_str().expect("AP config path"),
+            ])
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(stderr))
+            .spawn()
+            .expect("spawn shuli-apd");
+        self.apd_child = Some(child);
+        self.apd_socket = Some(socket.clone());
+        self.apd_config = Some(config_path.clone());
+
+        let ssid = config.radios[0].bss[0].ssid.clone();
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if control_request(&socket, "status").is_ok() {
+                wait_for_ssid(&ssid);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
+            .unwrap_or_default();
+        panic!("shuli-apd did not start:\n{log}");
+    }
 }
 
 impl Drop for WifiTestEnv {
     fn drop(&mut self) {
         if let Some(ref pid) = self.hostapd_pid {
             sh_allow_fail(&format!("kill {pid}"));
+        }
+        if let Some(ref mut child) = self.apd_child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(ref path) = self.apd_socket {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(ref path) = self.apd_config {
+            let _ = std::fs::remove_file(path);
         }
         sh_allow_fail(&format!("ip netns del {TEST_NS}"));
         // The STA radio stays in the default netns and would pin the module
@@ -218,17 +290,6 @@ impl Drop for WifiTestEnv {
         let _ = std::fs::remove_file("/tmp/shuli_rs_test_hostapd.pid");
     }
 }
-
-const OPEN_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-NOPASS
-wpa=0
-auth_algs=1
-ctrl_interface=/var/run/hostapd
-";
 
 const SAE_HOSTAPD_CONF: &str = r"
 interface=wifi_ap
@@ -571,6 +632,91 @@ fn hostapd_bin(name: &str) -> String {
     }
 }
 
+/// Path to the `shuli-apd` binary. Builds it once if it is not present.
+fn apd_bin() -> PathBuf {
+    static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
+        if let Ok(path) = std::env::var("SHULI_APD_BIN") {
+            return PathBuf::from(path);
+        }
+        let root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        for profile in ["debug", "release"] {
+            let candidate = root.join(profile).join("shuli-apd");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let mut command = if let Ok(user) = std::env::var("SUDO_USER") {
+            let mut command = Command::new("sudo");
+            command.args(["-u", &user, &cargo, "build", "-p", "shuli-apd"]);
+            command
+        } else {
+            let mut command = Command::new(cargo);
+            command.args(["build", "-p", "shuli-apd"]);
+            command
+        };
+        let status = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("build shuli-apd");
+        assert!(status.success(), "failed to build shuli-apd");
+        root.join("debug").join("shuli-apd")
+    });
+    BIN.clone()
+}
+
+/// Wait until the AP's SSID is visible in a scan from the STA radio.
+fn wait_for_ssid(ssid: &str) {
+    for _ in 0..20 {
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(format!("iw dev {TEST_NIC} scan | grep -q 'SSID: {ssid}'"))
+            .output()
+            .expect("scan for AP");
+        if output.status.success() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
+        .unwrap_or_default();
+    panic!("AP SSID {ssid} never appeared in a scan:\n{log}");
+}
+
+/// Synchronously send one control command to the AP daemon.
+fn control_request(
+    socket: &std::path::Path,
+    command: &str,
+) -> Result<String, std::io::Error> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+    stream.write_all(command.as_bytes())?;
+    stream.write_all(b"\n")?;
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response)?;
+    if response.trim_start().starts_with("OK") {
+        Ok(response)
+    } else {
+        Err(std::io::Error::other(response.trim().to_string()))
+    }
+}
+
+/// Configuration for a plain open AP with `ssid` on `wifi_ap`.
+fn open_ap_config(ssid: &str) -> ApConfig {
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![BssConfig::new(ssid)],
+            ..Default::default()
+        }],
+    }
+}
+
 /// Run `hostapd_cli` against a specific BSS interface (multi-BSS setups).
 fn hostapd_cli_if(iface: &str, args: &str) {
     let bin = hostapd_bin("hostapd_cli");
@@ -726,7 +872,7 @@ async fn wifi_client_open_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
@@ -791,7 +937,7 @@ async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
@@ -844,7 +990,7 @@ async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
@@ -893,15 +1039,30 @@ async fn wifi_client_init_clears_stale_connection() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     // Simulate a previous daemon that was killed without a clean shutdown:
     // `iw connect` leaves an ordinary (non-socket-owned) open association.
-    sh_ok(&format!("iw dev {TEST_NIC} connect Test-WIFI-NOPASS 2412"));
-    sh_ok(&format!(
-        "for i in $(seq 1 25); do iw dev {TEST_NIC} link | grep -q \
-         '^Connected' && exit 0; sleep 0.2; done; exit 1"
-    ));
+    let mut connected = false;
+    for _ in 0..5 {
+        sh_allow_fail(&format!(
+            "iw dev {TEST_NIC} connect Test-WIFI-NOPASS 2412"
+        ));
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "for i in $(seq 1 25); do iw dev {TEST_NIC} link | grep -q \
+                 '^Connected' && exit 0; sleep 0.2; done; exit 1"
+            ))
+            .status()
+            .expect("check iw link");
+        if out.success() {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert!(connected, "iw connect to the open AP never succeeded");
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
@@ -981,7 +1142,7 @@ async fn wifi_client_wowlan_unsupported_graceful() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
@@ -2507,13 +2668,11 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
     });
 
     let started = std::time::Instant::now();
-    let state = tokio::time::timeout(
-        std::time::Duration::from_secs(25),
-        client.run(),
-    )
-    .await
-    .expect("a stalled handshake must time out instead of hanging")
-    .expect("run");
+    let state =
+        tokio::time::timeout(std::time::Duration::from_secs(25), client.run())
+            .await
+            .expect("a stalled handshake must time out instead of hanging")
+            .expect("run");
     injector.abort();
     assert!(
         matches!(
@@ -3070,7 +3229,7 @@ async fn wifi_client_resume_cancels_retry_backoff() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);
@@ -4312,7 +4471,7 @@ async fn wifi_client_fullmac_open_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(OPEN_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-NOPASS", None);

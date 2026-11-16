@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Small nl80211/netdev helpers used by the AP runtime.
+
+use std::ffi::CString;
+
+use futures::{TryStream, TryStreamExt};
+use netlink_packet_generic::GenlMessage;
+use shuli_core::{ErrorKind, WifiError};
+use wl_nl80211::{
+    Nl80211Attr, Nl80211Command, Nl80211Error, Nl80211Handle,
+    Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
+};
+
+/// Drain a request stream to its ACK/response.
+pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
+where
+    S: TryStream<Ok = GenlMessage<Nl80211Message>, Error = Nl80211Error>
+        + Unpin,
+{
+    let mut stream = stream;
+    while stream.try_next().await?.is_some() {}
+    Ok(())
+}
+
+/// Resolve a wiphy name (`phyN`) to its wiphy index.
+pub(crate) async fn resolve_wiphy(
+    handle: &mut Nl80211Handle,
+    name: &str,
+) -> Result<u32, WifiError> {
+    let mut dump = handle.wireless_physic().get().execute().await;
+    while let Some(msg) = dump.try_next().await? {
+        if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
+            continue;
+        }
+        let attrs = &msg.payload.attributes;
+        let matches_name = attrs
+            .iter()
+            .any(|a| matches!(a, Nl80211Attr::WiphyName(n) if n == name));
+        if !matches_name {
+            continue;
+        }
+        return attrs
+            .iter()
+            .find_map(|a| match a {
+                Nl80211Attr::Wiphy(i) => Some(*i),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                WifiError::new(
+                    ErrorKind::Nl80211,
+                    format!("wiphy {name} has no index"),
+                )
+            });
+    }
+    Err(WifiError::new(
+        ErrorKind::InterfaceNotFound,
+        format!("wiphy {name} not found"),
+    ))
+}
+
+/// Resolve a wiphy name; when no name is given use the wiphy of `iface`.
+pub(crate) async fn resolve_radio_wiphy(
+    handle: &mut Nl80211Handle,
+    phy: Option<&str>,
+    iface: Option<&str>,
+) -> Result<u32, WifiError> {
+    if let Some(phy) = phy {
+        return resolve_wiphy(handle, phy).await;
+    }
+    let iface = iface.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::InvalidConfig,
+            "radio needs either a phy or an interface",
+        )
+    })?;
+    let if_index = if_index(iface)?;
+    let mut dump = handle
+        .wireless_physic()
+        .get()
+        .if_index(if_index)
+        .execute()
+        .await;
+    while let Some(msg) = dump.try_next().await? {
+        if let Some(wiphy) = msg.payload.attributes.iter().find_map(|a| match a
+        {
+            Nl80211Attr::Wiphy(i) => Some(*i),
+            _ => None,
+        }) {
+            return Ok(wiphy);
+        }
+    }
+    Err(WifiError::new(
+        ErrorKind::InterfaceNotFound,
+        format!("could not resolve the wiphy of {iface}"),
+    ))
+}
+
+/// Whether a network interface with `name` exists.
+pub(crate) fn interface_exists(name: &str) -> bool {
+    let Ok(name) = CString::new(name) else {
+        return false;
+    };
+    unsafe { libc::if_nametoindex(name.as_ptr()) != 0 }
+}
+
+/// Interface index of `name`.
+pub(crate) fn if_index(name: &str) -> Result<u32, WifiError> {
+    let cname = CString::new(name).map_err(|e| {
+        WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("invalid interface name {name}: {e}"),
+        )
+    })?;
+    let index = unsafe { libc::if_nametoindex(cname.as_ptr()) };
+    if index == 0 {
+        return Err(WifiError::new(
+            ErrorKind::InterfaceNotFound,
+            format!(
+                "interface {name} not found: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(index)
+}
+
+/// MAC address of an interface, read from sysfs.
+pub(crate) fn interface_mac(name: &str) -> Result<[u8; 6], WifiError> {
+    let path = format!("/sys/class/net/{name}/address");
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        WifiError::new(ErrorKind::Io, format!("failed to read {path}: {e}"))
+    })?;
+    let mut mac = [0u8; 6];
+    for (i, part) in text.trim().split(':').enumerate() {
+        if i >= 6 {
+            break;
+        }
+        mac[i] = u8::from_str_radix(part, 16).map_err(|e| {
+            WifiError::new(
+                ErrorKind::Io,
+                format!("invalid MAC address in {path}: {e}"),
+            )
+        })?;
+    }
+    Ok(mac)
+}
+
+/// Bring a network interface up or down.
+pub(crate) fn set_link_up(name: &str, up: bool) -> Result<(), WifiError> {
+    let cname = CString::new(name).map_err(|e| {
+        WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("invalid interface name {name}: {e}"),
+        )
+    })?;
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return Err(io_error("create ioctl socket"));
+    }
+    let mut ifr: libc::ifreq = unsafe { std::mem::zeroed() };
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            cname.as_ptr(),
+            ifr.ifr_name.as_mut_ptr(),
+            cname.as_bytes().len().min(ifr.ifr_name.len() - 1),
+        );
+    }
+    let rc = unsafe { libc::ioctl(fd, libc::SIOCGIFFLAGS, &mut ifr) };
+    if rc < 0 {
+        let e = io_error("read interface flags");
+        unsafe { libc::close(fd) };
+        return Err(e);
+    }
+    let flags = unsafe { ifr.ifr_ifru.ifru_flags } as i32;
+    let new_flags = if up {
+        flags | libc::IFF_UP as i32
+    } else {
+        flags & !(libc::IFF_UP as i32)
+    };
+    ifr.ifr_ifru.ifru_flags = new_flags as libc::c_short;
+    let rc = unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS, &ifr) };
+    unsafe { libc::close(fd) };
+    if rc < 0 {
+        return Err(io_error("set interface flags"));
+    }
+    Ok(())
+}
+
+fn io_error(what: &str) -> WifiError {
+    WifiError::new(
+        ErrorKind::Io,
+        format!("{what}: {}", std::io::Error::last_os_error()),
+    )
+}
+
+/// Create an AP-mode interface on `wiphy`.
+pub(crate) async fn create_interface(
+    handle: &mut Nl80211Handle,
+    wiphy: u32,
+    name: &str,
+    bssid: [u8; 6],
+) -> Result<(), WifiError> {
+    let attrs = Nl80211NewInterface::new(
+        wiphy,
+        Nl80211InterfaceType::Ap,
+        name.to_string(),
+    )
+    .replace(Nl80211Attr::Mac(bssid))
+    .build();
+    drain(handle.interface().add(attrs).execute().await).await
+}
+
+/// Delete a wireless interface.
+pub(crate) async fn delete_interface(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+) -> Result<(), WifiError> {
+    drain(
+        handle
+            .interface()
+            .delete(vec![Nl80211Attr::IfIndex(if_index)])
+            .execute()
+            .await,
+    )
+    .await
+}
+
+/// Center frequency of a channel for 2.4/5 GHz operation.
+pub(crate) fn channel_frequency(
+    channel: u32,
+    hw_mode: &str,
+) -> Result<u32, WifiError> {
+    match hw_mode {
+        "g" | "b" => match channel {
+            1..=13 => Ok(2407 + 5 * channel),
+            14 => Ok(2484),
+            _ => Err(invalid_channel(channel, hw_mode)),
+        },
+        "a" => match channel {
+            32..=177 => Ok(5000 + 5 * channel),
+            _ => Err(invalid_channel(channel, hw_mode)),
+        },
+        _ => Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("unsupported hw_mode {hw_mode}"),
+        )),
+    }
+}
+
+fn invalid_channel(channel: u32, hw_mode: &str) -> WifiError {
+    WifiError::new(
+        ErrorKind::InvalidConfig,
+        format!("invalid channel {channel} for hw_mode {hw_mode}"),
+    )
+}
+
+/// Send one management frame on `if_index`.
+pub(crate) async fn send_frame(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    freq: u32,
+    frame: Vec<u8>,
+) -> Result<(), WifiError> {
+    let attrs = wl_nl80211::Nl80211Frame::new(if_index)
+        .frequency(freq)
+        .frame(frame)
+        .build();
+    let mut stream = handle.connection().frame(attrs).execute().await;
+    while stream.try_next().await?.is_some() {}
+    Ok(())
+}
+
+/// Register for management frames of a given type.
+pub(crate) async fn register_frame(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    frame_type: u16,
+) -> Result<(), WifiError> {
+    let attrs = wl_nl80211::Nl80211RegisterFrame::new(if_index)
+        .frame_type(frame_type)
+        .build();
+    drain(handle.connection().register_frame(attrs).execute().await).await
+}
+
+/// Delete a station entry from an AP interface.
+pub(crate) async fn delete_station(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    mac: [u8; 6],
+) -> Result<(), WifiError> {
+    drain(
+        handle
+            .station_del(vec![
+                Nl80211Attr::IfIndex(if_index),
+                Nl80211Attr::Mac(mac),
+            ])
+            .execute()
+            .await,
+    )
+    .await
+}
+
+pub(crate) const NL80211_STA_FLAG_AUTHORIZED: u32 = 1 << 1;
+pub(crate) const NL80211_STA_FLAG_MFP: u32 = 1 << 4;
+pub(crate) const NL80211_STA_FLAG_AUTHENTICATED: u32 = 1 << 5;
+pub(crate) const NL80211_STA_FLAG_ASSOCIATED: u32 = 1 << 7;
+
+/// Add an associated station.
+pub(crate) async fn add_station(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    mac: [u8; 6],
+    aid: u16,
+    capability: u16,
+    listen_interval: u16,
+    authenticated: bool,
+    authorized: bool,
+    mfp: bool,
+) -> Result<(), WifiError> {
+    use wl_nl80211::{Nl80211StationAdd, Nl80211StationFlagUpdate};
+
+    let mut set = 0u32;
+    let mut mask = 0u32;
+    if authenticated {
+        set |= NL80211_STA_FLAG_AUTHENTICATED;
+        mask |= NL80211_STA_FLAG_AUTHENTICATED;
+    }
+    if authorized {
+        set |= NL80211_STA_FLAG_AUTHORIZED;
+        mask |= NL80211_STA_FLAG_AUTHORIZED;
+    }
+    if mfp {
+        set |= NL80211_STA_FLAG_MFP;
+        mask |= NL80211_STA_FLAG_MFP;
+    }
+    set |= NL80211_STA_FLAG_ASSOCIATED;
+    mask |= NL80211_STA_FLAG_ASSOCIATED;
+
+    let flags = Nl80211StationFlagUpdate {
+        mask: wl_nl80211::Nl80211StationFlags::from_bits_retain(mask),
+        set: wl_nl80211::Nl80211StationFlags::from_bits_retain(set),
+    };
+    let attrs = Nl80211StationAdd::new(if_index, mac)
+        .aid(aid)
+        .listen_interval(listen_interval)
+        .capability(capability)
+        .supported_rates(super::ies::SUPPORTED_RATES.to_vec())
+        .flags2(flags)
+        .build();
+    match drain(handle.station_add(attrs.clone()).execute().await).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.msg.contains("File exists") => {
+            // A stale station entry (e.g. from a client that disconnected
+            // without a visible deauthentication frame) makes the kernel
+            // reject the new association. Replace it.
+            let _ = delete_station(handle, if_index, mac).await;
+            drain(handle.station_add(attrs).execute().await).await
+        }
+        Err(e) => Err(e),
+    }
+}

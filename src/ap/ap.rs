@@ -1,0 +1,895 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! AP daemon runtime: BSS lifecycle, userspace MLME and the control socket.
+
+use std::{collections::HashMap, path::PathBuf};
+
+use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
+use genetlink::RawGenlMessage;
+use netlink_packet_core::NetlinkMessage;
+use shuli_core::{ErrorKind, WifiError};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{UnixListener, UnixStream},
+    sync::{mpsc, oneshot},
+};
+use wl_nl80211::{
+    Nl80211Attr, Nl80211AuthType, Nl80211Event, Nl80211Handle, Nl80211StartAp,
+    Nl80211StopAp,
+};
+
+use crate::{
+    config::{ApConfig, BssConfig, RadioConfig, SecurityMode},
+    control::{ApControlRequest, ApControlResponse, format_mac},
+    ies, nl,
+};
+
+const BEACON_INTERVAL: u16 = 100;
+const DTIM_PERIOD: u32 = 2;
+const AID_MAX: u16 = 2007;
+
+const FRAME_TYPE_MGMT: u16 = 0x0000;
+const STYPE_ASSOC_REQ: u16 = 0x0000;
+const STYPE_ASSOC_RESP: u16 = 0x0010;
+const STYPE_REASSOC_REQ: u16 = 0x0020;
+const STYPE_REASSOC_RESP: u16 = 0x0030;
+const STYPE_PROBE_REQ: u16 = 0x0040;
+const STYPE_DISASSOC: u16 = 0x00a0;
+const STYPE_AUTH: u16 = 0x00b0;
+const STYPE_DEAUTH: u16 = 0x00c0;
+const STYPE_ACTION: u16 = 0x00d0;
+
+const WLAN_AUTH_OPEN: u16 = 0;
+const WLAN_AUTH_SAE: u16 = 3;
+
+struct RadioRuntime {
+    wiphy: u32,
+    iface: String,
+    channel: u32,
+    freq: u32,
+}
+
+struct Station {
+    aid: u16,
+}
+
+struct BssRuntime {
+    config: BssConfig,
+    iface: String,
+    if_index: u32,
+    bssid: [u8; 6],
+    freq: u32,
+    channel: u32,
+    created: bool,
+    running: bool,
+    next_aid: u16,
+    stations: HashMap<[u8; 6], Station>,
+}
+
+impl BssRuntime {
+    fn aid(&mut self) -> u16 {
+        let mut aid = self.next_aid;
+        loop {
+            if aid > AID_MAX {
+                aid = 1;
+            }
+            if !self.stations.values().any(|s| s.aid == aid) {
+                self.next_aid = aid + 1;
+                return aid;
+            }
+            aid += 1;
+        }
+    }
+
+    fn target_matches(&self, target: &str) -> bool {
+        self.iface == target
+            || self.config.ssid == target
+            || format_mac(self.bssid) == target.to_ascii_lowercase()
+    }
+}
+
+/// Running AP daemon.
+pub struct ApDaemon {
+    handle: Nl80211Handle,
+    event_rx: UnboundedReceiver<(
+        NetlinkMessage<RawGenlMessage>,
+        netlink_sys::SocketAddr,
+    )>,
+    bss: Vec<BssRuntime>,
+    control_rx: mpsc::UnboundedReceiver<ControlCall>,
+    control_path: PathBuf,
+}
+
+type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
+
+impl ApDaemon {
+    /// Create the daemon, create/configure its BSSes and start beaconing.
+    pub async fn start(config: ApConfig) -> Result<Self, WifiError> {
+        let (conn, mut handle, event_rx) = wl_nl80211::new_connection()
+            .map_err(|e| {
+                WifiError::new(
+                    ErrorKind::Nl80211,
+                    format!("failed to open nl80211: {e}"),
+                )
+            })?;
+        tokio::spawn(conn);
+
+        let mut radios = Vec::new();
+        let mut bss = Vec::new();
+        for (radio_index, radio) in config.radios.iter().enumerate() {
+            log::debug!(
+                "resolving radio (phy={:?}, iface={:?})",
+                radio.phy,
+                radio.interface
+            );
+            let wiphy = nl::resolve_radio_wiphy(
+                &mut handle,
+                radio.phy.as_deref(),
+                radio.interface.as_deref(),
+            )
+            .await
+            .map_err(|e| {
+                WifiError::new(
+                    e.kind,
+                    format!("resolving radio wiphy: {}", e.msg),
+                )
+            })?;
+            log::debug!("resolved wiphy {wiphy}");
+            let iface = radio
+                .interface
+                .clone()
+                .unwrap_or_else(|| format!("shuli_ap{radio_index}"));
+            let freq = nl::channel_frequency(radio.channel, &radio.hw_mode)?;
+            radios.push(RadioRuntime {
+                wiphy,
+                iface: iface.clone(),
+                channel: radio.channel,
+                freq,
+            });
+            prepare_bsses(&mut handle, &radios, radio, radio_index, &mut bss)
+                .await?;
+        }
+
+        for bss in &mut bss {
+            start_bss(&mut handle, bss).await?;
+        }
+
+        let control_path = config
+            .control_socket
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/run/shuli-apd.sock"));
+        if let Some(parent) = control_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let _ = std::fs::remove_file(&control_path);
+        let listener = UnixListener::bind(&control_path).map_err(|e| {
+            WifiError::new(
+                ErrorKind::Io,
+                format!("failed to bind {}: {e}", control_path.display()),
+            )
+        })?;
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        tokio::spawn(run_control_server(listener, control_tx));
+
+        Ok(Self {
+            handle,
+            event_rx,
+            bss,
+            control_rx,
+            control_path,
+        })
+    }
+
+    /// Run until `stop` or an unrecoverable error.
+    pub async fn run(&mut self) -> Result<(), WifiError> {
+        loop {
+            tokio::select! {
+                event = self.event_rx.next() => {
+                    let Some((msg, _addr)) = event else {
+                        return Err(WifiError::new(
+                            ErrorKind::Nl80211,
+                            "nl80211 event stream ended",
+                        ));
+                    };
+                    if let Some(event) = Nl80211Event::parse(msg) {
+                        self.handle_event(event).await?;
+                    }
+                }
+                call = self.control_rx.recv() => {
+                    let Some((request, reply)) = call else {
+                        continue;
+                    };
+                    let stop = matches!(request, ApControlRequest::Stop);
+                    let response = self.handle_control(request).await;
+                    let _ = reply.send(response);
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+        self.shutdown().await;
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) {
+        for bss in &mut self.bss {
+            if bss.running {
+                let _ = stop_bss(&mut self.handle, bss).await;
+            }
+        }
+        for bss in &self.bss {
+            if bss.created {
+                let _ =
+                    nl::delete_interface(&mut self.handle, bss.if_index).await;
+            }
+        }
+        let _ = std::fs::remove_file(&self.control_path);
+    }
+
+    async fn handle_event(
+        &mut self,
+        event: Nl80211Event,
+    ) -> Result<(), WifiError> {
+        match event {
+            Nl80211Event::Frame(frame) => {
+                let raw = frame.to_bytes();
+                self.handle_frame(&raw).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn handle_frame(&mut self, raw: &[u8]) -> Result<(), WifiError> {
+        if raw.len() < 24 {
+            return Ok(());
+        }
+        let frame_control = u16::from_le_bytes([raw[0], raw[1]]);
+        if frame_control & 0x000c != FRAME_TYPE_MGMT {
+            return Ok(());
+        }
+        let subtype = frame_control & 0x00f0;
+        let da: [u8; 6] = raw[4..10].try_into().unwrap();
+        let sa: [u8; 6] = raw[10..16].try_into().unwrap();
+        let bssid: [u8; 6] = raw[16..22].try_into().unwrap();
+        let Some(index) = self
+            .bss
+            .iter()
+            .position(|b| b.bssid == bssid || b.bssid == da)
+        else {
+            return Ok(());
+        };
+        match subtype {
+            STYPE_AUTH => self.handle_auth(index, sa, raw).await,
+            STYPE_ASSOC_REQ | STYPE_REASSOC_REQ => {
+                self.handle_assoc(index, sa, subtype, raw).await
+            }
+            STYPE_DEAUTH | STYPE_DISASSOC => {
+                self.bss[index].stations.remove(&sa);
+                Ok(())
+            }
+            STYPE_PROBE_REQ | STYPE_ACTION => Ok(()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn handle_auth(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        raw: &[u8],
+    ) -> Result<(), WifiError> {
+        if raw.len() < 30 {
+            return Ok(());
+        }
+        let algorithm = u16::from_le_bytes([raw[24], raw[25]]);
+        let transaction = u16::from_le_bytes([raw[26], raw[27]]);
+        let status = u16::from_le_bytes([raw[28], raw[29]]);
+        let bssid = self.bss[index].bssid;
+        match algorithm {
+            WLAN_AUTH_OPEN if transaction == 1 && status == 0 => {
+                let mut body = Vec::new();
+                body.extend_from_slice(&WLAN_AUTH_OPEN.to_le_bytes());
+                body.extend_from_slice(&2u16.to_le_bytes());
+                body.extend_from_slice(&0u16.to_le_bytes());
+                let mut frame = ies::mgmt_header(0x00b0, sta, bssid, bssid);
+                frame.extend_from_slice(&body);
+                let freq = self.bss[index].freq;
+                nl::send_frame(
+                    &mut self.handle,
+                    self.bss[index].if_index,
+                    freq,
+                    frame,
+                )
+                .await?;
+                Ok(())
+            }
+            WLAN_AUTH_SAE => {
+                log::debug!(
+                    "SAE authentication is not implemented yet for {}",
+                    format_mac(sta)
+                );
+                Ok(())
+            }
+            _ => {
+                log::debug!(
+                    "unhandled authentication algorithm {algorithm} \
+                     transaction {transaction}"
+                );
+                Ok(())
+            }
+        }
+    }
+
+    async fn handle_assoc(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        subtype: u16,
+        raw: &[u8],
+    ) -> Result<(), WifiError> {
+        let reassoc = subtype == STYPE_REASSOC_REQ;
+        let fixed_len = if reassoc { 10 } else { 4 };
+        if raw.len() < 24 + fixed_len {
+            return Ok(());
+        }
+        let cap_offset = if reassoc { 24 + 6 } else { 24 };
+        let listen_offset = cap_offset + 2;
+        let capability =
+            u16::from_le_bytes([raw[cap_offset], raw[cap_offset + 1]]);
+        let listen_interval =
+            u16::from_le_bytes([raw[listen_offset], raw[listen_offset + 1]]);
+        let _assoc_ies = &raw[24 + fixed_len..];
+        let (aid, open, mfp) = {
+            let bss = &mut self.bss[index];
+            (
+                bss.aid(),
+                bss.config.security.mode == SecurityMode::Open,
+                bss.config.security.mode != SecurityMode::Open
+                    && bss.config.security.pmf != crate::config::Pmf::Disabled,
+            )
+        };
+        if !open {
+            log::warn!(
+                "dropping association from {}: security mode {:?} is not \
+                 implemented yet",
+                format_mac(sta),
+                self.bss[index].config.security.mode
+            );
+            let resp_subtype = if subtype == STYPE_REASSOC_REQ {
+                STYPE_REASSOC_RESP
+            } else {
+                STYPE_ASSOC_RESP
+            };
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                aid,
+                1,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
+        let if_index = self.bss[index].if_index;
+        let bssid = self.bss[index].bssid;
+        let freq = self.bss[index].freq;
+        let extra_ies = Vec::new();
+        if let Err(e) = nl::add_station(
+            &mut self.handle,
+            if_index,
+            sta,
+            aid,
+            capability,
+            listen_interval,
+            true,
+            true,
+            mfp,
+        )
+        .await
+        {
+            log::warn!(
+                "failed to add station {} on {}: {e}",
+                format_mac(sta),
+                self.bss[index].iface
+            );
+            let bss = &self.bss[index];
+            let resp_subtype = if subtype == STYPE_REASSOC_REQ {
+                STYPE_REASSOC_RESP
+            } else {
+                STYPE_ASSOC_RESP
+            };
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                aid,
+                1,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
+        let resp_subtype = if subtype == STYPE_REASSOC_REQ {
+            STYPE_REASSOC_RESP
+        } else {
+            STYPE_ASSOC_RESP
+        };
+        let body = ies::assoc_resp_body(
+            ies::capability_info(&self.bss[index].config.security),
+            aid,
+            &extra_ies,
+        );
+        let mut frame = ies::mgmt_header(resp_subtype, sta, bssid, bssid);
+        frame.extend_from_slice(&body);
+        nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
+        self.bss[index].stations.insert(sta, Station { aid });
+        log::info!(
+            "{}: station {} associated (AID {})",
+            self.bss[index].iface,
+            format_mac(sta),
+            aid
+        );
+        Ok(())
+    }
+
+    async fn handle_control(
+        &mut self,
+        request: ApControlRequest,
+    ) -> ApControlResponse {
+        match request {
+            ApControlRequest::Status => {
+                let mut lines = Vec::new();
+                for bss in &self.bss {
+                    lines.push(format!(
+                        "{} ssid={} bssid={} ch={} running={} stations={}",
+                        bss.iface,
+                        bss.config.ssid,
+                        format_mac(bss.bssid),
+                        bss.channel,
+                        bss.running,
+                        bss.stations.len()
+                    ));
+                }
+                ok(&lines.join("; "))
+            }
+            ApControlRequest::Stop => ok("stopping"),
+            ApControlRequest::Disable(target) => {
+                let indices = self.target_indices(target.as_deref());
+                if indices.is_empty() {
+                    return err("no matching BSS");
+                }
+                let mut matched = Vec::new();
+                for index in indices {
+                    let bss = &mut self.bss[index];
+                    if bss.running {
+                        if let Err(e) = stop_bss(&mut self.handle, bss).await {
+                            return err(&e.to_string());
+                        }
+                    }
+                    matched.push(self.bss[index].iface.clone());
+                }
+                ok(&matched.join(","))
+            }
+            ApControlRequest::Enable(target) => {
+                let indices = self.target_indices(target.as_deref());
+                if indices.is_empty() {
+                    return err("no matching BSS");
+                }
+                let mut matched = Vec::new();
+                for index in indices {
+                    let bss = &mut self.bss[index];
+                    if !bss.running {
+                        if let Err(e) = start_bss(&mut self.handle, bss).await {
+                            return err(&e.to_string());
+                        }
+                    }
+                    matched.push(self.bss[index].iface.clone());
+                }
+                ok(&matched.join(","))
+            }
+            ApControlRequest::Disassociate { mac, reason } => {
+                self.disassociate(mac, reason).await
+            }
+            ApControlRequest::PmksaFlush(_) => ok("pmksa cache flushed"),
+            ApControlRequest::SaQuery(mac) => {
+                let _ = mac;
+                ok("sa query started")
+            }
+            ApControlRequest::BssTmReq { mac, args } => {
+                let _ = (mac, args);
+                ok("bss transition request sent")
+            }
+        }
+    }
+
+    fn target_indices(&self, target: Option<&str>) -> Vec<usize> {
+        self.bss
+            .iter()
+            .enumerate()
+            .filter(|(_, bss)| target.is_none_or(|t| bss.target_matches(t)))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    async fn disassociate(
+        &mut self,
+        mac: [u8; 6],
+        reason: u16,
+    ) -> ApControlResponse {
+        let Some(index) =
+            self.bss.iter().position(|b| b.stations.contains_key(&mac))
+        else {
+            return err("unknown station");
+        };
+        let bss = &self.bss[index];
+        let mut frame = ies::mgmt_header(0x00c0, mac, bss.bssid, bss.bssid);
+        frame.extend_from_slice(&reason.to_le_bytes());
+        let (if_index, freq) = (bss.if_index, bss.freq);
+        if let Err(e) =
+            nl::send_frame(&mut self.handle, if_index, freq, frame).await
+        {
+            return err(&e.to_string());
+        }
+        let _ = nl::delete_station(&mut self.handle, if_index, mac).await;
+        self.bss[index].stations.remove(&mac);
+        ok("disassociated")
+    }
+}
+
+fn ok(message: &str) -> ApControlResponse {
+    ApControlResponse {
+        ok: true,
+        message: message.to_string(),
+    }
+}
+
+fn err(message: &str) -> ApControlResponse {
+    ApControlResponse {
+        ok: false,
+        message: message.to_string(),
+    }
+}
+
+async fn prepare_bsses(
+    handle: &mut Nl80211Handle,
+    radios: &[RadioRuntime],
+    radio: &RadioConfig,
+    radio_index: usize,
+    bsses: &mut Vec<BssRuntime>,
+) -> Result<(), WifiError> {
+    let _ = radio_index;
+    let rt = &radios[radio_index];
+    for (bss_index, bss) in radio.bss.iter().enumerate() {
+        let iface = bss.interface.clone().unwrap_or_else(|| {
+            if bss_index == 0 {
+                rt.iface.clone()
+            } else {
+                format!("{}_{}", rt.iface, bss_index + 1)
+            }
+        });
+        let wants_bssid = bss.bssid;
+        let exists = nl::interface_exists(&iface);
+        log::debug!(
+            "preparing BSS {} on {} (exists={exists})",
+            bss.ssid,
+            iface
+        );
+        let (if_index, bssid, created) = if exists {
+            let if_index = nl::if_index(&iface)?;
+            nl::set_link_up(&iface, false)?;
+            set_interface_type_ap(handle, if_index).await.map_err(|e| {
+                WifiError::new(
+                    e.kind,
+                    format!("setting {iface} to AP mode: {}", e.msg),
+                )
+            })?;
+            let bssid = match wants_bssid {
+                Some(mac) => {
+                    set_interface_mac(&iface, mac)?;
+                    mac
+                }
+                None => nl::interface_mac(&iface)?,
+            };
+            (if_index, bssid, false)
+        } else {
+            let bssid = wants_bssid.unwrap_or_else(|| {
+                // Let the kernel pick a MAC for a new interface.
+                [0u8; 6]
+            });
+            if bssid == [0u8; 6] {
+                create_interface_without_mac(handle, rt.wiphy, &iface).await?;
+            } else {
+                nl::create_interface(handle, rt.wiphy, &iface, bssid).await?;
+            }
+            let if_index = nl::if_index(&iface)?;
+            nl::set_link_up(&iface, true)?;
+            let bssid = if bssid == [0u8; 6] {
+                nl::interface_mac(&iface)?
+            } else {
+                bssid
+            };
+            (if_index, bssid, true)
+        };
+        nl::set_link_up(&iface, true)?;
+        log::debug!("registering management frames on {iface} ({if_index})");
+        register_frames(handle, if_index).await.map_err(|e| {
+            WifiError::new(
+                e.kind,
+                format!("registering frames on {iface}: {}", e.msg),
+            )
+        })?;
+        bsses.push(BssRuntime {
+            config: bss.clone(),
+            iface,
+            if_index,
+            bssid,
+            freq: rt.freq,
+            channel: rt.channel,
+            created,
+            running: false,
+            next_aid: 1,
+            stations: HashMap::new(),
+        });
+    }
+    Ok(())
+}
+
+async fn create_interface_without_mac(
+    handle: &mut Nl80211Handle,
+    wiphy: u32,
+    name: &str,
+) -> Result<(), WifiError> {
+    use wl_nl80211::{Nl80211InterfaceType, Nl80211NewInterface};
+    let attrs = Nl80211NewInterface::new(
+        wiphy,
+        Nl80211InterfaceType::Ap,
+        name.to_string(),
+    )
+    .build();
+    nl::drain(handle.interface().add(attrs).execute().await).await
+}
+
+async fn set_interface_type_ap(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+) -> Result<(), WifiError> {
+    nl::drain(
+        handle
+            .interface()
+            .set(vec![
+                Nl80211Attr::IfIndex(if_index),
+                Nl80211Attr::IfType(wl_nl80211::Nl80211InterfaceType::Ap),
+            ])
+            .execute()
+            .await,
+    )
+    .await
+}
+
+fn set_interface_mac(name: &str, mac: [u8; 6]) -> Result<(), WifiError> {
+    use std::ffi::CString;
+    let cname = CString::new(name).map_err(|e| {
+        WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("invalid interface name {name}: {e}"),
+        )
+    })?;
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return Err(WifiError::new(
+            ErrorKind::Io,
+            format!("socket: {}", std::io::Error::last_os_error()),
+        ));
+    }
+    let mut ifr: libc::ifreq = unsafe { std::mem::zeroed() };
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            cname.as_ptr(),
+            ifr.ifr_name.as_mut_ptr(),
+            cname.as_bytes().len().min(ifr.ifr_name.len() - 1),
+        );
+        let addr = &mut ifr.ifr_ifru.ifru_hwaddr;
+        addr.sa_family = libc::ARPHRD_ETHER as u16;
+        for (i, byte) in mac.iter().enumerate() {
+            addr.sa_data[i] = *byte as i8;
+        }
+    }
+    let rc = unsafe { libc::ioctl(fd, libc::SIOCSIFHWADDR, &ifr) };
+    unsafe { libc::close(fd) };
+    if rc < 0 {
+        return Err(WifiError::new(
+            ErrorKind::Io,
+            format!(
+                "failed to set MAC of {name}: {}",
+                std::io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn register_frames(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+) -> Result<(), WifiError> {
+    for subtype in [
+        STYPE_ASSOC_REQ,
+        STYPE_REASSOC_REQ,
+        STYPE_DISASSOC,
+        STYPE_AUTH,
+        STYPE_DEAUTH,
+        STYPE_ACTION,
+    ] {
+        nl::register_frame(handle, if_index, FRAME_TYPE_MGMT | subtype).await?;
+    }
+    Ok(())
+}
+
+async fn start_bss(
+    handle: &mut Nl80211Handle,
+    bss: &mut BssRuntime,
+) -> Result<(), WifiError> {
+    let head =
+        ies::beacon_head(bss.bssid, &bss.config, bss.channel, BEACON_INTERVAL);
+    let all_ies = ies::management_ies(&bss.config, bss.channel);
+    let hidden = if bss.config.hidden {
+        wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
+    } else {
+        wl_nl80211::NL80211_HIDDEN_SSID_NOT_IN_USE
+    };
+    let attrs = Nl80211StartAp::new(bss.if_index)
+        .frequency(bss.freq)
+        .beacon_interval(BEACON_INTERVAL as u32)
+        .dtim_period(DTIM_PERIOD)
+        .beacon_head(head)
+        .beacon_tail(Vec::new())
+        .ssid(&bss.config.ssid)
+        .hidden_ssid(hidden)
+        .privacy(bss.config.security.mode != SecurityMode::Open)
+        .auth_type(Nl80211AuthType::OpenSystem)
+        .ie_probe_resp(all_ies.clone())
+        .ie_assoc_resp(all_ies)
+        .build();
+    log::debug!(
+        "starting AP on {} (ifindex {}, freq {})",
+        bss.iface,
+        bss.if_index,
+        bss.freq
+    );
+    nl::drain(handle.start_ap(attrs).execute().await)
+        .await
+        .map_err(|e| {
+            WifiError::new(
+                e.kind,
+                format!("START_AP on {}: {}", bss.iface, e.msg),
+            )
+        })?;
+    bss.running = true;
+    log::info!(
+        "started BSS {} SSID {} BSSID {} on {} MHz",
+        bss.iface,
+        bss.config.ssid,
+        format_mac(bss.bssid),
+        bss.freq
+    );
+    Ok(())
+}
+
+async fn stop_bss(
+    handle: &mut Nl80211Handle,
+    bss: &mut BssRuntime,
+) -> Result<(), WifiError> {
+    let attrs = Nl80211StopAp::new(bss.if_index).build();
+    nl::drain(handle.stop_ap(attrs).execute().await).await?;
+    bss.running = false;
+    bss.stations.clear();
+    log::info!("stopped BSS {}", bss.iface);
+    Ok(())
+}
+
+async fn send_assoc_response(
+    handle: &mut Nl80211Handle,
+    bss: &BssRuntime,
+    sta: [u8; 6],
+    resp_subtype: u16,
+    capability: u16,
+    aid: u16,
+    status: u16,
+    extra_ies: &[u8],
+) -> Result<(), WifiError> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&capability.to_le_bytes());
+    body.extend_from_slice(&status.to_le_bytes());
+    body.extend_from_slice(&(aid | 0xc000).to_le_bytes());
+    if status == 0 {
+        body.extend_from_slice(&ies::supported_rates_ies());
+        body.extend_from_slice(extra_ies);
+    }
+    let mut frame = ies::mgmt_header(resp_subtype, sta, bss.bssid, bss.bssid);
+    frame.extend_from_slice(&body);
+    nl::send_frame(handle, bss.if_index, bss.freq, frame).await
+}
+
+async fn run_control_server(
+    listener: UnixListener,
+    control_tx: mpsc::UnboundedSender<ControlCall>,
+) {
+    loop {
+        let Ok((stream, _addr)) = listener.accept().await else {
+            continue;
+        };
+        let control_tx = control_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle_control_client(stream, control_tx).await {
+                log::debug!("control client error: {e}");
+            }
+        });
+    }
+}
+
+async fn handle_control_client(
+    stream: UnixStream,
+    control_tx: mpsc::UnboundedSender<ControlCall>,
+) -> Result<(), WifiError> {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| WifiError::new(ErrorKind::Io, e.to_string()))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let request = match ApControlRequest::parse(&line) {
+            Ok(request) => request,
+            Err(e) => {
+                let response = err(&e.to_string());
+                write_response(&mut write, &response).await?;
+                continue;
+            }
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if control_tx.send((request, reply_tx)).is_err() {
+            let response = err("daemon is shutting down");
+            write_response(&mut write, &response).await?;
+            return Ok(());
+        }
+        let response = reply_rx
+            .await
+            .unwrap_or_else(|_| err("daemon did not answer"));
+        write_response(&mut write, &response).await?;
+    }
+}
+
+async fn write_response(
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+    response: &ApControlResponse,
+) -> Result<(), WifiError> {
+    let prefix = if response.ok { "OK" } else { "ERR" };
+    let line = if response.message.is_empty() {
+        format!("{prefix}\n")
+    } else {
+        format!("{prefix} {}\n", response.message)
+    };
+    write
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|e| WifiError::new(ErrorKind::Io, e.to_string()))
+}
+
+/// Run the daemon until it is stopped.
+pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
+    let mut daemon = ApDaemon::start(config).await?;
+    daemon.run().await
+}

@@ -1,0 +1,25 @@
+[package]
+name = "shuli-apd"
+description = "WiFi access point daemon (hostapd equivalent)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "shuli-apd"
+path = "main.rs"
+
+[[bin]]
+name = "shuli-apctl"
+path = "apctl.rs"
+
+[dependencies]
+shuli-core.workspace = true
+shuli-ap.workspace = true
+tokio.workspace = true
+log.workspace = true
+env_logger.workspace = true
+futures.workspace = true

@@ -6,6 +6,8 @@ members = [
     "src/wired",
     "src/ipsec",
     "src/daemon",
+    "src/ap",
+    "src/apd",
 ]
 
 [workspace.package]
@@ -21,12 +23,13 @@ shuli-core = { path = "src/core" }
 shuli-wifi = { path = "src/wifi" }
 shuli-wired = { path = "src/wired" }
 shuli-ipsec = { path = "src/ipsec" }
+shuli-ap = { path = "src/ap" }
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
 rmsd_yaml = "0.2.0"
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 futures = "0.3"
 netlink-packet-core = "1.0.0-rc2"
 netlink-packet-generic = "1.0.0-rc2"

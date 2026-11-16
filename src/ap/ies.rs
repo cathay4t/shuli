@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Beacon/probe/association information element construction.
+
+use crate::config::{BssConfig, SecurityMode};
+
+pub(crate) const EID_SSID: u8 = 0;
+pub(crate) const EID_SUPPORTED_RATES: u8 = 1;
+pub(crate) const EID_DS_PARAM: u8 = 3;
+pub(crate) const EID_ERP: u8 = 42;
+pub(crate) const EID_EXT_SUPPORTED_RATES: u8 = 50;
+pub(crate) const EID_EXT_CAPAB: u8 = 127;
+
+pub(crate) const CAPABILITY_ESS: u16 = 0x0001;
+pub(crate) const CAPABILITY_PRIVACY: u16 = 0x0010;
+pub(crate) const CAPABILITY_SHORT_PREAMBLE: u16 = 0x0020;
+pub(crate) const CAPABILITY_SHORT_SLOT_TIME: u16 = 0x0400;
+
+/// Rates in units of 500 kbit/s, with the basic-rate bit where applicable.
+pub(crate) const SUPPORTED_RATES: [u8; 12] = [
+    0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
+];
+
+pub(crate) fn ie(element_id: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 2);
+    out.push(element_id);
+    out.push(body.len() as u8);
+    out.extend_from_slice(body);
+    out
+}
+
+pub(crate) fn ssid_ie(ssid: &str) -> Vec<u8> {
+    ie(EID_SSID, ssid.as_bytes())
+}
+
+pub(crate) fn ds_ie(channel: u32) -> Vec<u8> {
+    ie(EID_DS_PARAM, &[channel as u8])
+}
+
+pub(crate) fn supported_rates_ies() -> Vec<u8> {
+    let mut out = ie(EID_SUPPORTED_RATES, &SUPPORTED_RATES[..8]);
+    out.extend_from_slice(&ie(EID_EXT_SUPPORTED_RATES, &SUPPORTED_RATES[8..]));
+    out
+}
+
+pub(crate) fn erp_ie() -> Vec<u8> {
+    // Non-ERP present is not set; this is a plain 802.11g BSS.
+    ie(EID_ERP, &[0x00])
+}
+
+pub(crate) fn capability_info(security: &crate::config::SecurityConfig) -> u16 {
+    let mut capability =
+        CAPABILITY_ESS | CAPABILITY_SHORT_PREAMBLE | CAPABILITY_SHORT_SLOT_TIME;
+    if security.mode != SecurityMode::Open {
+        capability |= CAPABILITY_PRIVACY;
+    }
+    capability
+}
+
+/// Beacon head: 802.11 header, fixed beacon fields and the IEs before the
+/// TIM element (the kernel inserts the TIM itself).
+pub(crate) fn beacon_head(
+    bssid: [u8; 6],
+    bss: &BssConfig,
+    channel: u32,
+    beacon_interval: u16,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(&0x0080u16.to_le_bytes()); // Beacon
+    out.extend_from_slice(&0u16.to_le_bytes()); // Duration
+    out.extend_from_slice(&[0xff; 6]); // DA: broadcast
+    out.extend_from_slice(&bssid); // SA
+    out.extend_from_slice(&bssid); // BSSID
+    out.extend_from_slice(&0u16.to_le_bytes()); // Sequence control
+    out.extend_from_slice(&[0u8; 8]); // Timestamp
+    out.extend_from_slice(&beacon_interval.to_le_bytes());
+    out.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
+    out.extend_from_slice(&management_ies(bss, channel));
+    out
+}
+
+/// IEs shared by beacon, probe response and association response frames.
+pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&ssid_ie(&bss.ssid));
+    out.extend_from_slice(&supported_rates_ies());
+    out.extend_from_slice(&ds_ie(channel));
+    out.extend_from_slice(&erp_ie());
+    if bss.bss_transition || bss.rrm_neighbor_report {
+        out.extend_from_slice(&extended_capabilities(
+            bss.bss_transition,
+            bss.rrm_neighbor_report,
+        ));
+    }
+    out
+}
+
+fn extended_capabilities(btm: bool, rrm: bool) -> Vec<u8> {
+    // 802.11-2020 Extended Capabilities element: bit 0 is the 20/40 BSS
+    // coexistence bit, bit 24 is BSS Transition, bit 70 is Radio
+    // Measurement. The element is a bit field, so pick the octets that
+    // actually carry the requested bits.
+    let mut bits = [0u8; 11];
+    if btm {
+        bits[3] |= 1 << 0; // bit 24: BSS Transition
+    }
+    if rrm {
+        bits[8] |= 1 << 6; // bit 70: Radio Measurement
+    }
+    let last = bits.iter().rposition(|b| *b != 0).unwrap_or(0);
+    ie(EID_EXT_CAPAB, &bits[..=last])
+}
+
+/// Association response frame body: capability, status, AID, rates.
+pub(crate) fn assoc_resp_body(
+    capability: u16,
+    aid: u16,
+    extra_ies: &[u8],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&capability.to_le_bytes());
+    body.extend_from_slice(&0u16.to_le_bytes()); // status: success
+    body.extend_from_slice(&(aid | 0xc000).to_le_bytes());
+    body.extend_from_slice(&supported_rates_ies());
+    body.extend_from_slice(extra_ies);
+    body
+}
+
+/// Build a management frame header for an AP-to-STA unicast frame.
+pub(crate) fn mgmt_header(
+    frame_control: u16,
+    da: [u8; 6],
+    sa: [u8; 6],
+    bssid: [u8; 6],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(24);
+    out.extend_from_slice(&frame_control.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&da);
+    out.extend_from_slice(&sa);
+    out.extend_from_slice(&bssid);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
