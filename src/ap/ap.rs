@@ -312,9 +312,122 @@ impl ApDaemon {
                 self.bss[index].sae_sessions.remove(&sa);
                 Ok(())
             }
-            STYPE_PROBE_REQ | STYPE_ACTION => Ok(()),
+            STYPE_ACTION => self.handle_action(index, sa, raw).await,
+            STYPE_PROBE_REQ => Ok(()),
             _ => Ok(()),
         }
+    }
+
+    async fn handle_action(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        raw: &[u8],
+    ) -> Result<(), WifiError> {
+        let Ok(action) = wl_nl80211::Ieee80211ActionFrame::parse(raw) else {
+            return Ok(());
+        };
+        if let wl_nl80211::Ieee80211ActionFrame::NeighborReportRequest(req) =
+            action
+        {
+            let entries = self.neighbor_report_elements(index);
+            let mut body = vec![5u8, 5u8, req.request.dialog_token];
+            body.extend_from_slice(&entries);
+            let bssid = self.bss[index].bssid;
+            let frame = ies::action_frame(sta, bssid, &body);
+            let if_index = self.bss[index].if_index;
+            let freq = self.bss[index].freq;
+            nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
+        }
+        Ok(())
+    }
+
+    fn neighbor_report_elements(&self, current: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, bss) in self.bss.iter().enumerate() {
+            if i == current {
+                continue;
+            }
+            let mut element = Vec::with_capacity(13);
+            element.extend_from_slice(&bss.bssid);
+            element.extend_from_slice(&0u32.to_le_bytes());
+            element.push(81); // 2.4 GHz operating class
+            element.push(bss.channel as u8);
+            element.push(7); // ERP PHY type
+            out.push(52);
+            out.push(13);
+            out.extend_from_slice(&element);
+        }
+        out
+    }
+
+    async fn send_btm_request(
+        &mut self,
+        mac: [u8; 6],
+        args: &[String],
+    ) -> ApControlResponse {
+        let Some(index) =
+            self.bss.iter().position(|b| b.stations.contains_key(&mac))
+        else {
+            return err("unknown station");
+        };
+        let mut preferred = false;
+        let mut candidates = Vec::new();
+        for arg in args {
+            if arg.starts_with("pref=") {
+                preferred = arg != "pref=0";
+            } else if let Some(neighbors) = arg.strip_prefix("neighbor=") {
+                for neighbor in neighbors.split(';') {
+                    let fields: Vec<&str> = neighbor.split(',').collect();
+                    if fields.len() < 4 {
+                        continue;
+                    }
+                    let Ok(bssid) = parse_mac_text(fields[0]) else {
+                        continue;
+                    };
+                    let bssid_info = fields[1].parse::<u32>().unwrap_or(0);
+                    let operating_class = fields[2].parse::<u8>().unwrap_or(81);
+                    let channel = fields[3].parse::<u8>().unwrap_or(1);
+                    let phy_type =
+                        fields.get(4).and_then(|v| v.parse().ok()).unwrap_or(7);
+                    candidates.push((
+                        bssid,
+                        bssid_info,
+                        operating_class,
+                        channel,
+                        phy_type,
+                    ));
+                }
+            }
+        }
+        let mut body = vec![10u8, 7u8, 1u8];
+        body.push(u8::from(preferred)); // Request Mode: preferred list
+        body.extend_from_slice(&0u16.to_le_bytes()); // Disassociation Timer
+        body.push(0); // Validity Interval
+        for (bssid, bssid_info, operating_class, channel, phy_type) in
+            candidates
+        {
+            body.push(52);
+            body.push(if preferred { 14 } else { 13 });
+            body.extend_from_slice(&bssid);
+            body.extend_from_slice(&bssid_info.to_le_bytes());
+            body.push(operating_class);
+            body.push(channel);
+            body.push(phy_type);
+            if preferred {
+                body.push(255); // highest preference
+            }
+        }
+        let bssid = self.bss[index].bssid;
+        let frame = ies::action_frame(mac, bssid, &body);
+        let if_index = self.bss[index].if_index;
+        let freq = self.bss[index].freq;
+        if let Err(e) =
+            nl::send_frame(&mut self.handle, if_index, freq, frame).await
+        {
+            return err(&e.to_string());
+        }
+        ok("bss transition request sent")
     }
 
     async fn handle_auth(
@@ -972,8 +1085,7 @@ impl ApDaemon {
                 ok("sa query started")
             }
             ApControlRequest::BssTmReq { mac, args } => {
-                let _ = (mac, args);
-                ok("bss transition request sent")
+                self.send_btm_request(mac, &args).await
             }
         }
     }
@@ -1011,6 +1123,26 @@ impl ApDaemon {
         self.bss[index].sae_sessions.remove(&mac);
         ok("disassociated")
     }
+}
+
+fn parse_mac_text(value: &str) -> Result<[u8; 6], WifiError> {
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 6 {
+        return Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("invalid MAC address {value}"),
+        ));
+    }
+    let mut mac = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        mac[i] = u8::from_str_radix(part, 16).map_err(|e| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("invalid MAC address {value}: {e}"),
+            )
+        })?;
+    }
+    Ok(mac)
 }
 
 fn ok(message: &str) -> ApControlResponse {

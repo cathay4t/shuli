@@ -3886,9 +3886,8 @@ async fn wifi_client_roam_scan_stays_connected() {
     }
     let _guard = WIFI_LOCK.lock().await;
     // Single-BSS AP: a roam scan can never find a better candidate, so it
-    // must decide to stay. This test needs hostapd's 802.11k Neighbor
-    // Report responder until the AP's RRM action-frame handling lands.
-    let _env = WifiTestEnv::setup(WPA2_PSK_HOSTAPD_CONF);
+    // must decide to stay.
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));

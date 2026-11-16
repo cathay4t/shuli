@@ -198,6 +198,17 @@ pub(crate) fn assoc_resp_body(
     body
 }
 
+/// Build an Action management frame to a station.
+pub(crate) fn action_frame(
+    da: [u8; 6],
+    bssid: [u8; 6],
+    body: &[u8],
+) -> Vec<u8> {
+    let mut frame = mgmt_header(0x00d0, da, bssid, bssid);
+    frame.extend_from_slice(body);
+    frame
+}
+
 /// Build a management frame header for an AP-to-STA unicast frame.
 pub(crate) fn mgmt_header(
     frame_control: u16,
