@@ -35,7 +35,8 @@ use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
 use shuli_ap::{
-    ApConfig, BssConfig, Pmf, RadioConfig, SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, Cipher, Pmf, RadioConfig, SaePwe, SecurityConfig,
+    SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -302,144 +303,6 @@ impl Drop for WifiTestEnv {
         let _ = std::fs::remove_file("/tmp/shuli_rs_test_hostapd.pid");
     }
 }
-
-const SAE_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe=2
-sae_password=12345678
-ctrl_interface=/var/run/hostapd
-";
-
-/// OWE (Enhanced Open) AP. FullMAC does not support it yet; the scan
-/// must reject it with NoSupport instead of attempting CONNECT.
-const OWE_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-OWE
-wpa=2
-wpa_key_mgmt=OWE
-rsn_pairwise=CCMP
-ieee80211w=2
-ctrl_interface=/var/run/hostapd
-";
-
-/// `anti_clogging_threshold=0` makes hostapd require an
-/// anti-clogging token for every SAE commit.
-const SAE_ANTI_CLOGGING_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe=2
-anti_clogging_threshold=0
-sae_password=12345678
-ctrl_interface=/var/run/hostapd
-";
-
-/// `sae_pwe=0` restricts hostapd to hunting-and-pecking commits,
-/// so an H2E commit is rejected with UNSPECIFIED_FAILURE.
-const SAE_HNP_ONLY_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe=0
-sae_password=12345678
-ctrl_interface=/var/run/hostapd
-";
-
-/// the AP only accepts the SAE password with identifier
-/// `corp-id` (`sae_password=<pass>|id=<id>`).
-const SAE_PASSWORD_ID_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-PWID
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe=2
-sae_password=12345678|id=corp-id
-ctrl_interface=/var/run/hostapd
-";
-
-/// hostapd with a non-default BIP group management cipher
-/// (BIP-GMAC-256).  shuli must advertise the same cipher in its RSNE
-/// and install the IGTK with it for protected frames to work.
-const SAE_BIP_GMAC256_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-BIP
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-group_mgmt_cipher=BIP-GMAC-256
-sae_pwe=2
-sae_password=12345678
-ctrl_interface=/var/run/hostapd
-";
-
-/// hostapd sends the Transition Disable KDE (bitmap 0x08 =
-/// Enhanced Open disabled) in 4-way Message 3.  The connection must
-/// still complete.
-const SAE_TRANSITION_DISABLE_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-TD
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe=2
-sae_password=12345678
-transition_disable=0x08
-ctrl_interface=/var/run/hostapd
-";
-
-/// hostapd with Extended Key ID enabled for pairwise
-/// keys.
-const SAE_EXT_KEY_ID_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-EKID
-wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe=2
-sae_password=12345678
-extended_key_id=1
-ctrl_interface=/var/run/hostapd
-";
 
 const WPA2_PSK_PMF_HOSTAPD_CONF: &str = r"
 interface=wifi_ap
@@ -823,6 +686,72 @@ fn sha256_psk_ap_config() -> ApConfig {
         false,
         false,
     )
+}
+
+/// One-BSS AP config with the given security settings.
+fn security_ap_config(ssid: &str, security: SecurityConfig) -> ApConfig {
+    let mut bss = BssConfig::new(ssid);
+    bss.security = security;
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![bss],
+            ..Default::default()
+        }],
+    }
+}
+
+fn sae_security() -> SecurityConfig {
+    SecurityConfig {
+        mode: SecurityMode::Sae,
+        sae_password: Some("12345678".to_string()),
+        sae_pwe: SaePwe::Auto,
+        pmf: Pmf::Required,
+        ..Default::default()
+    }
+}
+
+fn sae_ap_config() -> ApConfig {
+    security_ap_config("Test-WIFI", sae_security())
+}
+
+fn sae_anti_clogging_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.anti_clogging_threshold = Some(0);
+    security_ap_config("Test-WIFI", security)
+}
+
+fn sae_hnp_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.sae_pwe = SaePwe::Hnp;
+    security_ap_config("Test-WIFI", security)
+}
+
+fn sae_password_id_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.sae_password_id = Some("corp-id".to_string());
+    security_ap_config("Test-WIFI-PWID", security)
+}
+
+fn sae_bip_gmac256_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.group_mgmt_cipher = Cipher::BipGmac256;
+    security_ap_config("Test-WIFI-BIP", security)
+}
+
+fn sae_transition_disable_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.transition_disable = Some(0x08);
+    security_ap_config("Test-WIFI-TD", security)
+}
+
+fn sae_ext_key_id_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.extended_key_id = true;
+    security_ap_config("Test-WIFI-EKID", security)
 }
 
 fn tkip_ap_config() -> ApConfig {
@@ -1300,7 +1229,7 @@ async fn wifi_client_sae_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -1330,7 +1259,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("wrong-password"));
@@ -1362,7 +1291,7 @@ async fn wifi_client_sae_anti_clogging() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_ANTI_CLOGGING_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_anti_clogging_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -1398,7 +1327,7 @@ async fn wifi_client_sae_hnp_fallback() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HNP_ONLY_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_hnp_ap_config());
 
     // Auto (default): the AP's RSNXE doesn't advertise H2E, so the
     // client picks hunting-and-pecking up front and connects without
@@ -1454,7 +1383,7 @@ async fn wifi_client_sae_password_identifier() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_PASSWORD_ID_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_password_id_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PWID", Some("12345678"));
@@ -1484,7 +1413,7 @@ async fn wifi_client_sae_bip_gmac256() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_BIP_GMAC256_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_bip_gmac256_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-BIP", Some("12345678"));
@@ -1570,7 +1499,7 @@ async fn wifi_client_sae_transition_disable() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_TRANSITION_DISABLE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_transition_disable_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-TD", Some("12345678"));
@@ -1598,7 +1527,7 @@ async fn wifi_client_sae_ext_key_id() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_EXT_KEY_ID_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ext_key_id_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-EKID", Some("12345678"));
@@ -1677,7 +1606,8 @@ async fn wifi_client_multi_network_connect() {
 
     // Bring the AP up late: the background scan picks it up on a later
     // cycle and connects with the right passphrase.
-    env.start_hostapd(SAE_HOSTAPD_CONF);
+    let mut late_config = sae_ap_config();
+    env.start_apd(&mut late_config);
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
         state,
@@ -1706,7 +1636,7 @@ async fn wifi_client_sae_pmf_sa_query() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -2267,7 +2197,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -2390,7 +2320,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -2473,7 +2403,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -2828,7 +2758,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -2955,7 +2885,7 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));
@@ -4758,7 +4688,7 @@ async fn wifi_client_fullmac_rejects_sae() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAE_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));

@@ -53,6 +53,7 @@ pub(crate) struct PskAuth {
     pub(crate) transition_disable: Option<u8>,
     pub(crate) extended_key_id: bool,
     pub(crate) rsne: Vec<u8>,
+    pub(crate) rsnxe: Vec<u8>,
 }
 
 impl PskAuth {
@@ -101,7 +102,44 @@ impl PskAuth {
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
+            rsnxe: super::ies::rsnxe(bss),
         })
+    }
+
+    /// Build the 4-way parameters from an already-derived PMK (SAE,
+    /// OWE, EAP, or a cached PMKSA).
+    pub(crate) fn from_parts(
+        bss: &BssConfig,
+        pmk: [u8; 32],
+        mic_alg: MicAlg,
+        desc_version: u16,
+        mfp: bool,
+    ) -> Self {
+        let security = &bss.security;
+        let igtk_len = match security.group_mgmt_cipher {
+            Cipher::BipGmac256 => 32,
+            _ => 16,
+        };
+        let mut gtk = vec![0u8; 16];
+        let mut igtk = vec![0u8; igtk_len];
+        getrandom::fill(&mut gtk).expect("RNG");
+        getrandom::fill(&mut igtk).expect("RNG");
+        Self {
+            pmk,
+            mic_alg,
+            desc_version,
+            mfp,
+            group: GroupKeys {
+                gtk,
+                gtk_index: 1,
+                igtk,
+                igtk_index: 4,
+            },
+            transition_disable: security.transition_disable,
+            extended_key_id: security.extended_key_id,
+            rsne: super::ies::rsne(bss).unwrap_or_default(),
+            rsnxe: super::ies::rsnxe(bss),
+        }
     }
 }
 
@@ -261,6 +299,7 @@ fn transition_disable_kde(bitmap: u8) -> Vec<u8> {
 
 fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
     let mut plain = auth.rsne.clone();
+    plain.extend_from_slice(&auth.rsnxe);
     plain.extend_from_slice(&gtk_kde(&auth.group.gtk, auth.group.gtk_index));
     if sta_mfp {
         plain.extend_from_slice(&igtk_kde(

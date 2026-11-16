@@ -7,7 +7,10 @@ use std::{collections::HashMap, path::PathBuf};
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use genetlink::RawGenlMessage;
 use netlink_packet_core::NetlinkMessage;
-use shuli_core::{ErrorKind, WifiError};
+use shuli_core::{
+    ErrorKind, WifiError,
+    wifi_crypto::{handshake4::MicAlg, sae::SaeAuth},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
@@ -54,6 +57,18 @@ struct RadioRuntime {
 struct Station {
     aid: u16,
     wpa: Option<wpa::StaHandshake>,
+    auth: Option<wpa::PskAuth>,
+}
+
+struct SaeSession {
+    challenged: bool,
+    token: Vec<u8>,
+    auth: Option<SaeAuth>,
+    ap_confirm: Vec<u8>,
+    pmk: Option<[u8; 32]>,
+    pmkid: Option<[u8; 16]>,
+    h2e: bool,
+    confirmed: bool,
 }
 
 struct BssRuntime {
@@ -67,6 +82,8 @@ struct BssRuntime {
     running: bool,
     next_aid: u16,
     stations: HashMap<[u8; 6], Station>,
+    sae_sessions: HashMap<[u8; 6], SaeSession>,
+    sae_pmk: HashMap<[u8; 6], ([u8; 32], [u8; 16])>,
     psk_auth: Option<wpa::PskAuth>,
     eapol: Option<RawEapol>,
 }
@@ -288,6 +305,7 @@ impl ApDaemon {
             }
             STYPE_DEAUTH | STYPE_DISASSOC => {
                 self.bss[index].stations.remove(&sa);
+                self.bss[index].sae_sessions.remove(&sa);
                 Ok(())
             }
             STYPE_PROBE_REQ | STYPE_ACTION => Ok(()),
@@ -307,7 +325,16 @@ impl ApDaemon {
         let algorithm = u16::from_le_bytes([raw[24], raw[25]]);
         let transaction = u16::from_le_bytes([raw[26], raw[27]]);
         let status = u16::from_le_bytes([raw[28], raw[29]]);
+        let payload = raw[30..].to_vec();
+        log::debug!(
+            "auth from {}: alg={algorithm} txn={transaction} status={status} \
+             raw_len={} payload_len={}",
+            format_mac(sta),
+            raw.len(),
+            payload.len()
+        );
         let bssid = self.bss[index].bssid;
+        let mode = self.bss[index].config.security.mode;
         match algorithm {
             WLAN_AUTH_OPEN if transaction == 1 && status == 0 => {
                 let mut body = Vec::new();
@@ -326,9 +353,21 @@ impl ApDaemon {
                 .await?;
                 Ok(())
             }
+            WLAN_AUTH_SAE
+                if mode == SecurityMode::Sae
+                    && transaction == 1
+                    && (status == 0 || status == 126) =>
+            {
+                let h2e = status == 126;
+                self.handle_sae_commit(index, sta, h2e, &payload).await
+            }
+            WLAN_AUTH_SAE if mode == SecurityMode::Sae && transaction == 2 => {
+                self.handle_sae_confirm(index, sta, &payload).await
+            }
             WLAN_AUTH_SAE => {
                 log::debug!(
-                    "SAE authentication is not implemented yet for {}",
+                    "unexpected SAE auth txn={transaction} status={status} \
+                     from {}",
                     format_mac(sta)
                 );
                 Ok(())
@@ -341,6 +380,195 @@ impl ApDaemon {
                 Ok(())
             }
         }
+    }
+
+    async fn send_auth_response(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        transaction: u16,
+        status: u16,
+        payload: &[u8],
+    ) -> Result<(), WifiError> {
+        let bssid = self.bss[index].bssid;
+        let mut body = Vec::new();
+        body.extend_from_slice(&WLAN_AUTH_SAE.to_le_bytes());
+        body.extend_from_slice(&transaction.to_le_bytes());
+        body.extend_from_slice(&status.to_le_bytes());
+        body.extend_from_slice(payload);
+        let mut frame = ies::mgmt_header(0x00b0, sta, bssid, bssid);
+        frame.extend_from_slice(&body);
+        let if_index = self.bss[index].if_index;
+        let freq = self.bss[index].freq;
+        nl::send_frame(&mut self.handle, if_index, freq, frame).await
+    }
+
+    async fn handle_sae_commit(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        h2e: bool,
+        payload: &[u8],
+    ) -> Result<(), WifiError> {
+        let security = self.bss[index].config.security.clone();
+        let allowed = match security.sae_pwe {
+            crate::config::SaePwe::H2e => h2e,
+            crate::config::SaePwe::Hnp => !h2e,
+            crate::config::SaePwe::Auto => true,
+        };
+        if !allowed {
+            log::warn!(
+                "SAE commit from {}: H2E={h2e} not allowed by {:?}",
+                format_mac(sta),
+                security.sae_pwe
+            );
+            return self.send_auth_response(index, sta, 1, 1, &[]).await;
+        }
+        if payload.len() < 98 {
+            log::warn!(
+                "SAE commit from {} too short: {} bytes",
+                format_mac(sta),
+                payload.len()
+            );
+            return self.send_auth_response(index, sta, 1, 1, &[]).await;
+        }
+        let group = u16::from_le_bytes([payload[0], payload[1]]);
+        if group != 19 {
+            return self.send_auth_response(index, sta, 1, 77, &[]).await;
+        }
+        let mut session =
+            self.bss[index]
+                .sae_sessions
+                .remove(&sta)
+                .unwrap_or(SaeSession {
+                    challenged: false,
+                    token: Vec::new(),
+                    auth: None,
+                    ap_confirm: Vec::new(),
+                    pmk: None,
+                    pmkid: None,
+                    h2e,
+                    confirmed: false,
+                });
+        if session.confirmed {
+            // A fresh commit after a completed SAE (the client restarted
+            // authentication) must start a new exchange; a retransmitted
+            // commit is ignored later by the client and AP confirm retry.
+            session.confirmed = false;
+            session.auth = None;
+            session.pmk = None;
+        }
+        let challenge_required = security.anti_clogging_threshold == Some(0);
+        if challenge_required && !session.challenged {
+            let mut token = vec![0u8; 16];
+            getrandom::fill(&mut token).expect("RNG");
+            let mut reply = Vec::new();
+            reply.extend_from_slice(&19u16.to_le_bytes());
+            if h2e {
+                reply.push(255);
+                reply.push((1 + token.len()) as u8);
+                reply.push(93);
+                reply.extend_from_slice(&token);
+            } else {
+                reply.extend_from_slice(&token);
+            }
+            session.challenged = true;
+            session.token = token;
+            session.h2e = h2e;
+            self.bss[index].sae_sessions.insert(sta, session);
+            return self.send_auth_response(index, sta, 1, 76, &reply).await;
+        }
+        let password = security
+            .sae_password
+            .clone()
+            .or_else(|| security.passphrase.clone())
+            .unwrap_or_default();
+        let mut auth = SaeAuth::new_with_password_id(
+            &password,
+            &self.bss[index].config.ssid,
+            sta,
+            self.bss[index].bssid,
+            h2e,
+            false,
+            security.sae_password_id.as_deref(),
+        )?;
+        let (scalar, elem) = auth.build_commit(&mut getrandom::SysRng)?;
+        let peer_scalar = &payload[2..34];
+        let peer_elem = &payload[34..98];
+        let mut elements = &payload[98..];
+        if session.challenged && !h2e && !session.token.is_empty() {
+            let skip = session.token.len().min(elements.len());
+            elements = &elements[skip..];
+        }
+        let confirm = auth.process_commit_with_elements(
+            peer_scalar,
+            peer_elem,
+            elements,
+        )?;
+        let pmk = auth.pmk();
+        let pmkid = auth.pmkid();
+        session.auth = Some(auth);
+        session.ap_confirm = confirm;
+        session.pmk = pmk;
+        session.pmkid = pmkid;
+        session.h2e = h2e;
+        self.bss[index].sae_sessions.insert(sta, session);
+        let mut reply = Vec::new();
+        reply.extend_from_slice(&19u16.to_le_bytes());
+        reply.extend_from_slice(&scalar);
+        reply.extend_from_slice(&elem);
+        if let Some(id) = &security.sae_password_id {
+            reply.push(255);
+            reply.push((1 + id.len()) as u8);
+            reply.push(33);
+            reply.extend_from_slice(id.as_bytes());
+        }
+        let status = if h2e { 126 } else { 0 };
+        self.send_auth_response(index, sta, 1, status, &reply).await
+    }
+
+    async fn handle_sae_confirm(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        payload: &[u8],
+    ) -> Result<(), WifiError> {
+        let Some(mut session) = self.bss[index].sae_sessions.remove(&sta)
+        else {
+            return Ok(());
+        };
+        let Some(auth) = session.auth.as_mut() else {
+            self.bss[index].sae_sessions.insert(sta, session);
+            return Ok(());
+        };
+        if !session.confirmed {
+            match auth.process_confirm(payload) {
+                Ok(pmk) => {
+                    session.pmk = Some(pmk);
+                    session.confirmed = true;
+                    if let (Some(pmk), Some(pmkid)) =
+                        (session.pmk, session.pmkid)
+                    {
+                        self.bss[index].sae_pmk.insert(sta, (pmk, pmkid));
+                    }
+                }
+                Err(e) => {
+                    self.bss[index].sae_sessions.insert(sta, session);
+                    log::warn!(
+                        "SAE confirm from {} rejected: {e}",
+                        format_mac(sta)
+                    );
+                    return self
+                        .send_auth_response(index, sta, 2, 15, &[])
+                        .await;
+                }
+            }
+        }
+        let mut reply = Vec::new();
+        reply.extend_from_slice(&1u16.to_le_bytes());
+        reply.extend_from_slice(&session.ap_confirm);
+        self.bss[index].sae_sessions.insert(sta, session);
+        self.send_auth_response(index, sta, 2, 0, &reply).await
     }
 
     async fn handle_assoc(
@@ -367,7 +595,7 @@ impl ApDaemon {
         } else {
             STYPE_ASSOC_RESP
         };
-        let (aid, psk_auth, open) = {
+        let (aid, mut psk_auth, open) = {
             let bss = &mut self.bss[index];
             (
                 bss.aid(),
@@ -375,6 +603,19 @@ impl ApDaemon {
                 bss.config.security.mode == SecurityMode::Open,
             )
         };
+        if psk_auth.is_none()
+            && self.bss[index].config.security.mode == SecurityMode::Sae
+            && let Some((pmk, _pmkid)) =
+                self.bss[index].sae_pmk.get(&sta).copied()
+        {
+            psk_auth = Some(wpa::PskAuth::from_parts(
+                &self.bss[index].config,
+                pmk,
+                MicAlg::AesCmac,
+                0,
+                true,
+            ));
+        }
         if psk_auth.is_none() && !open {
             log::warn!(
                 "dropping association from {}: security mode {:?} is not \
@@ -442,21 +683,22 @@ impl ApDaemon {
         frame.extend_from_slice(&body);
         nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
 
-        let wpa_state = if let Some(auth) = psk_auth {
+        let (wpa_state, station_auth) = if let Some(auth) = psk_auth {
             let handshake = wpa::StaHandshake::new(&auth, bssid, sta)?;
             let msg1 = handshake.msg1.clone();
             if let Some(socket) = &self.bss[index].eapol {
                 socket.send(sta, &msg1)?;
             }
-            Some(handshake)
+            (Some(handshake), Some(auth))
         } else {
-            None
+            (None, None)
         };
         self.bss[index].stations.insert(
             sta,
             Station {
                 aid,
                 wpa: wpa_state,
+                auth: station_auth,
             },
         );
         log::info!(
@@ -483,7 +725,12 @@ impl ApDaemon {
         else {
             return Ok(());
         };
-        let Some(auth) = self.bss[index].psk_auth.clone() else {
+        let sta = frame.src;
+        let Some(auth) = self.bss[index]
+            .stations
+            .get(&sta)
+            .and_then(|station| station.auth.clone())
+        else {
             return Ok(());
         };
         let Some(key) = wpa::parse_key_frame(&frame.payload) else {
@@ -491,7 +738,6 @@ impl ApDaemon {
         };
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
-        let sta = frame.src;
         if wpa::is_msg2(&key) {
             let (msg3, tk, keys_installed) = {
                 let Some(station) = self.bss[index].stations.get_mut(&sta)
@@ -651,7 +897,17 @@ impl ApDaemon {
             ApControlRequest::Disassociate { mac, reason } => {
                 self.disassociate(mac, reason).await
             }
-            ApControlRequest::PmksaFlush(_) => ok("pmksa cache flushed"),
+            ApControlRequest::PmksaFlush(target) => {
+                let indices = self.target_indices(target.as_deref());
+                if indices.is_empty() {
+                    return err("no matching BSS");
+                }
+                for index in indices {
+                    self.bss[index].sae_pmk.clear();
+                    self.bss[index].sae_sessions.clear();
+                }
+                ok("pmksa cache flushed")
+            }
             ApControlRequest::SaQuery(mac) => {
                 let _ = mac;
                 ok("sa query started")
@@ -693,6 +949,7 @@ impl ApDaemon {
         }
         let _ = nl::delete_station(&mut self.handle, if_index, mac).await;
         self.bss[index].stations.remove(&mac);
+        self.bss[index].sae_sessions.remove(&mac);
         ok("disassociated")
     }
 }
@@ -781,7 +1038,7 @@ async fn prepare_bsses(
             )
         })?;
         let psk_auth = wpa::PskAuth::from_bss(bss);
-        let eapol = if psk_auth.is_some() {
+        let eapol = if bss.security.mode != SecurityMode::Open {
             let socket = RawEapol::open(if_index)?;
             socket.spawn_reader(eapol_tx.clone());
             Some(socket)
@@ -799,6 +1056,8 @@ async fn prepare_bsses(
             running: false,
             next_aid: 1,
             stations: HashMap::new(),
+            sae_sessions: HashMap::new(),
+            sae_pmk: HashMap::new(),
             psk_auth,
             eapol,
         });

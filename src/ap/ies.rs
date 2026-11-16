@@ -132,11 +132,22 @@ pub(crate) fn rsne(bss: &BssConfig) -> Option<Vec<u8>> {
         capabilities |= 0x0040; // MFPR
     }
     body.extend_from_slice(&capabilities.to_le_bytes());
+    body.extend_from_slice(&0u16.to_le_bytes()); // PMKID count
     if capabilities & 0x0080 != 0 {
         body.extend_from_slice(&cipher_selector(security.group_mgmt_cipher));
     }
-    body.extend_from_slice(&0u16.to_le_bytes()); // PMKID count
     Some(ie(EID_RSN, &body))
+}
+
+/// RSNXE element for the BSS (SAE H2E capability), or empty.
+pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
+    if bss.security.mode == SecurityMode::Sae
+        && bss.security.sae_pwe != crate::config::SaePwe::Hnp
+    {
+        wl_nl80211::sae_rsnxe()
+    } else {
+        Vec::new()
+    }
 }
 
 /// IEs shared by beacon, probe response and association response frames.
@@ -149,6 +160,7 @@ pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
+    out.extend_from_slice(&rsnxe(bss));
     if bss.bss_transition || bss.rrm_neighbor_report {
         out.extend_from_slice(&extended_capabilities(
             bss.bss_transition,
