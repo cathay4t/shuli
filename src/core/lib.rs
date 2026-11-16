@@ -9,6 +9,9 @@ pub mod eap;
 pub mod eap_tls;
 pub mod eapol;
 mod error;
+#[cfg(feature = "wifi-crypto")]
+#[doc(hidden)]
+pub mod wifi_crypto;
 
 #[cfg(test)]
 mod tests;

@@ -18,7 +18,7 @@ use crate::{ErrorKind, WifiError};
 
 /// Validate an OCI KDE against the expected frequency; returns an error
 /// when OCV is enabled but the OCI is missing or mismatched.
-pub(crate) fn verify_oci(
+pub fn verify_oci(
     key_data: &[u8],
     freq_mhz: u32,
 ) -> Result<(), WifiError> {

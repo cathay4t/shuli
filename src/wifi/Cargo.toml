@@ -16,7 +16,7 @@ name = "shuli_wifi"
 path = "lib.rs"
 
 [dependencies]
-shuli-core = { workspace = true, features = ["netlink"] }
+shuli-core = { workspace = true, features = ["netlink", "wifi-crypto"] }
 wl-nl80211.workspace = true
 tokio.workspace = true
 log.workspace = true

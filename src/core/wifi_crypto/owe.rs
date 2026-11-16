@@ -15,7 +15,7 @@ use p256::{
 use sha2::{Digest, Sha256};
 use wl_nl80211::Ieee80211ElementBuffer;
 
-use crate::{ErrorKind, WifiError, crypto::kdf};
+use crate::{ErrorKind, WifiError, wifi_crypto::kdf};
 
 const GROUP_19: u16 = 19;
 const P256_COORD_LEN: usize = 32;
@@ -29,7 +29,7 @@ const PMK_LEN: usize = 32;
 const OWE_DH_EXTENSION_ID: u8 = 32;
 
 /// OWE Diffie-Hellman state for a single association attempt.
-pub(crate) struct OweAuth {
+pub struct OweAuth {
     secret: SecretKey,
     /// Our public key as raw x||y (64 bytes for P-256).
     our_pubkey_raw: Vec<u8>,
@@ -153,7 +153,7 @@ impl OweAuth {
 /// Find the OWE DH Parameter Element in an IE buffer and return
 /// the data after Element ID + Length + Extension (i.e. starting
 /// at the Group field).
-pub(crate) fn find_owe_dh_element(ies: &[u8]) -> Option<&[u8]> {
+pub fn find_owe_dh_element(ies: &[u8]) -> Option<&[u8]> {
     let mut pos = 0;
     // An element that is not complete - trailing bytes that are too
     // short for their Length field - ends the parse.

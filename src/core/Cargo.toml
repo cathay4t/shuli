@@ -19,7 +19,32 @@ log.workspace = true
 rustls.workspace = true
 wl-nl80211 = { workspace = true, optional = true }
 netlink-packet-core = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
+pbkdf2 = { workspace = true, optional = true }
+cmac = { workspace = true, optional = true }
+aes = { workspace = true, optional = true }
+aes-kw = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 
 [features]
 default = []
 netlink = ["dep:wl-nl80211", "dep:netlink-packet-core"]
+wifi-crypto = [
+    "dep:p256",
+    "dep:getrandom",
+    "dep:sha2",
+    "dep:sha1",
+    "dep:hmac",
+    "dep:hkdf",
+    "dep:pbkdf2",
+    "dep:cmac",
+    "dep:aes",
+    "dep:aes-kw",
+    "dep:subtle",
+    "dep:wl-nl80211",
+]

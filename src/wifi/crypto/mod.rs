@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-pub mod ft;
-pub mod handshake4;
-pub mod kdf;
-pub mod ocv;
-pub mod owe;
-pub mod sae;
+//! WiFi crypto primitives.
+//!
+//! The implementations live in `shuli-core` so the AP stack can share
+//! them; re-export them here to keep the existing client module paths.
+
+pub(crate) use shuli_core::wifi_crypto::{ft, handshake4, kdf, owe, sae};
+
+#[cfg(test)]
+pub(crate) use shuli_core::wifi_crypto::ocv;

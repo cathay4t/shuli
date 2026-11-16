@@ -27,7 +27,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     ErrorKind, WifiError,
-    crypto::kdf::{hkdf_expand, hkdf_extract_sha256, kdf, sae_confirm},
+    wifi_crypto::kdf::{hkdf_expand, hkdf_extract_sha256, kdf, sae_confirm},
 };
 
 const SAE_GROUP19_ID: u16 = 19;
@@ -37,10 +37,10 @@ const SAE_PMK_LEN: usize = 32;
 /// IEEE 802.11 status code for an H2E SAE commit (802.11-2020 §12.4.4.4).
 const SAE_STATUS_H2E: u16 = 126;
 /// IEEE 802.11 status code 76: anti-clogging token required.
-pub(crate) const SAE_STATUS_ANTI_CLOGGING: u16 = 76;
+pub const SAE_STATUS_ANTI_CLOGGING: u16 = 76;
 /// IEEE 802.11 status code 123: the AP does not know the SAE password
 /// identifier (missing when one was required, or wrong).
-pub(crate) const SAE_STATUS_UNKNOWN_PASSWORD_IDENTIFIER: u16 = 123;
+pub const SAE_STATUS_UNKNOWN_PASSWORD_IDENTIFIER: u16 = 123;
 /// Element ID extension of the Anti-Clogging Token Container element
 /// (inside the `WLAN_EID_EXTENSION` = 255 element, 802.11-2020 §9.4.2.47.4).
 const EXT_ANTI_CLOGGING_TOKEN: u8 = 93;
@@ -60,8 +60,8 @@ type FieldElement = <NistP256 as FieldArithmetic>::FieldElement;
 /// SAE handshake
 /// Hash-to-Element group 19(NIST P-256 elliptic curve)
 #[derive(Clone, Debug)]
-pub(crate) struct SaeAuth {
-    pub(crate) pwe: ProjectivePoint,
+pub struct SaeAuth {
+    pub pwe: ProjectivePoint,
     rand: Scalar,
     scalar: Scalar,
     elem: ProjectivePoint,
@@ -98,7 +98,7 @@ impl SaeAuth {
     /// Convenience constructor without a password identifier (used by
     /// unit tests; production callers pass the identifier explicitly).
     #[allow(dead_code)]
-    pub(crate) fn new(
+    pub fn new(
         password: &str,
         ssid: &str,
         mac_sta: [u8; 6],
@@ -119,7 +119,7 @@ impl SaeAuth {
 
     /// Like [`new`](Self::new), with an optional SAE password
     /// identifier.
-    pub(crate) fn new_with_password_id(
+    pub fn new_with_password_id(
         password: &str,
         ssid: &str,
         mac_sta: [u8; 6],
@@ -166,22 +166,22 @@ impl SaeAuth {
     }
 
     /// SAE group identifier (19 = P-256).
-    pub(crate) fn group_id(&self) -> u16 {
+    pub fn group_id(&self) -> u16 {
         SAE_GROUP19_ID
     }
 
     /// Whether the PWE was derived with hash-to-element.
-    pub(crate) fn is_h2e(&self) -> bool {
+    pub fn is_h2e(&self) -> bool {
         self.h2e
     }
 
     /// Set the AKM Suite Selector advertised in the SAE commit.
-    pub(crate) fn set_akm_selector(&mut self, selector: Option<[u8; 4]>) {
+    pub fn set_akm_selector(&mut self, selector: Option<[u8; 4]>) {
         self.akm_selector = selector;
     }
 
     /// Whether a rejected H2E commit may fall back to hunting-and-pecking.
-    pub(crate) fn hnp_fallback_allowed(&self) -> bool {
+    pub fn hnp_fallback_allowed(&self) -> bool {
         self.hnp_fallback
     }
 
@@ -191,7 +191,7 @@ impl SaeAuth {
     /// [`generate_commit`](Self::generate_commit), which leaves the
     /// values in `own_scalar_bytes`/`own_elem_bytes` without allocating.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn build_commit(
+    pub fn build_commit(
         &mut self,
         rng: &mut impl TryRng,
     ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
@@ -249,7 +249,7 @@ impl SaeAuth {
     /// Process peer's commit (scalar + element). Derives KCK/PMK/PMKID and
     /// returns our confirm value (32-byte CN output).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn process_commit(
+    pub fn process_commit(
         &mut self,
         peer_scalar_bytes: &[u8],
         peer_elem_bytes: &[u8],
@@ -264,7 +264,7 @@ impl SaeAuth {
     /// Like [`process_commit`](Self::process_commit) but also validates
     /// the extended elements that follow the commit-element (AKM Suite
     /// Selector and Password Identifier).
-    pub(crate) fn process_commit_with_elements(
+    pub fn process_commit_with_elements(
         &mut self,
         peer_scalar_bytes: &[u8],
         peer_elem_bytes: &[u8],
@@ -385,7 +385,7 @@ impl SaeAuth {
 
     /// Build the next Confirm hash after a retransmission timeout.
     /// Returns the incremented Send-Confirm value and the new CN.
-    pub(crate) fn retransmit_confirm(
+    pub fn retransmit_confirm(
         &mut self,
     ) -> Result<(u16, Vec<u8>), WifiError> {
         let kck = self.kck.ok_or_else(|| {
@@ -423,7 +423,7 @@ impl SaeAuth {
     }
 
     /// Process peer's confirm message body: `send_confirm(2 LE) || CN(32)`.
-    pub(crate) fn process_confirm(
+    pub fn process_confirm(
         &mut self,
         peer_confirm_body: &[u8],
     ) -> Result<[u8; 32], WifiError> {
@@ -502,16 +502,16 @@ impl SaeAuth {
         Ok(pmk)
     }
 
-    pub(crate) fn pmk(&self) -> Option<[u8; 32]> {
+    pub fn pmk(&self) -> Option<[u8; 32]> {
         self.pmk
     }
 
-    pub(crate) fn pmkid(&self) -> Option<[u8; 16]> {
+    pub fn pmkid(&self) -> Option<[u8; 16]> {
         self.pmkid
     }
 
     /// Whether the peer's confirm has been validated (SAE completed).
-    pub(crate) fn confirmed(&self) -> bool {
+    pub fn confirmed(&self) -> bool {
         self.confirmed
     }
 
@@ -521,7 +521,7 @@ impl SaeAuth {
     /// body. The status is `SAE_HASH_TO_ELEMENT` (126) for H2E and 0
     /// (success) for hunting-and-pecking, and the body is:
     ///   group(2 LE) || scalar(32) || element(64)
-    pub(crate) fn build_init_auth_msg(&mut self) -> Vec<u8> {
+    pub fn build_init_auth_msg(&mut self) -> Vec<u8> {
         self.generate_commit(&mut getrandom::SysRng)
             .expect("OS random number generator failure");
         build_commit_auth_data(
@@ -540,7 +540,7 @@ impl SaeAuth {
     /// peer commit was processed.  The commit-scalar and COMMIT-ELEMENT
     /// previously sent are reused; only the token framing changes
     /// (802.11-2024 §12.4.8.6.4).
-    pub(crate) fn build_commit_with_token(
+    pub fn build_commit_with_token(
         &mut self,
         token: &[u8],
     ) -> Result<Vec<u8>, WifiError> {
@@ -666,7 +666,7 @@ fn parse_commit_elements(
 /// the Anti-Clogging Token Container element for H2E and raw for HnP
 /// (802.11-2020 §12.4.4.2.1, matching wpa_supplicant `sae_parse_commit` /
 /// `sme_sae_auth`).
-pub(crate) fn parse_anti_clogging_token(
+pub fn parse_anti_clogging_token(
     h2e: bool,
     payload: &[u8],
 ) -> Result<Vec<u8>, WifiError> {
@@ -703,7 +703,7 @@ pub(crate) fn parse_anti_clogging_token(
 
 // ---- PWE derivation: H2E for group 19 (RFC 9380 SSWU, hostapd-compatible) --
 
-pub(crate) fn compute_pwe_h2e(
+pub fn compute_pwe_h2e(
     password: &str,
     ssid: &str,
     mac_sta: &[u8; 6],
@@ -714,7 +714,7 @@ pub(crate) fn compute_pwe_h2e(
 
 /// H2E PWE derivation with an optional SAE password identifier.
 /// `pwd-seed = HKDF-Extract(ssid, password || id)`.
-pub(crate) fn compute_pwe_h2e_with_id(
+pub fn compute_pwe_h2e_with_id(
     password: &str,
     ssid: &str,
     mac_sta: &[u8; 6],
@@ -754,7 +754,7 @@ const P256_B: [u8; 32] = [
 ///   x = pwd-value, if x < p and y_sqr = x^3 - 3x + b is a quadratic
 ///       residue: PWE = (x, y) with y = sqrt(y_sqr) chosen by the LSB of
 ///       the pwd-seed (802.11-2020 §12.4.5.1.3).
-pub(crate) fn compute_pwe_hnp(
+pub fn compute_pwe_hnp(
     password: &str,
     _ssid: &str,
     mac_sta: &[u8; 6],

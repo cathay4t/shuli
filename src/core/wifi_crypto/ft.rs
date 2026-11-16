@@ -29,25 +29,26 @@ use wl_nl80211::Ieee80211FtKeySubelem;
 
 use super::kdf::kdf;
 use crate::{
-    ETH_ALEN, ErrorKind, WifiError, crypto::handshake4::aes_key_unwrap,
+    ErrorKind, WifiError, wifi_crypto::handshake4::aes_key_unwrap,
 };
+use wl_nl80211::ETH_ALEN;
 
-pub(crate) const FT_PTK_LEN: usize = 48;
-pub(crate) const FT_KCK_LEN: usize = 16;
-pub(crate) const FT_KEK_LEN: usize = 16;
-pub(crate) const FT_TK_LEN: usize = 16;
-pub(crate) const FT_R1KH_ID_LEN: usize = 6;
+pub const FT_PTK_LEN: usize = 48;
+pub const FT_KCK_LEN: usize = 16;
+pub const FT_KEK_LEN: usize = 16;
+pub const FT_TK_LEN: usize = 16;
+pub const FT_R1KH_ID_LEN: usize = 6;
 
 /// Result of the PMK-R0 derivation: the key and its name (PMKR0Name).
 #[derive(Debug, Clone)]
-pub(crate) struct PmkR0 {
+pub struct PmkR0 {
     pub key: [u8; 32],
     pub name: [u8; 16],
 }
 
 /// Result of the PMK-R1 derivation: the key and its name (PMKR1Name).
 #[derive(Debug, Clone)]
-pub(crate) struct PmkR1 {
+pub struct PmkR1 {
     pub key: [u8; 32],
     pub name: [u8; 16],
 }
@@ -58,7 +59,7 @@ pub(crate) struct PmkR1 {
 ///
 /// `xxkey` is the PMK (SAE or PSK); `s0kh_id` is the STA's own MAC
 /// address (the supplicant-side R0 key holder).
-pub(crate) fn derive_pmk_r0(
+pub fn derive_pmk_r0(
     xxkey: &[u8; 32],
     ssid: &str,
     mdid: [u8; 2],
@@ -93,7 +94,7 @@ pub(crate) fn derive_pmk_r0(
 /// PMK-R1 = KDF-SHA256(PMK-R0, "FT-R1", R1KH-ID || S1KH-ID); PMKR1Name =
 /// Truncate-128(SHA256("FT-R1N" || PMKR0Name || R1KH-ID || S1KH-ID))
 /// (802.11-2020 §12.8.2.2). `s1kh_id` is the STA MAC address.
-pub(crate) fn derive_pmk_r1(
+pub fn derive_pmk_r1(
     pmk_r0: &PmkR0,
     r1kh_id: [u8; FT_R1KH_ID_LEN],
     s1kh_id: [u8; ETH_ALEN],
@@ -120,7 +121,7 @@ pub(crate) fn derive_pmk_r1(
 /// PTK = KDF-SHA256(PMK-R1, "FT-PTK", SNonce || ANonce || BSSID ||
 /// STA-ADDR) (802.11-2020 §12.8.2.3), 48 bytes: KCK (16) || KEK (16) ||
 /// TK (16) for CCMP-128 pairwise.
-pub(crate) fn derive_ft_ptk(
+pub fn derive_ft_ptk(
     pmk_r1: &PmkR1,
     snonce: &[u8; 32],
     anonce: &[u8; 32],
@@ -145,7 +146,7 @@ pub(crate) fn derive_ft_ptk(
 /// `elements` is the concatenation of RSNE (optional), MDIE, the FTIE
 /// with its 16-byte MIC field zeroed, and RSNXE (optional) - each
 /// element including its 2-byte IE header, in that order.
-pub(crate) fn ft_mic(
+pub fn ft_mic(
     kck: &[u8; FT_KCK_LEN],
     sta_addr: [u8; ETH_ALEN],
     ap_addr: [u8; ETH_ALEN],
@@ -170,7 +171,7 @@ const FTIE_SUBELEM_R0KH_ID: u8 = 3;
 /// [RSNXE]). `rsne` / `mdie` / `rsnxe` are full elements (with their
 /// IE headers).
 #[allow(clippy::too_many_arguments)] // the FTIE MIC covers all of them
-pub(crate) fn ftie_reassoc_request(
+pub fn ftie_reassoc_request(
     kck: &[u8; FT_KCK_LEN],
     sta_addr: [u8; ETH_ALEN],
     ap_addr: [u8; ETH_ALEN],
@@ -221,7 +222,7 @@ pub(crate) fn ftie_reassoc_request(
 }
 
 /// Unwrap a group key delivered in an FTIE subelement with the KEK.
-pub(crate) fn unwrap_ft_key(
+pub fn unwrap_ft_key(
     kek: &[u8; FT_KEK_LEN],
     subelem: &Ieee80211FtKeySubelem,
 ) -> Result<Vec<u8>, WifiError> {

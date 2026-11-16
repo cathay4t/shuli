@@ -20,18 +20,18 @@ use wl_nl80211::{
     parse_key_data_kdes,
 };
 
-use crate::{ErrorKind, WifiError, crypto::kdf};
+use crate::{ErrorKind, WifiError, wifi_crypto::kdf};
 
-pub(crate) const KCK_LEN: usize = 16;
-pub(crate) const KEK_LEN: usize = 16;
+pub const KCK_LEN: usize = 16;
+pub const KEK_LEN: usize = 16;
 const TK_LEN: usize = 16;
 const PTK_LEN: usize = KCK_LEN + KEK_LEN + TK_LEN;
 
-pub(crate) const EAPOL_MIC_LEN: usize = 16;
+pub const EAPOL_MIC_LEN: usize = 16;
 
 /// MIC / KDF algorithm selection, determined by the AKM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MicAlg {
+pub enum MicAlg {
     /// SAE (00-0F-AC:8): AES-CMAC MIC, KDF-Hash-Length PTK.
     AesCmac,
     /// OWE (00-0F-AC:18): HMAC-SHA256 MIC, KDF-Hash-Length PTK.
@@ -47,14 +47,14 @@ pub struct FourWayState {
     pmk: [u8; 32],
     mac_sta: [u8; 6],
     mac_ap: [u8; 6],
-    pub(crate) anonce: Option<[u8; 32]>,
+    pub anonce: Option<[u8; 32]>,
     snonce: [u8; 32],
-    pub(crate) ptk: Option<[u8; PTK_LEN]>,
+    pub ptk: Option<[u8; PTK_LEN]>,
     /// PTK derived from the Message 1 being negotiated. It becomes the
     /// live `ptk` only after Message 3's MIC proves the AP knows the
     /// PMK, so an unauthenticated/spoofed Message 1 cannot replace the
     /// keys of an established connection.
-    pub(crate) tptk: Option<[u8; PTK_LEN]>,
+    pub tptk: Option<[u8; PTK_LEN]>,
     replay_counter: u64,
     replay_counter_set: bool,
     /// Replay counter of the Message 1 currently being negotiated.
@@ -198,7 +198,7 @@ impl FourWayState {
         self.key_id
     }
 
-    pub(crate) fn derive_ptk(&self) -> [u8; PTK_LEN] {
+    pub fn derive_ptk(&self) -> [u8; PTK_LEN] {
         let anonce = self.anonce.expect("ANonce must be set");
 
         // FT: PTK = KDF-SHA256(PMK-R1, "FT-PTK", SNonce || ANonce ||
@@ -308,7 +308,7 @@ impl FourWayState {
     /// Overwrite the EAPOL replay counter with the value reported by the
     /// driver after it completed a GTK rekey while the host was suspended
     /// (`NL80211_CMD_SET_REKEY_OFFLOAD` MLME event).
-    pub(crate) fn update_replay_counter(&mut self, replay_ctr: [u8; 8]) {
+    pub fn update_replay_counter(&mut self, replay_ctr: [u8; 8]) {
         self.replay_counter = u64::from_be_bytes(replay_ctr);
         self.replay_counter_set = true;
     }
@@ -316,7 +316,7 @@ impl FourWayState {
     /// Install a pre-computed PTK. Used after an FT roam, where the PTK
     /// comes from the FT protocol instead of a 4-way Message 1/3 exchange;
     /// the group key handshake still needs the KCK/KEK from it.
-    pub(crate) fn set_ptk(&mut self, ptk: [u8; PTK_LEN]) {
+    pub fn set_ptk(&mut self, ptk: [u8; PTK_LEN]) {
         self.ptk = Some(ptk);
         self.tptk = None;
     }
@@ -325,7 +325,7 @@ impl FourWayState {
     /// an FT roam). A Message 1 that arrives while this is true is an
     /// AP-initiated PTK rekey of the live link; while it is false, the
     /// same Message 1 is a retransmission of the unfinished handshake.
-    pub(crate) fn ptk_is_installed(&self) -> bool {
+    pub fn ptk_is_installed(&self) -> bool {
         self.ptk.is_some()
     }
 
@@ -337,12 +337,10 @@ impl FourWayState {
         })
     }
 
-    #[cfg(test)]
     pub fn gtk(&self) -> Option<&[u8]> {
         self.gtk.as_deref()
     }
 
-    #[cfg(test)]
     pub fn gtk_index(&self) -> u8 {
         self.gtk_index
     }
@@ -490,7 +488,7 @@ impl FourWayState {
             // verify the AP's OCI before accepting the
             // message.
             if self.ocv {
-                crate::crypto::ocv::verify_oci(&plain, self.freq_mhz)?;
+                crate::wifi_crypto::ocv::verify_oci(&plain, self.freq_mhz)?;
             }
             kdes = parse_key_data_kdes(&plain);
             // Extended Key ID - the AP must send a Key ID
@@ -648,7 +646,7 @@ impl FourWayState {
         let plain = aes_key_unwrap(&kek, &frame.key_data)?;
         // verify the AP's OCI in the group rekey too.
         if self.ocv {
-            crate::crypto::ocv::verify_oci(&plain, self.freq_mhz)?;
+            crate::wifi_crypto::ocv::verify_oci(&plain, self.freq_mhz)?;
         }
         let kdes = parse_key_data_kdes(&plain);
         let (idx, gtk) = kdes.gtk.as_ref().ok_or_else(|| {
@@ -678,7 +676,7 @@ impl FourWayState {
 
 /// Compute AES-128-CMAC over arbitrary bytes (the EAPOL-Key MIC for the SAE
 /// AKM with CCMP-128).
-pub(crate) fn aes_cmac(
+pub fn aes_cmac(
     kck: &[u8; KCK_LEN],
     data: &[u8],
 ) -> Result<[u8; EAPOL_MIC_LEN], WifiError> {
@@ -694,7 +692,7 @@ pub(crate) fn aes_cmac(
 }
 
 /// AES Key Unwrap (RFC 3394 / NIST SP 800-38F) for GTK extraction.
-pub(crate) fn aes_key_unwrap(
+pub fn aes_key_unwrap(
     kek_bytes: &[u8; KEK_LEN],
     wrapped: &[u8],
 ) -> Result<Vec<u8>, WifiError> {
