@@ -259,12 +259,18 @@ impl WifiTestEnv {
         self.apd_socket = Some(socket.clone());
         self.apd_config = Some(config_path.clone());
 
-        let ssid = config.radios[0].bss[0].ssid.clone();
+        let ssids: Vec<String> = config
+            .radios
+            .iter()
+            .flat_map(|radio| radio.bss.iter().map(|bss| bss.ssid.clone()))
+            .collect();
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
             if control_request(&socket, "status").is_ok() {
-                wait_for_ssid(&ssid);
+                for ssid in &ssids {
+                    wait_for_ssid(ssid);
+                }
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -304,20 +310,6 @@ impl Drop for WifiTestEnv {
     }
 }
 
-const WPA2_PSK_PMF_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-PSK
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-ieee80211w=1
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-";
-
 /// Plain WPA2-PSK (no PMF) - "full 4-way + data path" case.
 /// `ieee80211w` defaults to 0 here, so the handshake is the classic
 /// WPA2-PSK 4-way (PRF-384 PTK + HMAC-SHA1 MIC, no IGTK KDE).
@@ -340,87 +332,16 @@ ctrl_interface=/var/run/hostapd
 /// (primary BSS) with `Test-WIFI-OTHER` (secondary BSS) as the next
 /// best configured SSID. Neither BSS advertises managed-roaming
 /// support, so connecting does not arm a post-connect roam scan.
-const TWO_SSID_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-PSK
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-
-bss=wifi_ap_2
-bssid=02:00:00:00:03:00
-ssid=Test-WIFI-OTHER
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-";
-
 /// Two BSSes of the *same* SSID on one radio, same channel and
 /// security, with different BSSIDs. The strongest-signal / BSSID
 /// tie-break ordering would pick the secondary (`...:03:02`); the
 /// primary (`...:01:00`, the radio's MAC) only wins when a BSSID pin
 /// forces it.
-const SAME_SSID_TWO_BSS_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-PSK
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-
-bss=wifi_ap_2
-bssid=02:00:00:00:03:02
-ssid=Test-WIFI-PSK
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-";
-
 /// WPA2-PSK with a TKIP group cipher - the WPA/WPA2 hybrid layout many
 /// consumer routers (e.g. the Realtek RTL8671 `空蝉` AP) still ship.
 /// shuli does not implement TKIP and must report `NoSupport` with the
 /// protocol named instead of treating the SSID as absent.
-const TKIP_GROUP_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-TKIP
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-group_cipher=TKIP
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-";
-
 /// WPA2-Personal with SHA-256 algorithms (AKM 6).
-const WPA2_PSK_SHA256_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-PSK-SHA256
-wpa=2
-wpa_key_mgmt=WPA-PSK-SHA256
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-ctrl_interface=/var/run/hostapd
-";
-
 /// WPA2-Enterprise (AKM 1) with hostapd's internal
 /// EAP-TLS server.  Certificate paths are filled in by the test.
 fn wpa2_eap_hostapd_conf() -> &'static str {
@@ -543,8 +464,8 @@ fn apctl_bin() -> PathBuf {
         if let Ok(path) = std::env::var("SHULI_APCTL_BIN") {
             return PathBuf::from(path);
         }
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target");
+        let root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
         for profile in ["debug", "release"] {
             let candidate = root.join(profile).join("shuli-apctl");
             if candidate.exists() {
@@ -765,6 +686,49 @@ fn sae_ext_key_id_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI-EKID", security)
 }
 
+fn psk_bss(ssid: &str, bssid: Option<[u8; 6]>) -> BssConfig {
+    let mut bss = BssConfig::new(ssid);
+    bss.bssid = bssid;
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        ..Default::default()
+    };
+    bss
+}
+
+fn two_ssid_ap_config() -> ApConfig {
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![
+                psk_bss("Test-WIFI-PSK", None),
+                psk_bss("Test-WIFI-OTHER", Some([0x02, 0, 0, 0, 3, 0])),
+            ],
+            ..Default::default()
+        }],
+    }
+}
+
+fn same_ssid_two_bss_ap_config() -> ApConfig {
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![
+                psk_bss("Test-WIFI-PSK", None),
+                psk_bss("Test-WIFI-PSK", Some([0x02, 0, 0, 0, 3, 2])),
+            ],
+            ..Default::default()
+        }],
+    }
+}
+
 fn tkip_ap_config() -> ApConfig {
     let mut config = psk_ap_config(
         "Test-WIFI-TKIP",
@@ -952,8 +916,7 @@ async fn wifi_client_owe_connect() {
     init_logger();
     if !is_root() {
         eprintln!(
-            "skipping wifi_client_owe_connect: test binary not running as \
-             root"
+            "skipping wifi_client_owe_connect: test binary not running as root"
         );
         return;
     }
@@ -3081,7 +3044,7 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(TWO_SSID_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(two_ssid_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-PSK", Some("12345678"));
@@ -3173,7 +3136,7 @@ async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAME_SSID_TWO_BSS_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let pinned_bssid = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3210,7 +3173,7 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(SAME_SSID_TWO_BSS_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let absent_bssid = [0x02, 0x00, 0x00, 0x00, 0x03, 0x99];
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4138,25 +4101,27 @@ async fn wifi_client_disconnect_during_roam_scan_reconnects() {
 
 /// Custom 3-radio environment for the cross-SSID roam test: one STA radio
 /// plus two AP radios on separate phys (so each AP can report a different
-/// signal via the hwsim `rx_rssi` debugfs knob), both APs hostapd in the
-/// test netns. [`Drop`] tears everything down.
+/// signal via the hwsim `rx_rssi` debugfs knob), served by one
+/// `shuli-apd` in the test netns. [`Drop`] tears everything down.
 struct TwoApEnv {
-    hostapd1_pid: Option<String>,
-    hostapd2_pid: Option<String>,
+    child: Option<Child>,
+    socket: PathBuf,
+    config: PathBuf,
 }
 
 impl TwoApEnv {
     /// Provision: 3 hwsim radios, move the two AP phys into the netns,
-    /// start one hostapd per AP. Returns the hwsim phys of the two APs
-    /// (needed to steer their reported signal via debugfs later).
+    /// start one AP daemon with a BSS on each radio.
     fn provision() -> (Self, String, String) {
-        Self::provision_with_configs(AP1_HOSTAPD_CONF, AP2_HOSTAPD_CONF)
+        Self::provision_inner(false)
     }
 
-    fn provision_with_configs(
-        ap1_conf: &str,
-        ap2_conf: &str,
-    ) -> (Self, String, String) {
+    /// Same topology with the second AP open (no WPA2).
+    fn provision_with_open_ap2() -> (Self, String, String) {
+        Self::provision_inner(true)
+    }
+
+    fn provision_inner(open_ap2: bool) -> (Self, String, String) {
         sh_allow_fail("modprobe -r mac80211_hwsim");
         sh_allow_fail(&format!("ip netns del {TEST_NS}"));
         sh_ok(&format!("ip netns add {TEST_NS}"));
@@ -4194,32 +4159,73 @@ impl TwoApEnv {
         sh_ok(&format!(
             "ip netns exec {TEST_NS} ip addr add {AP_IP2}/24 dev {AP_NIC2}"
         ));
-
-        let bin = hostapd_bin("hostapd");
-        let conf1 = "/tmp/shuli_rs_test_ap1_hostapd.conf";
-        let conf2 = "/tmp/shuli_rs_test_ap2_hostapd.conf";
-        std::fs::write(conf1, ap1_conf).expect("write AP1 conf");
-        std::fs::write(conf2, ap2_conf).expect("write AP2 conf");
-        let pid1 = "/tmp/shuli_rs_test_ap1_hostapd.pid";
-        let pid2 = "/tmp/shuli_rs_test_ap2_hostapd.pid";
+        // Make AP2 weaker before the daemon starts so the client's very
+        // first scan deterministically prefers AP1.
         sh_ok(&format!(
-            "ip netns exec {TEST_NS} {bin} -B -dd -t -f \
-             /tmp/shuli_rs_test_ap1_hostapd.log -P {pid1} {conf1}"
+            "ip netns exec {TEST_NS} iw phy phy{phy2} set txpower fixed 0"
         ));
-        sh_ok(&format!(
-            "ip netns exec {TEST_NS} {bin} -B -dd -t -f \
-             /tmp/shuli_rs_test_ap2_hostapd.log -P {pid2} {conf2}"
-        ));
-        std::thread::sleep(std::time::Duration::from_secs(1));
 
-        let env = TwoApEnv {
-            hostapd1_pid: std::fs::read_to_string(pid1)
-                .ok()
-                .map(|s| s.trim().to_string()),
-            hostapd2_pid: std::fs::read_to_string(pid2)
-                .ok()
-                .map(|s| s.trim().to_string()),
+        let ap1 = psk_bss("Test-WIFI-A", None).with_bss_transition();
+        let ap2 = if open_ap2 {
+            BssConfig::new("Test-WIFI-B").with_bss_transition()
+        } else {
+            psk_bss("Test-WIFI-B", None).with_bss_transition()
         };
+        let socket = PathBuf::from("/tmp/shuli_rs_test_apd2.sock");
+        let config_path = PathBuf::from("/tmp/shuli_rs_test_apd2.yml");
+        let _ = std::fs::remove_file(&socket);
+        let config = ApConfig {
+            control_socket: Some(socket.clone()),
+            radios: vec![
+                RadioConfig {
+                    interface: Some(AP_NIC.to_string()),
+                    channel: 1,
+                    hw_mode: "g".to_string(),
+                    bss: vec![ap1],
+                    ..Default::default()
+                },
+                RadioConfig {
+                    interface: Some(AP_NIC2.to_string()),
+                    channel: 1,
+                    hw_mode: "g".to_string(),
+                    bss: vec![ap2],
+                    ..Default::default()
+                },
+            ],
+        };
+        std::fs::write(&config_path, config.to_yaml().unwrap())
+            .expect("write two-AP config");
+        let bin = apd_bin();
+        let log = std::fs::File::create("/tmp/shuli_rs_test_apd2.log").unwrap();
+        let stderr = log.try_clone().unwrap();
+        let child = Command::new("ip")
+            .args([
+                "netns",
+                "exec",
+                TEST_NS,
+                bin.to_str().unwrap(),
+                config_path.to_str().unwrap(),
+            ])
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(stderr))
+            .spawn()
+            .expect("spawn two-AP shuli-apd");
+        let env = TwoApEnv {
+            child: Some(child),
+            socket,
+            config: config_path,
+        };
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if control_request(&env.socket, "status").is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        wait_for_ssid("Test-WIFI-A");
+        wait_for_ssid("Test-WIFI-B");
+        std::thread::sleep(std::time::Duration::from_secs(1));
         (env, phy1, phy2)
     }
 
@@ -4230,24 +4236,21 @@ impl TwoApEnv {
         sh_ok(&format!(
             "ip netns exec {TEST_NS} iw phy phy{phy} set txpower fixed {mbm}"
         ));
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
 }
 
 impl Drop for TwoApEnv {
     fn drop(&mut self) {
-        if let Some(ref pid) = self.hostapd1_pid {
-            sh_allow_fail(&format!("kill {pid}"));
+        if let Some(ref mut child) = self.child {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        if let Some(ref pid) = self.hostapd2_pid {
-            sh_allow_fail(&format!("kill {pid}"));
-        }
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(&self.config);
         sh_allow_fail(&format!("ip netns del {TEST_NS}"));
         sh_allow_fail(&format!("ip link del {TEST_NIC}"));
         sh_allow_fail("modprobe -r mac80211_hwsim");
-        let _ = std::fs::remove_file("/tmp/shuli_rs_test_ap1_hostapd.conf");
-        let _ = std::fs::remove_file("/tmp/shuli_rs_test_ap2_hostapd.conf");
-        let _ = std::fs::remove_file("/tmp/shuli_rs_test_ap1_hostapd.pid");
-        let _ = std::fs::remove_file("/tmp/shuli_rs_test_ap2_hostapd.pid");
     }
 }
 
@@ -4260,44 +4263,6 @@ fn iw_phy_netns_move(phy: &str) -> String {
 /// Transition (802.11v) so signal-triggered roaming applies. AP1
 /// ("Test-WIFI-A") starts with the default signal; AP2 ("Test-WIFI-B")
 /// is set weaker so the client connects to AP1 first.
-const AP1_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-A
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-bss_transition=1
-ctrl_interface=/var/run/hostapd
-";
-
-const AP2_HOSTAPD_CONF: &str = r"
-interface=wifi_ap2
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-B
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-bss_transition=1
-ctrl_interface=/var/run/hostapd
-";
-
-const AP2_OPEN_HOSTAPD_CONF: &str = r"
-interface=wifi_ap2
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-B
-bss_transition=1
-ctrl_interface=/var/run/hostapd
-";
-
 /// a roam scan that finds the connected BSS below the critical
 /// threshold must switch to a well-signalled BSS of a *different*
 /// configured SSID, even though that terminates the current session.
@@ -4411,10 +4376,7 @@ async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision_with_configs(
-        AP1_HOSTAPD_CONF,
-        AP2_OPEN_HOSTAPD_CONF,
-    );
+    let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision_with_open_ap2();
     TwoApEnv::set_ap_txpower(&ap2_phy, 0);
 
     let mut config = WifiConfig::new(TEST_NIC);

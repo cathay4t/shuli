@@ -8,6 +8,7 @@ pub(crate) const EID_SSID: u8 = 0;
 pub(crate) const EID_SUPPORTED_RATES: u8 = 1;
 pub(crate) const EID_DS_PARAM: u8 = 3;
 pub(crate) const EID_ERP: u8 = 42;
+pub(crate) const EID_RM_ENABLED_CAPAB: u8 = 70;
 pub(crate) const EID_RSN: u8 = 48;
 pub(crate) const EID_EXT_SUPPORTED_RATES: u8 = 50;
 pub(crate) const EID_EXT_CAPAB: u8 = 127;
@@ -161,29 +162,25 @@ pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
         out.extend_from_slice(&rsne);
     }
     out.extend_from_slice(&rsnxe(bss));
-    if bss.bss_transition || bss.rrm_neighbor_report {
-        out.extend_from_slice(&extended_capabilities(
-            bss.bss_transition,
-            bss.rrm_neighbor_report,
-        ));
+    if bss.bss_transition {
+        out.extend_from_slice(&extended_capabilities(true));
+    }
+    if bss.rrm_neighbor_report {
+        // RM Enabled Capabilities: Neighbor Report (bit 1).
+        out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
     }
     out
 }
 
-fn extended_capabilities(btm: bool, rrm: bool) -> Vec<u8> {
-    // 802.11-2020 Extended Capabilities element: bit 0 is the 20/40 BSS
-    // coexistence bit, bit 24 is BSS Transition, bit 70 is Radio
-    // Measurement. The element is a bit field, so pick the octets that
-    // actually carry the requested bits.
-    let mut bits = [0u8; 11];
+fn extended_capabilities(btm: bool) -> Vec<u8> {
+    // 802.11-2020 Extended Capabilities element: bit 19 is BSS
+    // Transition. Radio Measurement is advertised in the separate RM
+    // Enabled Capabilities element (ID 70), not here.
+    let mut bits = [0u8; 3];
     if btm {
-        bits[3] |= 1 << 0; // bit 24: BSS Transition
+        bits[2] |= 1 << 3; // bit 19
     }
-    if rrm {
-        bits[8] |= 1 << 6; // bit 70: Radio Measurement
-    }
-    let last = bits.iter().rposition(|b| *b != 0).unwrap_or(0);
-    ie(EID_EXT_CAPAB, &bits[..=last])
+    ie(EID_EXT_CAPAB, &bits)
 }
 
 /// Association response frame body: capability, status, AID, rates.
