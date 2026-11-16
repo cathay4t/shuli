@@ -108,6 +108,14 @@ fn akm_selector(mode: SecurityMode) -> [u8; 4] {
 
 /// RSN element for the BSS, or `None` for an open network.
 pub(crate) fn rsne(bss: &BssConfig) -> Option<Vec<u8>> {
+    rsne_with_pmkid(bss, None)
+}
+
+/// RSN element with an optional PMKID (FT PMKR1Name / PMKSA caching).
+pub(crate) fn rsne_with_pmkid(
+    bss: &BssConfig,
+    pmkid: Option<[u8; 16]>,
+) -> Option<Vec<u8>> {
     let security = &bss.security;
     if security.mode == SecurityMode::Open {
         return None;
@@ -133,7 +141,10 @@ pub(crate) fn rsne(bss: &BssConfig) -> Option<Vec<u8>> {
         capabilities |= 0x0040; // MFPR
     }
     body.extend_from_slice(&capabilities.to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes()); // PMKID count
+    body.extend_from_slice(&u16::from(pmkid.is_some()).to_le_bytes());
+    if let Some(pmkid) = pmkid {
+        body.extend_from_slice(&pmkid);
+    }
     if capabilities & 0x0080 != 0 {
         body.extend_from_slice(&cipher_selector(security.group_mgmt_cipher));
     }
@@ -142,7 +153,7 @@ pub(crate) fn rsne(bss: &BssConfig) -> Option<Vec<u8>> {
 
 /// RSNXE element for the BSS (SAE H2E capability), or empty.
 pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
-    if bss.security.mode == SecurityMode::Sae
+    if matches!(bss.security.mode, SecurityMode::Sae | SecurityMode::FtSae)
         && bss.security.sae_pwe != crate::config::SaePwe::Hnp
     {
         wl_nl80211::sae_rsnxe()

@@ -5,6 +5,7 @@
 use shuli_core::{
     ErrorKind, WifiError,
     wifi_crypto::{
+        ft::{PmkR1, derive_ft_ptk},
         handshake4::{MicAlg, aes_cmac, aes_key_wrap},
         kdf,
     },
@@ -54,6 +55,7 @@ pub(crate) struct PskAuth {
     pub(crate) extended_key_id: bool,
     pub(crate) rsne: Vec<u8>,
     pub(crate) rsnxe: Vec<u8>,
+    pub(crate) ft_pmk_r1: Option<PmkR1>,
 }
 
 impl PskAuth {
@@ -103,6 +105,7 @@ impl PskAuth {
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
             rsnxe: super::ies::rsnxe(bss),
+            ft_pmk_r1: None,
         })
     }
 
@@ -139,6 +142,43 @@ impl PskAuth {
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
             rsnxe: super::ies::rsnxe(bss),
+            ft_pmk_r1: None,
+        }
+    }
+
+    /// Build the 4-way parameters for an FT AKM: the PTK comes from the
+    /// PMK-R1 hierarchy instead of a plain PMK.
+    pub(crate) fn from_ft(
+        bss: &BssConfig,
+        pmk_r1: PmkR1,
+        mic_alg: MicAlg,
+        desc_version: u16,
+    ) -> Self {
+        let security = &bss.security;
+        let igtk_len = match security.group_mgmt_cipher {
+            Cipher::BipGmac256 => 32,
+            _ => 16,
+        };
+        let mut gtk = vec![0u8; 16];
+        let mut igtk = vec![0u8; igtk_len];
+        getrandom::fill(&mut gtk).expect("RNG");
+        getrandom::fill(&mut igtk).expect("RNG");
+        Self {
+            pmk: [0u8; 32],
+            mic_alg,
+            desc_version,
+            mfp: true,
+            group: GroupKeys {
+                gtk,
+                gtk_index: 1,
+                igtk,
+                igtk_index: 4,
+            },
+            transition_disable: security.transition_disable,
+            extended_key_id: security.extended_key_id,
+            rsne: super::ies::rsne(bss).unwrap_or_default(),
+            rsnxe: super::ies::rsnxe(bss),
+            ft_pmk_r1: Some(pmk_r1),
         }
     }
 }
@@ -210,12 +250,16 @@ impl StaHandshake {
 
 pub(crate) fn derive_ptk(
     pmk: &[u8; 32],
+    ft_pmk_r1: Option<&PmkR1>,
     bssid: [u8; 6],
     sta: [u8; 6],
     anonce: &[u8; 32],
     snonce: &[u8; 32],
     mic_alg: MicAlg,
 ) -> Vec<u8> {
+    if let Some(pmk_r1) = ft_pmk_r1 {
+        return derive_ft_ptk(pmk_r1, snonce, anonce, bssid, sta).to_vec();
+    }
     let (mac1, mac2) = if bssid < sta {
         (bssid, sta)
     } else {
@@ -357,6 +401,7 @@ pub(crate) fn process_msg2(
     state.snonce = Some(frame.key_nonce);
     let ptk = derive_ptk(
         &auth.pmk,
+        auth.ft_pmk_r1.as_ref(),
         bssid,
         sta,
         &state.anonce,

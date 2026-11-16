@@ -10,7 +10,11 @@ use netlink_packet_core::NetlinkMessage;
 use shuli_core::{
     ErrorKind, WifiError,
     wifi_crypto::{
-        handshake4::MicAlg,
+        ft::{
+            PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
+        },
+        handshake4::{MicAlg, aes_key_wrap},
+        kdf,
         owe::{OweAuth, find_owe_dh_element},
         sae::SaeAuth,
     },
@@ -49,6 +53,7 @@ const STYPE_DEAUTH: u16 = 0x00c0;
 const STYPE_ACTION: u16 = 0x00d0;
 
 const WLAN_AUTH_OPEN: u16 = 0;
+const WLAN_AUTH_FT: u16 = 2;
 const WLAN_AUTH_SAE: u16 = 3;
 
 struct RadioRuntime {
@@ -62,6 +67,14 @@ struct Station {
     aid: u16,
     wpa: Option<wpa::StaHandshake>,
     auth: Option<wpa::PskAuth>,
+}
+
+struct FtSession {
+    pmk_r1: PmkR1,
+    anonce: [u8; 32],
+    snonce: [u8; 32],
+    r0kh_id: Vec<u8>,
+    mdid: [u8; 2],
 }
 
 struct SaeSession {
@@ -88,6 +101,7 @@ struct BssRuntime {
     stations: HashMap<[u8; 6], Station>,
     sae_sessions: HashMap<[u8; 6], SaeSession>,
     sae_pmk: HashMap<[u8; 6], ([u8; 32], [u8; 16])>,
+    ft_sessions: HashMap<[u8; 6], FtSession>,
     psk_auth: Option<wpa::PskAuth>,
     eapol: Option<RawEapol>,
 }
@@ -125,6 +139,7 @@ pub struct ApDaemon {
     control_rx: mpsc::UnboundedReceiver<ControlCall>,
     eapol_rx: mpsc::UnboundedReceiver<EapolFrame>,
     control_path: PathBuf,
+    ft_pmk_r0: HashMap<[u8; 6], PmkR0>,
 }
 
 type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
@@ -215,6 +230,7 @@ impl ApDaemon {
             control_rx,
             eapol_rx,
             control_path,
+            ft_pmk_r0: HashMap::new(),
         })
     }
 
@@ -470,8 +486,17 @@ impl ApDaemon {
                 .await?;
                 Ok(())
             }
+            WLAN_AUTH_FT
+                if matches!(
+                    mode,
+                    SecurityMode::FtPsk | SecurityMode::FtSae
+                ) && transaction == 1
+                    && status == 0 =>
+            {
+                self.handle_ft_auth(index, sta, &payload).await
+            }
             WLAN_AUTH_SAE
-                if mode == SecurityMode::Sae
+                if matches!(mode, SecurityMode::Sae | SecurityMode::FtSae)
                     && transaction == 1
                     && (status == 0 || status == 126) =>
             {
@@ -507,9 +532,29 @@ impl ApDaemon {
         status: u16,
         payload: &[u8],
     ) -> Result<(), WifiError> {
+        self.send_auth_response_alg(
+            index,
+            sta,
+            WLAN_AUTH_SAE,
+            transaction,
+            status,
+            payload,
+        )
+        .await
+    }
+
+    async fn send_auth_response_alg(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        algorithm: u16,
+        transaction: u16,
+        status: u16,
+        payload: &[u8],
+    ) -> Result<(), WifiError> {
         let bssid = self.bss[index].bssid;
         let mut body = Vec::new();
-        body.extend_from_slice(&WLAN_AUTH_SAE.to_le_bytes());
+        body.extend_from_slice(&algorithm.to_le_bytes());
         body.extend_from_slice(&transaction.to_le_bytes());
         body.extend_from_slice(&status.to_le_bytes());
         body.extend_from_slice(payload);
@@ -518,6 +563,115 @@ impl ApDaemon {
         let if_index = self.bss[index].if_index;
         let freq = self.bss[index].freq;
         nl::send_frame(&mut self.handle, if_index, freq, frame).await
+    }
+
+    fn ft_config(
+        &self,
+        index: usize,
+    ) -> Option<(crate::config::FtConfig, [u8; 2])> {
+        let ft = self.bss[index].config.security.ft.clone()?;
+        let text = ft.mobility_domain.as_deref()?;
+        let digits: String =
+            text.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        if digits.len() != 4 {
+            return None;
+        }
+        let mdid = [
+            u8::from_str_radix(&digits[..2], 16).ok()?,
+            u8::from_str_radix(&digits[2..], 16).ok()?,
+        ];
+        Some((ft, mdid))
+    }
+
+    fn ft_r0kh_id(&self, index: usize) -> Vec<u8> {
+        self.bss[index]
+            .config
+            .nas_identifier
+            .as_ref()
+            .map(|id| id.as_bytes().to_vec())
+            .unwrap_or_else(|| self.bss[index].bssid.to_vec())
+    }
+
+    async fn handle_ft_auth(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        payload: &[u8],
+    ) -> Result<(), WifiError> {
+        let Some((_, mdid)) = self.ft_config(index) else {
+            return self
+                .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
+                .await;
+        };
+        let Some(ftie_body) =
+            wl_nl80211::find_ie(payload, wl_nl80211::ELEMENT_ID_FTIE)
+        else {
+            return self
+                .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
+                .await;
+        };
+        let Some(ftie) = wl_nl80211::parse_ftie(ftie_body) else {
+            return self
+                .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
+                .await;
+        };
+        let r0kh_id = ftie
+            .r0kh_id
+            .clone()
+            .unwrap_or_else(|| self.ft_r0kh_id(index));
+        let pmk_r0 = if let Some(pmk_r0) = self.ft_pmk_r0.get(&sta) {
+            pmk_r0.clone()
+        } else if self.bss[index].config.security.mode == SecurityMode::FtPsk {
+            let Some(passphrase) =
+                self.bss[index].config.security.passphrase.as_deref()
+            else {
+                return self
+                    .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
+                    .await;
+            };
+            let xxkey =
+                kdf::pbkdf2_pmk(passphrase, &self.bss[index].config.ssid);
+            derive_pmk_r0(
+                &xxkey,
+                &self.bss[index].config.ssid,
+                mdid,
+                &r0kh_id,
+                sta,
+            )
+        } else {
+            return self
+                .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
+                .await;
+        };
+        let bssid = self.bss[index].bssid;
+        let pmk_r1 = derive_pmk_r1(&pmk_r0, bssid, sta);
+        let mut anonce = [0u8; 32];
+        getrandom::fill(&mut anonce).expect("RNG");
+        let snonce = ftie.snonce;
+        self.bss[index].ft_sessions.insert(
+            sta,
+            FtSession {
+                pmk_r1,
+                anonce,
+                snonce,
+                r0kh_id: r0kh_id.clone(),
+                mdid,
+            },
+        );
+        let mut reply = wl_nl80211::mdie(mdid, 1);
+        reply.extend_from_slice(&ftie_element(
+            &[0u8; 16],
+            &anonce,
+            &snonce,
+            &r0kh_id,
+            &bssid,
+            &[],
+        ));
+        if let Some(rsne) = ies::rsne(&self.bss[index].config) {
+            reply.extend_from_slice(&rsne);
+        }
+        self.send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 0, &reply)
+            .await
     }
 
     async fn handle_sae_commit(
@@ -652,6 +806,10 @@ impl ApDaemon {
     ) -> Result<(), WifiError> {
         let Some(mut session) = self.bss[index].sae_sessions.remove(&sta)
         else {
+            log::warn!(
+                "SAE confirm from {} without a session",
+                format_mac(sta)
+            );
             return Ok(());
         };
         let Some(auth) = session.auth.as_mut() else {
@@ -712,14 +870,24 @@ impl ApDaemon {
         } else {
             STYPE_ASSOC_RESP
         };
-        let (aid, mut psk_auth, open) = {
-            let bss = &mut self.bss[index];
-            (
-                bss.aid(),
-                bss.psk_auth.clone(),
-                bss.config.security.mode == SecurityMode::Open,
-            )
-        };
+        let aid = self.bss[index].aid();
+        if reassoc
+            && let Some(session) = self.bss[index].ft_sessions.remove(&sta)
+        {
+            return self
+                .handle_ft_reassoc(
+                    index,
+                    sta,
+                    capability,
+                    listen_interval,
+                    aid,
+                    assoc_ies,
+                    session,
+                )
+                .await;
+        }
+        let mut psk_auth = self.bss[index].psk_auth.clone();
+        let open = self.bss[index].config.security.mode == SecurityMode::Open;
         if psk_auth.is_none()
             && self.bss[index].config.security.mode == SecurityMode::Sae
             && let Some((pmk, _pmkid)) =
@@ -734,6 +902,60 @@ impl ApDaemon {
             ));
         }
         let mut extra_ies = Vec::new();
+        let mode = self.bss[index].config.security.mode;
+        if psk_auth.is_none()
+            && matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae)
+            && let Some((_, mdid)) = self.ft_config(index)
+        {
+            let xxkey = match mode {
+                SecurityMode::FtPsk => {
+                    self.bss[index].config.security.passphrase.as_deref().map(
+                        |pass| {
+                            kdf::pbkdf2_pmk(pass, &self.bss[index].config.ssid)
+                        },
+                    )
+                }
+                SecurityMode::FtSae => {
+                    self.bss[index].sae_pmk.get(&sta).map(|(pmk, _)| *pmk)
+                }
+                _ => None,
+            };
+            if let Some(xxkey) = xxkey {
+                let r0kh_id = self.ft_r0kh_id(index);
+                let bssid = self.bss[index].bssid;
+                let pmk_r0 = derive_pmk_r0(
+                    &xxkey,
+                    &self.bss[index].config.ssid,
+                    mdid,
+                    &r0kh_id,
+                    sta,
+                );
+                let pmk_r1 = derive_pmk_r1(&pmk_r0, bssid, sta);
+                self.ft_pmk_r0.insert(sta, pmk_r0);
+                let (mic_alg, desc) = match mode {
+                    SecurityMode::FtPsk => (MicAlg::AesCmac, 3),
+                    _ => (MicAlg::AesCmac, 0),
+                };
+                psk_auth = Some(wpa::PskAuth::from_ft(
+                    &self.bss[index].config,
+                    pmk_r1,
+                    mic_alg,
+                    desc,
+                ));
+                extra_ies = wl_nl80211::mdie(mdid, 1);
+                extra_ies.extend_from_slice(&ftie_element(
+                    &[0u8; 16],
+                    &[0u8; 32],
+                    &[0u8; 32],
+                    &r0kh_id,
+                    &bssid,
+                    &[],
+                ));
+                if let Some(rsne) = ies::rsne(&self.bss[index].config) {
+                    extra_ies.extend_from_slice(&rsne);
+                }
+            }
+        }
         if psk_auth.is_none()
             && self.bss[index].config.security.mode == SecurityMode::Owe
         {
@@ -880,6 +1102,207 @@ impl ApDaemon {
             aid
         );
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_ft_reassoc(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        capability: u16,
+        listen_interval: u16,
+        aid: u16,
+        assoc_ies: &[u8],
+        session: FtSession,
+    ) -> Result<(), WifiError> {
+        let bssid = self.bss[index].bssid;
+        let Some(rsne_pos) =
+            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_RSN)
+        else {
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        };
+        let rsne = wl_nl80211::ie_at(assoc_ies, rsne_pos).to_vec();
+        let Some(mdie_pos) =
+            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_MDIE)
+        else {
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        };
+        let mdie = wl_nl80211::ie_at(assoc_ies, mdie_pos).to_vec();
+        let Some(ftie_pos) =
+            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_FTIE)
+        else {
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        };
+        let ftie_elem = wl_nl80211::ie_at(assoc_ies, ftie_pos).to_vec();
+        let Some(ftie) = wl_nl80211::parse_ftie(&ftie_elem[2..]) else {
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        };
+        let mut ftie_zmic = ftie_elem.clone();
+        if ftie_zmic.len() >= 4 + 16 {
+            ftie_zmic[4..20].fill(0);
+        }
+        let mut mic_data = rsne.clone();
+        mic_data.extend_from_slice(&mdie);
+        mic_data.extend_from_slice(&ftie_zmic);
+        if let Some(pos) =
+            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_RSN_EXT)
+        {
+            mic_data.extend_from_slice(wl_nl80211::ie_at(assoc_ies, pos));
+        }
+        let kck: [u8; 16] = session.pmk_r1.key[..16].try_into().unwrap();
+        let expected = ft_mic(&kck, sta, bssid, 5, &mic_data)?;
+        if expected != ftie.mic {
+            log::warn!("FT reassoc from {}: MIC mismatch", format_mac(sta));
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        }
+        let Some(auth) = wpa::PskAuth::from_ft(
+            &self.bss[index].config,
+            session.pmk_r1.clone(),
+            MicAlg::AesCmac,
+            if self.bss[index].config.security.mode == SecurityMode::FtPsk {
+                3
+            } else {
+                0
+            },
+        )
+        .into() else {
+            unreachable!()
+        };
+        let ptk = derive_ft_ptk(
+            &session.pmk_r1,
+            &session.snonce,
+            &session.anonce,
+            bssid,
+            sta,
+        );
+        let kek: [u8; 16] = ptk[16..32].try_into().unwrap();
+        let mut key_subelems = Vec::new();
+        let wrapped_gtk =
+            aes_key_wrap(&kek, &auth.group.gtk).unwrap_or_default();
+        let mut gtk =
+            vec![auth.group.gtk_index & 0x03, 0, auth.group.gtk.len() as u8];
+        gtk.extend_from_slice(&[0u8; 8]);
+        gtk.extend_from_slice(&wrapped_gtk);
+        key_subelems.push({
+            let mut sub = vec![2, gtk.len() as u8];
+            sub.extend_from_slice(&gtk);
+            sub
+        });
+        let wrapped_igtk =
+            aes_key_wrap(&kek, &auth.group.igtk).unwrap_or_default();
+        let mut igtk = vec![auth.group.igtk_index, 0];
+        igtk.extend_from_slice(&[0u8; 6]);
+        igtk.push(auth.group.igtk.len() as u8);
+        igtk.extend_from_slice(&wrapped_igtk);
+        key_subelems.push({
+            let mut sub = vec![4, igtk.len() as u8];
+            sub.extend_from_slice(&igtk);
+            sub
+        });
+        let mut resp_rsne = ies::rsne_with_pmkid(
+            &self.bss[index].config,
+            Some(session.pmk_r1.name),
+        )
+        .unwrap_or_default();
+        let resp_mdie = wl_nl80211::mdie(session.mdid, 1);
+        let mut resp_ftie = ftie_element(
+            &[0u8; 16],
+            &session.anonce,
+            &session.snonce,
+            &session.r0kh_id,
+            &bssid,
+            &key_subelems,
+        );
+        let mut resp_mic_data = resp_rsne.clone();
+        resp_mic_data.extend_from_slice(&resp_mdie);
+        resp_mic_data.extend_from_slice(&resp_ftie);
+        let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
+        resp_ftie[4..20].copy_from_slice(&resp_mic);
+        extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);
+        let if_index = self.bss[index].if_index;
+        nl::add_station(
+            &mut self.handle,
+            if_index,
+            sta,
+            aid,
+            capability,
+            listen_interval,
+            true,
+            true,
+            true,
+        )
+        .await?;
+        nl::install_ptk(&mut self.handle, if_index, sta, &ptk[32..48]).await?;
+        nl::install_gtk(
+            &mut self.handle,
+            if_index,
+            &auth.group.gtk,
+            auth.group.gtk_index,
+        )
+        .await?;
+        nl::install_igtk(
+            &mut self.handle,
+            if_index,
+            &auth.group.igtk,
+            auth.group.igtk_index,
+            match self.bss[index].config.security.group_mgmt_cipher {
+                crate::config::Cipher::BipGmac256 => {
+                    wl_nl80211::Ieee80211CipherSuite::BipGmac256
+                }
+                _ => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
+            },
+        )
+        .await?;
+        let body = ies::assoc_resp_body(
+            ies::capability_info(&self.bss[index].config.security),
+            aid,
+            &resp_rsne,
+        );
+        let mut frame = ies::mgmt_header(STYPE_REASSOC_RESP, sta, bssid, bssid);
+        frame.extend_from_slice(&body);
+        let freq = self.bss[index].freq;
+        nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
+        self.bss[index].stations.insert(
+            sta,
+            Station {
+                aid,
+                wpa: None,
+                auth: None,
+            },
+        );
+        log::info!(
+            "{}: station {} FT-reassociated (AID {})",
+            self.bss[index].iface,
+            format_mac(sta),
+            aid
+        );
+        Ok(())
+    }
+
+    async fn send_ft_reassoc_failure(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        capability: u16,
+        aid: u16,
+    ) -> Result<(), WifiError> {
+        let bssid = self.bss[index].bssid;
+        let body = ies::assoc_resp_body(capability, aid, &[]);
+        let mut frame = ies::mgmt_header(STYPE_REASSOC_RESP, sta, bssid, bssid);
+        frame.extend_from_slice(&body);
+        let if_index = self.bss[index].if_index;
+        let freq = self.bss[index].freq;
+        nl::send_frame(&mut self.handle, if_index, freq, frame).await
     }
 
     async fn handle_eapol(
@@ -1125,6 +1548,39 @@ impl ApDaemon {
     }
 }
 
+fn ftie_element(
+    mic: &[u8; 16],
+    anonce: &[u8; 32],
+    snonce: &[u8; 32],
+    r0kh_id: &[u8],
+    bssid: &[u8; 6],
+    key_subelems: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.push(0);
+    body.push(key_subelems.len() as u8);
+    body.extend_from_slice(mic);
+    body.extend_from_slice(anonce);
+    body.extend_from_slice(snonce);
+    body.push(1); // R1KH-ID
+    body.push(6);
+    body.extend_from_slice(bssid);
+    body.push(3); // R0KH-ID
+    body.push(r0kh_id.len() as u8);
+    body.extend_from_slice(r0kh_id);
+    for subelem in key_subelems {
+        body.extend_from_slice(subelem);
+    }
+    ies::ie(wl_nl80211::ELEMENT_ID_FTIE, &body)
+}
+
+fn extra_ies_append(out: &mut Vec<u8>, mdie: &[u8], ftie: &[u8]) {
+    let mut extra = Vec::new();
+    extra.extend_from_slice(mdie);
+    extra.extend_from_slice(ftie);
+    out.extend_from_slice(&extra);
+}
+
 fn parse_mac_text(value: &str) -> Result<[u8; 6], WifiError> {
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() != 6 {
@@ -1249,6 +1705,7 @@ async fn prepare_bsses(
             stations: HashMap::new(),
             sae_sessions: HashMap::new(),
             sae_pmk: HashMap::new(),
+            ft_sessions: HashMap::new(),
             psk_auth,
             eapol,
         });
