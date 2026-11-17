@@ -35,8 +35,8 @@ use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
 use shuli_ap::{
-    ApConfig, BssConfig, Cipher, FtConfig, Pmf, R0khEntry, R1khEntry,
-    RadioConfig, SaePwe, SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, Cipher, EapServerConfig, FtConfig, Pmf, R0khEntry,
+    R1khEntry, RadioConfig, SaePwe, SecurityConfig, SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -342,54 +342,8 @@ ctrl_interface=/var/run/hostapd
 /// shuli does not implement TKIP and must report `NoSupport` with the
 /// protocol named instead of treating the SSID as absent.
 /// WPA2-Personal with SHA-256 algorithms (AKM 6).
-/// WPA2-Enterprise (AKM 1) with hostapd's internal
-/// EAP-TLS server.  Certificate paths are filled in by the test.
-fn wpa2_eap_hostapd_conf() -> &'static str {
-    r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-EAP
-wpa=2
-wpa_key_mgmt=WPA-EAP
-rsn_pairwise=CCMP
-ieee8021x=1
-eap_server=1
-tls_flags=[ENABLE-TLSv1.3]
-eap_user_file=/tmp/shuli_rs_test_eap_users
-ca_cert=/tmp/shuli_rs_test_certs/ca.pem
-server_cert=/tmp/shuli_rs_test_certs/server.pem
-private_key=/tmp/shuli_rs_test_certs/server.key
-ctrl_interface=/var/run/hostapd
-"
-}
-
-/// WPA3-Enterprise (AKM 5, mandatory PMF).
-fn wpa3_eap_hostapd_conf() -> &'static str {
-    r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-EAP3
-wpa=2
-wpa_key_mgmt=WPA-EAP-SHA256
-rsn_pairwise=CCMP
-ieee8021x=1
-ieee80211w=2
-eap_server=1
-tls_flags=[ENABLE-TLSv1.3]
-eap_user_file=/tmp/shuli_rs_test_eap_users
-ca_cert=/tmp/shuli_rs_test_certs/ca.pem
-server_cert=/tmp/shuli_rs_test_certs/server.pem
-private_key=/tmp/shuli_rs_test_certs/server.key
-ctrl_interface=/var/run/hostapd
-"
-}
-
 /// Copy the self-signed test certificates to /tmp and write the EAP
-/// user file for hostapd's internal EAP server.
+/// user file for the AP's internal EAP-TLS server.
 fn write_test_certs() {
     let cert_dir = "/tmp/shuli_rs_test_certs";
     std::fs::create_dir_all(cert_dir).expect("create cert dir");
@@ -610,6 +564,41 @@ fn sha256_psk_ap_config() -> ApConfig {
 }
 
 /// One-BSS AP config with the given security settings.
+/// EAP server credentials shared by the Enterprise test APs.
+fn eap_server_config() -> EapServerConfig {
+    let cert_dir = "/tmp/shuli_rs_test_certs";
+    EapServerConfig {
+        ca_cert: format!("{cert_dir}/ca.pem"),
+        server_cert: format!("{cert_dir}/server.pem"),
+        private_key: format!("{cert_dir}/server.key"),
+        users: Some("/tmp/shuli_rs_test_eap_users".to_string()),
+    }
+}
+
+fn wpa2_eap_ap_config() -> ApConfig {
+    security_ap_config(
+        "Test-WIFI-EAP",
+        SecurityConfig {
+            mode: SecurityMode::Wpa2Eap,
+            pmf: Pmf::Disabled,
+            eap: Some(eap_server_config()),
+            ..Default::default()
+        },
+    )
+}
+
+fn wpa3_eap_ap_config() -> ApConfig {
+    security_ap_config(
+        "Test-WIFI-EAP3",
+        SecurityConfig {
+            mode: SecurityMode::Wpa3Eap,
+            pmf: Pmf::Required,
+            eap: Some(eap_server_config()),
+            ..Default::default()
+        },
+    )
+}
+
 fn security_ap_config(ssid: &str, security: SecurityConfig) -> ApConfig {
     let mut bss = BssConfig::new(ssid);
     bss.security = security;
@@ -1988,13 +1977,13 @@ async fn wifi_client_wpa2_eap_connect() {
         return;
     }
 
-    // hostapd's internal EAP server reads its config from /tmp.
+    // write_test_certs places the CA/server/client PEMs and the EAP
+    // user file the AP's internal EAP-TLS server reads.
     write_test_certs();
     let cert_dir = "/tmp/shuli_rs_test_certs";
 
     let _guard = WIFI_LOCK.lock().await;
-    let conf = wpa2_eap_hostapd_conf();
-    let _env = WifiTestEnv::setup(conf);
+    let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-EAP", None);
@@ -2084,7 +2073,7 @@ async fn wifi_client_wpa3_eap_connect() {
 
     write_test_certs();
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(wpa3_eap_hostapd_conf());
+    let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-EAP3", None);
@@ -4603,7 +4592,7 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
     let cert_dir = "/tmp/shuli_rs_test_certs";
 
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(wpa2_eap_hostapd_conf());
+    let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-EAP", None);
@@ -4642,7 +4631,7 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
     let cert_dir = "/tmp/shuli_rs_test_certs";
 
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(wpa3_eap_hostapd_conf());
+    let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-EAP3", None);

@@ -9,6 +9,10 @@ use genetlink::RawGenlMessage;
 use netlink_packet_core::NetlinkMessage;
 use shuli_core::{
     ErrorKind, WifiError,
+    eap::EapPacket,
+    eap_server::{EapServer, EapServerAction, parse_eap_users},
+    eap_tls_server::EapTlsServerConfig,
+    eapol::EapolEapFrame,
     wifi_crypto::{
         ft::{
             PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
@@ -67,6 +71,7 @@ struct Station {
     aid: u16,
     wpa: Option<wpa::StaHandshake>,
     auth: Option<wpa::PskAuth>,
+    eap: Option<EapServer>,
 }
 
 struct FtSession {
@@ -103,6 +108,7 @@ struct BssRuntime {
     sae_pmk: HashMap<[u8; 6], ([u8; 32], [u8; 16])>,
     ft_sessions: HashMap<[u8; 6], FtSession>,
     psk_auth: Option<wpa::PskAuth>,
+    eap_config: Option<EapTlsServerConfig>,
     eapol: Option<RawEapol>,
 }
 
@@ -1016,7 +1022,61 @@ impl ApDaemon {
                 extra_ies = ap_element;
             }
         }
-        if psk_auth.is_none() && !open {
+        let mut eap_server = None;
+        if psk_auth.is_none()
+            && matches!(
+                self.bss[index].config.security.mode,
+                SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
+            )
+        {
+            let Some(eap_config) = self.bss[index].eap_config.as_ref() else {
+                log::warn!(
+                    "dropping association from {}: no EAP server configured",
+                    format_mac(sta)
+                );
+                let bss = &self.bss[index];
+                send_assoc_response(
+                    &mut self.handle,
+                    bss,
+                    sta,
+                    resp_subtype,
+                    capability,
+                    aid,
+                    1,
+                    &[],
+                )
+                .await?;
+                return Ok(());
+            };
+            match eap_config.new_method() {
+                Ok(method) => {
+                    eap_server = Some(EapServer::new(
+                        Box::new(method),
+                        eap_config.users(),
+                    ));
+                }
+                Err(e) => {
+                    log::warn!(
+                        "failed to start EAP for {}: {e}",
+                        format_mac(sta)
+                    );
+                    let bss = &self.bss[index];
+                    send_assoc_response(
+                        &mut self.handle,
+                        bss,
+                        sta,
+                        resp_subtype,
+                        capability,
+                        aid,
+                        1,
+                        &[],
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+        }
+        if psk_auth.is_none() && eap_server.is_none() && !open {
             log::warn!(
                 "dropping association from {}: security mode {:?} is not \
                  implemented yet",
@@ -1040,7 +1100,15 @@ impl ApDaemon {
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         let freq = self.bss[index].freq;
-        let mfp = psk_auth.as_ref().is_some_and(|auth| auth.mfp);
+        let eap_mfp = match self.bss[index].config.security.mode {
+            SecurityMode::Wpa3Eap => true,
+            SecurityMode::Wpa2Eap => {
+                self.bss[index].config.security.pmf
+                    != crate::config::Pmf::Disabled
+            }
+            _ => false,
+        };
+        let mfp = psk_auth.as_ref().is_some_and(|auth| auth.mfp) || eap_mfp;
         let authorized = open;
         if let Err(e) = nl::add_station(
             &mut self.handle,
@@ -1099,8 +1167,19 @@ impl ApDaemon {
                 aid,
                 wpa: wpa_state,
                 auth: station_auth,
+                eap: eap_server,
             },
         );
+        let identity = self.bss[index]
+            .stations
+            .get_mut(&sta)
+            .and_then(|station| station.eap.as_mut())
+            .map(EapServer::start);
+        if let Some(identity) = identity
+            && let Some(socket) = &self.bss[index].eapol
+        {
+            socket.send(sta, &EapolEapFrame::build(&identity))?;
+        }
         log::info!(
             "{}: station {} associated (AID {})",
             self.bss[index].iface,
@@ -1284,6 +1363,7 @@ impl ApDaemon {
                 aid,
                 wpa: None,
                 auth: None,
+                eap: None,
             },
         );
         log::info!(
@@ -1327,6 +1407,9 @@ impl ApDaemon {
             return Ok(());
         };
         let sta = frame.src;
+        if let Some(eap) = EapolEapFrame::parse(&frame.payload) {
+            return self.handle_eap_response(index, sta, &eap.payload).await;
+        }
         let Some(auth) = self.bss[index]
             .stations
             .get(&sta)
@@ -1436,6 +1519,117 @@ impl ApDaemon {
                     format_mac(sta)
                 );
             }
+        }
+        Ok(())
+    }
+
+    async fn handle_eap_response(
+        &mut self,
+        index: usize,
+        sta: [u8; 6],
+        eap_pdu: &[u8],
+    ) -> Result<(), WifiError> {
+        let Some(packet) = EapPacket::parse(eap_pdu) else {
+            log::warn!(
+                "unparseable EAP packet from {} ({} bytes)",
+                format_mac(sta),
+                eap_pdu.len()
+            );
+            return Ok(());
+        };
+        let Some(server) = self.bss[index]
+            .stations
+            .get_mut(&sta)
+            .and_then(|station| station.eap.as_mut())
+        else {
+            log::debug!(
+                "EAP frame from {} without an active authenticator",
+                format_mac(sta)
+            );
+            return Ok(());
+        };
+        let action = match server.handle_packet(&packet) {
+            Ok(action) => action,
+            Err(e) => {
+                log::warn!("EAP error for {}: {e}", format_mac(sta));
+                return Ok(());
+            }
+        };
+        let msk = server.msk();
+        let iface = self.bss[index].iface.clone();
+        match action {
+            EapServerAction::Respond(pdu) => {
+                if let Some(socket) = &self.bss[index].eapol {
+                    socket.send(sta, &EapolEapFrame::build(&pdu))?;
+                }
+            }
+            EapServerAction::Failure(pdu) => {
+                if let Some(socket) = &self.bss[index].eapol {
+                    socket.send(sta, &EapolEapFrame::build(&pdu))?;
+                }
+                if let Some(station) = self.bss[index].stations.get_mut(&sta) {
+                    station.eap = None;
+                }
+                log::warn!(
+                    "{}: EAP authentication failed for {}",
+                    iface,
+                    format_mac(sta)
+                );
+            }
+            EapServerAction::Success(pdu) => {
+                let Some(msk) = msk else {
+                    log::warn!(
+                        "{}: EAP success without an MSK for {}",
+                        iface,
+                        format_mac(sta)
+                    );
+                    return Ok(());
+                };
+                let mode = self.bss[index].config.security.mode;
+                let (mic_alg, desc_version, mfp) = match mode {
+                    SecurityMode::Wpa2Eap => (
+                        MicAlg::HmacSha1,
+                        2,
+                        self.bss[index].config.security.pmf
+                            != crate::config::Pmf::Disabled,
+                    ),
+                    SecurityMode::Wpa3Eap => (MicAlg::AesCmac, 3, true),
+                    _ => {
+                        log::warn!("{}: EAP success on a non-EAP BSS", iface);
+                        return Ok(());
+                    }
+                };
+                let mut pmk = [0u8; 32];
+                pmk.copy_from_slice(&msk[..32]);
+                let auth = wpa::PskAuth::from_parts(
+                    &self.bss[index].config,
+                    pmk,
+                    mic_alg,
+                    desc_version,
+                    mfp,
+                );
+                let bssid = self.bss[index].bssid;
+                let handshake = wpa::StaHandshake::new(&auth, bssid, sta)?;
+                let msg1 = handshake.msg1.clone();
+                let Some(station) = self.bss[index].stations.get_mut(&sta)
+                else {
+                    return Ok(());
+                };
+                station.eap = None;
+                station.auth = Some(auth);
+                station.wpa = Some(handshake);
+                if let Some(socket) = &self.bss[index].eapol {
+                    socket.send(sta, &EapolEapFrame::build(&pdu))?;
+                    socket.send(sta, &msg1)?;
+                }
+                log::info!(
+                    "{}: EAP success for {} - starting 4-way handshake",
+                    iface,
+                    format_mac(sta)
+                );
+            }
+            EapServerAction::Wait => {}
+            _ => {}
         }
         Ok(())
     }
@@ -1621,6 +1815,42 @@ fn err(message: &str) -> ApControlResponse {
     }
 }
 
+fn build_eap_config(
+    bss: &BssConfig,
+) -> Result<Option<EapTlsServerConfig>, WifiError> {
+    if !matches!(
+        bss.security.mode,
+        SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
+    ) {
+        return Ok(None);
+    }
+    let Some(eap) = bss.security.eap.as_ref() else {
+        return Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("SSID {} uses an EAP AKM without an eap section", bss.ssid),
+        ));
+    };
+    let users = match &eap.users {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| {
+                WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("read EAP user file {path}: {e}"),
+                )
+            })?;
+            Some(parse_eap_users(&text))
+        }
+        None => None,
+    };
+    let config = EapTlsServerConfig::from_files(
+        std::path::Path::new(&eap.ca_cert),
+        std::path::Path::new(&eap.server_cert),
+        std::path::Path::new(&eap.private_key),
+        users,
+    )?;
+    Ok(Some(config))
+}
+
 async fn prepare_bsses(
     handle: &mut Nl80211Handle,
     radios: &[RadioRuntime],
@@ -1691,6 +1921,7 @@ async fn prepare_bsses(
             )
         })?;
         let psk_auth = wpa::PskAuth::from_bss(bss);
+        let eap_config = build_eap_config(bss)?;
         let eapol = if bss.security.mode != SecurityMode::Open {
             let socket = RawEapol::open(if_index)?;
             socket.spawn_reader(eapol_tx.clone());
@@ -1713,6 +1944,7 @@ async fn prepare_bsses(
             sae_pmk: HashMap::new(),
             ft_sessions: HashMap::new(),
             psk_auth,
+            eap_config,
             eapol,
         });
     }

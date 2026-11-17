@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unit tests for the EAP authenticator and its EAP-TLS method: a full
+//! in-process TLS 1.3 mutual-authentication exchange with matching MSKs.
+
+use crate::{
+    EapServer, EapServerAction, EapTlsServerConfig,
+    eap::{EapAction, EapPacket, EapPeer, TYPE_TLS},
+    eap_tls::{EapTlsMethod, cert_from_pem, client_config, key_from_pem},
+};
+
+const CA_PEM: &str = include_str!("../../../testdata/certs/ca.pem");
+const SERVER_PEM: &str = include_str!("../../../testdata/certs/server.pem");
+const SERVER_KEY_PEM: &str = include_str!("../../../testdata/certs/server.key");
+const CLIENT_PEM: &str = include_str!("../../../testdata/certs/client.pem");
+const CLIENT_KEY_PEM: &str = include_str!("../../../testdata/certs/client.key");
+const SERVER_NAME: &str = "eap-tls.test";
+
+fn server_config(users: Option<Vec<String>>) -> EapTlsServerConfig {
+    EapTlsServerConfig::from_pem(CA_PEM, SERVER_PEM, SERVER_KEY_PEM, users)
+        .expect("EAP-TLS server config")
+}
+
+fn client_peer() -> EapPeer {
+    let ca = cert_from_pem(CA_PEM).expect("CA PEM");
+    let cert = cert_from_pem(CLIENT_PEM).expect("client PEM");
+    let key = key_from_pem(CLIENT_KEY_PEM).expect("client key PEM");
+    let config = client_config(&[ca], vec![cert], key).expect("client config");
+    let mut peer = EapPeer::new("shuli-test".to_string());
+    peer.set_method(Box::new(
+        EapTlsMethod::new(config, SERVER_NAME).expect("method"),
+    ));
+    peer
+}
+
+/// Drive a complete EAP exchange and return the server MSK.
+fn run_exchange(server: &mut EapServer, peer: &mut EapPeer) -> [u8; 64] {
+    let mut request = EapPacket::parse(&server.start()).expect("identity");
+    for _ in 0..30 {
+        let action = peer.handle_packet(&request).expect("peer");
+        let response = match action {
+            EapAction::Respond(response) => {
+                EapPacket::parse(&response).expect("peer response")
+            }
+            other => panic!("unexpected peer action {other:?}"),
+        };
+        match server.handle_packet(&response).expect("server") {
+            EapServerAction::Respond(packet) => {
+                request = EapPacket::parse(&packet).expect("server request");
+            }
+            EapServerAction::Success(packet) => {
+                let success =
+                    EapPacket::parse(&packet).expect("EAP-Success packet");
+                assert_eq!(
+                    peer.handle_packet(&success).expect("peer success"),
+                    EapAction::Success
+                );
+                let msk = server.msk().expect("server MSK");
+                let peer_msk = peer.msk().expect("peer MSK");
+                assert_eq!(msk, peer_msk, "both sides derive the same MSK");
+                assert_ne!(msk, [0u8; 64], "MSK must be non-zero");
+                return msk;
+            }
+            EapServerAction::Failure(packet) => {
+                panic!("server rejected the identity: {packet:02x?}")
+            }
+            EapServerAction::Wait => panic!("server made no progress"),
+        }
+    }
+    panic!("EAP-TLS exchange did not converge");
+}
+
+#[test]
+fn test_eap_tls_server_full_exchange() {
+    let config = server_config(Some(vec!["shuli-test".to_string()]));
+    let mut server =
+        EapServer::new(Box::new(config.new_method().unwrap()), config.users());
+    let mut peer = client_peer();
+    let msk = run_exchange(&mut server, &mut peer);
+    assert_eq!(server.identity(), Some("shuli-test"));
+    assert_eq!(server.msk(), Some(msk));
+}
+
+#[test]
+fn test_eap_tls_server_rejects_unknown_identity() {
+    let config = server_config(Some(vec!["other-user".to_string()]));
+    let mut server =
+        EapServer::new(Box::new(config.new_method().unwrap()), config.users());
+    let mut peer = client_peer();
+    let identity_request =
+        EapPacket::parse(&server.start()).expect("identity request");
+    let action = peer
+        .handle_packet(&identity_request)
+        .expect("identity response");
+    let EapAction::Respond(response) = action else {
+        panic!("expected an identity response");
+    };
+    let response = EapPacket::parse(&response).expect("identity packet");
+    match server.handle_packet(&response).expect("server") {
+        EapServerAction::Failure(packet) => {
+            let failure = EapPacket::parse(&packet).expect("failure packet");
+            assert!(failure.is_failure());
+        }
+        other => panic!("unknown identity must be rejected, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_eap_server_starts_with_identity_request() {
+    let config = server_config(None);
+    let mut server =
+        EapServer::new(Box::new(config.new_method().unwrap()), None);
+    let packet = EapPacket::parse(&server.start()).expect("identity request");
+    assert_eq!(packet.type_, Some(crate::eap::TYPE_IDENTITY));
+    assert_eq!(packet.code, crate::eap::CODE_REQUEST);
+}
+
+#[test]
+fn test_eap_tls_server_requires_client_certificate() {
+    // A client configuration with no client certificate must fail the
+    // TLS handshake (the CA-signed supplicant cert is mandatory).
+    let ca = cert_from_pem(CA_PEM).expect("CA PEM");
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca).expect("CA root");
+    let config = rustls::ClientConfig::builder_with_protocol_versions(&[
+        &rustls::version::TLS13,
+    ])
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let mut peer = EapPeer::new("shuli-test".to_string());
+    peer.set_method(Box::new(
+        EapTlsMethod::new(std::sync::Arc::new(config), SERVER_NAME)
+            .expect("client method"),
+    ));
+    let config = server_config(None);
+    let mut server =
+        EapServer::new(Box::new(config.new_method().unwrap()), None);
+
+    let mut request = EapPacket::parse(&server.start()).expect("identity");
+    for _ in 0..10 {
+        let EapAction::Respond(response) =
+            peer.handle_packet(&request).expect("peer")
+        else {
+            panic!("peer did not respond");
+        };
+        let response = EapPacket::parse(&response).expect("response");
+        match server.handle_packet(&response) {
+            Ok(EapServerAction::Failure(_)) => return,
+            Ok(EapServerAction::Respond(packet)) => {
+                request = EapPacket::parse(&packet).expect("request");
+            }
+            Ok(other) => panic!("unexpected server action {other:?}"),
+            Err(_) => return,
+        }
+    }
+    panic!("a client without a certificate must not authenticate");
+}
+
+#[test]
+fn test_tls_method_type_is_tls() {
+    use crate::eap_server::EapServerMethod;
+    let config = server_config(None);
+    assert_eq!(config.new_method().unwrap().method_type(), TYPE_TLS);
+}

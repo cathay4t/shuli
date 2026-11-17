@@ -69,16 +69,17 @@ radios:
 
 ## Status (2026-11-17)
 
-- **Done**: M0, M1, M2, M3, M4, M5, M6 and M7.
+- **Done**: M0, M1, M2, M3, M4, M5, M6, M7 and M8.
 - **Done for M7**: FT-PSK/FT-SAE key hierarchy and over-the-air FT
   reassociation, 802.11k Neighbor Report responses, BTM enabled
   capability, and the `BSS_TM_REQ` control command. The FT, BTM,
   signal-roam and cross-SSID tests run against `shuli-apd`.
-- **Remaining**: implement the M8 EAP-TLS server, then do M9 (remove
-  hostapd from the tests, docs, man page, packaging).
-- The WPA2/WPA3-Enterprise tests still use hostapd.
-- `cargo check --workspace` and the migrated integration subsets pass on
-  `ssh dev`; the complete hostapd-free suite is not achieved yet.
+- **Done for M8**: the EAP authenticator and EAP-TLS server live in
+  `shuli-core`; the AP runs EAP-TLS over EAPOL and starts the 4-way
+  handshake from the MSK. WPA2/WPA3-Enterprise tests run against
+  `shuli-apd`.
+- **Remaining**: M9 (remove the now-unused hostapd helpers from the
+  tests, add docs/man page/packaging) and a full hostapd-free suite run.
 
 ## Milestones
 
@@ -151,12 +152,13 @@ radios:
   `ap: add the FT key hierarchy and reassociation scaffolding`, and
   `ap: complete FT-SAE and FT reassociation`.
 
-### M8 - WPA2/WPA3-Enterprise EAP-TLS server [pending]
-- `shuli-core` EAP server state machine + EAP-TLS server (rustls).
+### M8 - WPA2/WPA3-Enterprise EAP-TLS server [done]
+- `shuli-core` EAP server state machine + EAP-TLS server (rustls),
+  including client-certificate verification, fragmentation and the
+  RFC 9190 protected success indication.
 - AP 802.1X authenticator integration, WPA-EAP and WPA-EAP-SHA256
   AKMs, PMF for WPA3-Enterprise.
 - Migrate the Enterprise tests.
-- Status: not started.
 - Commit: `ap: implement the EAP-TLS enterprise authenticator`.
 
 ### M9 - test migration cleanup and docs [pending]

@@ -6,7 +6,9 @@
 
 mod config;
 pub mod eap;
+pub mod eap_server;
 pub mod eap_tls;
+pub mod eap_tls_server;
 pub mod eapol;
 mod error;
 #[cfg(feature = "wifi-crypto")]
@@ -18,7 +20,12 @@ mod tests;
 
 pub use self::{
     config::EapConfig,
+    eap_server::{
+        EapServer, EapServerAction, EapServerMethod, EapServerMethodAction,
+        parse_eap_users,
+    },
     eap_tls::{EapTlsConfig, EapTlsMethod},
+    eap_tls_server::{EapTlsServer, EapTlsServerConfig},
     error::{ErrorKind, WifiError},
 };
 
