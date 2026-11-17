@@ -573,6 +573,13 @@ fn sae_hnp_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI", security)
 }
 
+fn sae_hnp_anti_clogging_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.sae_pwe = SaePwe::Hnp;
+    security.anti_clogging_threshold = Some(0);
+    security_ap_config("Test-WIFI", security)
+}
+
 fn sae_password_id_ap_config() -> ApConfig {
     let mut security = sae_security();
     security.sae_password_id = Some("corp-id".to_string());
@@ -1185,6 +1192,36 @@ async fn wifi_client_sae_anti_clogging() {
     }
     let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_anti_clogging_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    client.shutdown().await;
+}
+
+/// Same anti-clogging token requirement, but with hunting-and-pecking
+/// commits. The token is carried before the scalar in HnP (unlike the
+/// extended element after the commit-element used by H2E), so this
+/// covers the AP's HnP commit parsing.
+#[tokio::test]
+async fn wifi_client_sae_hnp_anti_clogging() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_sae_hnp_anti_clogging: test binary not \
+             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
+             plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(sae_hnp_anti_clogging_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI", Some("12345678"));

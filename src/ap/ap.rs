@@ -82,6 +82,7 @@ struct FtSession {
     mdid: [u8; 2],
 }
 
+#[derive(Default)]
 struct SaeSession {
     challenged: bool,
     token: Vec<u8>,
@@ -739,43 +740,39 @@ impl ApDaemon {
                 .sae_sessions
                 .remove(&sta)
                 .unwrap_or(SaeSession {
-                    challenged: false,
-                    token: Vec::new(),
-                    auth: None,
-                    ap_confirm: Vec::new(),
-                    pmk: None,
-                    pmkid: None,
                     h2e,
-                    confirmed: false,
+                    ..Default::default()
                 });
         if session.confirmed {
             // A fresh commit after a completed SAE (the client restarted
-            // authentication) must start a new exchange; a retransmitted
-            // commit is ignored later by the client and AP confirm retry.
-            session.confirmed = false;
-            session.auth = None;
-            session.pmk = None;
+            // authentication) must start a new exchange, including a new
+            // anti-clogging challenge; a retransmitted commit is ignored
+            // later by the client and the AP confirm retry.
+            session = SaeSession {
+                h2e,
+                ..Default::default()
+            };
         }
         let challenge_required = security.anti_clogging_threshold == Some(0);
         if challenge_required && !session.challenged {
-            let mut token = vec![0u8; 16];
-            getrandom::fill(&mut token).expect("RNG");
-            let mut reply = Vec::new();
-            reply.extend_from_slice(&19u16.to_le_bytes());
-            if h2e {
-                reply.push(255);
-                reply.push((1 + token.len()) as u8);
-                reply.push(93);
-                reply.extend_from_slice(&token);
-            } else {
-                reply.extend_from_slice(&token);
-            }
-            session.challenged = true;
-            session.token = token;
-            session.h2e = h2e;
+            let reply = build_sae_challenge(&mut session, h2e);
             self.bss[index].sae_sessions.insert(sta, session);
             return self.send_auth_response(index, sta, 1, 76, &reply).await;
         }
+        // The anti-clogging token sits before the scalar for HnP and in
+        // an extended element after the commit-element for H2E. A new
+        // commit that does not echo our token (or a stale one) restarts
+        // the challenge instead of being parsed with the wrong offsets.
+        let Some((peer_scalar, peer_elem, elements)) = sae_commit_body(
+            payload,
+            h2e,
+            session.challenged,
+            &session.token,
+        ) else {
+            let reply = build_sae_challenge(&mut session, h2e);
+            self.bss[index].sae_sessions.insert(sta, session);
+            return self.send_auth_response(index, sta, 1, 76, &reply).await;
+        };
         let password = security
             .sae_password
             .clone()
@@ -791,13 +788,6 @@ impl ApDaemon {
             security.sae_password_id.as_deref(),
         )?;
         let (scalar, elem) = auth.build_commit(&mut getrandom::SysRng)?;
-        let peer_scalar = &payload[2..34];
-        let peer_elem = &payload[34..98];
-        let mut elements = &payload[98..];
-        if session.challenged && !h2e && !session.token.is_empty() {
-            let skip = session.token.len().min(elements.len());
-            elements = &elements[skip..];
-        }
         let confirm = auth.process_commit_with_elements(
             peer_scalar,
             peer_elem,
@@ -1769,6 +1759,76 @@ impl ApDaemon {
         self.bss[index].sae_sessions.remove(&mac);
         ok("disassociated")
     }
+}
+
+fn build_sae_challenge(session: &mut SaeSession, h2e: bool) -> Vec<u8> {
+    let mut token = vec![0u8; 16];
+    getrandom::fill(&mut token).expect("RNG");
+    let mut reply = Vec::new();
+    reply.extend_from_slice(&19u16.to_le_bytes());
+    if h2e {
+        reply.push(255);
+        reply.push((1 + token.len()) as u8);
+        reply.push(93);
+        reply.extend_from_slice(&token);
+    } else {
+        reply.extend_from_slice(&token);
+    }
+    session.challenged = true;
+    session.token = token;
+    session.h2e = h2e;
+    reply
+}
+
+/// Split a SAE commit payload into (scalar, element, trailing elements),
+/// validating an anti-clogging token when the exchange was challenged.
+fn sae_commit_body<'a>(
+    payload: &'a [u8],
+    h2e: bool,
+    challenged: bool,
+    token: &[u8],
+) -> Option<(&'a [u8], &'a [u8], &'a [u8])> {
+    let offset = if challenged && !h2e {
+        2 + token.len()
+    } else {
+        2
+    };
+    if payload.len() < offset + 96 {
+        return None;
+    }
+    let elements = &payload[offset + 96..];
+    if challenged && h2e && !sae_h2e_token_matches(elements, token) {
+        return None;
+    }
+    if challenged
+        && !h2e
+        && (token.is_empty() || payload[2..offset] != *token)
+    {
+        return None;
+    }
+    Some((
+        &payload[offset..offset + 32],
+        &payload[offset + 32..offset + 96],
+        elements,
+    ))
+}
+
+/// Whether the commit's extended elements contain the anti-clogging
+/// token container (element 255, extension 93) with `expected`.
+fn sae_h2e_token_matches(elements: &[u8], expected: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset + 2 <= elements.len() {
+        let id = elements[offset];
+        let len = elements[offset + 1] as usize;
+        if len == 0 || offset + 2 + len > elements.len() {
+            return false;
+        }
+        if id == 255 && len >= 2 && elements[offset + 2] == 93 {
+            return elements[offset + 3..offset + 2 + len] == *expected;
+        }
+        offset += 2 + len;
+    }
+    false
 }
 
 fn ftie_element(
