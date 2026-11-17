@@ -43,6 +43,31 @@ pub(crate) struct GroupKeys {
     pub(crate) igtk_index: u8,
 }
 
+impl GroupKeys {
+    /// Generate the GTK/IGTK once per BSS. Every station that associates
+    /// with the BSS must receive these same keys: generating them per
+    /// station would install a new default key on the interface and
+    /// silently break the group traffic of the stations already joined.
+    pub(crate) fn new(
+        security: &crate::config::SecurityConfig,
+    ) -> Self {
+        let igtk_len = match security.group_mgmt_cipher {
+            Cipher::BipGmac256 => 32,
+            _ => 16,
+        };
+        let mut gtk = vec![0u8; 16];
+        let mut igtk = vec![0u8; igtk_len];
+        getrandom::fill(&mut gtk).expect("RNG");
+        getrandom::fill(&mut igtk).expect("RNG");
+        Self {
+            gtk,
+            gtk_index: 1,
+            igtk,
+            igtk_index: 4,
+        }
+    }
+}
+
 /// Per-BSS PSK authentication parameters.
 #[derive(Debug, Clone)]
 pub(crate) struct PskAuth {
@@ -60,7 +85,7 @@ pub(crate) struct PskAuth {
 
 impl PskAuth {
     /// Build the PSK authenticator for a BSS, or `None` for non-PSK modes.
-    pub(crate) fn from_bss(bss: &BssConfig) -> Option<Self> {
+    pub(crate) fn from_bss(bss: &BssConfig, group: GroupKeys) -> Option<Self> {
         let security = &bss.security;
         let (desc_version, mic_alg) = match security.mode {
             SecurityMode::Wpa2Psk => (2, MicAlg::HmacSha1),
@@ -82,25 +107,12 @@ impl PskAuth {
             kdf::pbkdf2_pmk(passphrase, &bss.ssid)
         };
         let mfp = security.pmf != crate::config::Pmf::Disabled;
-        let igtk_len = match security.group_mgmt_cipher {
-            Cipher::BipGmac256 => 32,
-            _ => 16,
-        };
-        let mut gtk = vec![0u8; 16];
-        let mut igtk = vec![0u8; igtk_len];
-        getrandom::fill(&mut gtk).expect("RNG");
-        getrandom::fill(&mut igtk).expect("RNG");
         Some(Self {
             pmk,
             mic_alg,
             desc_version,
             mfp,
-            group: GroupKeys {
-                gtk,
-                gtk_index: 1,
-                igtk,
-                igtk_index: 4,
-            },
+            group,
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
@@ -117,27 +129,15 @@ impl PskAuth {
         mic_alg: MicAlg,
         desc_version: u16,
         mfp: bool,
+        group: &GroupKeys,
     ) -> Self {
         let security = &bss.security;
-        let igtk_len = match security.group_mgmt_cipher {
-            Cipher::BipGmac256 => 32,
-            _ => 16,
-        };
-        let mut gtk = vec![0u8; 16];
-        let mut igtk = vec![0u8; igtk_len];
-        getrandom::fill(&mut gtk).expect("RNG");
-        getrandom::fill(&mut igtk).expect("RNG");
         Self {
             pmk,
             mic_alg,
             desc_version,
             mfp,
-            group: GroupKeys {
-                gtk,
-                gtk_index: 1,
-                igtk,
-                igtk_index: 4,
-            },
+            group: group.clone(),
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
@@ -153,27 +153,15 @@ impl PskAuth {
         pmk_r1: PmkR1,
         mic_alg: MicAlg,
         desc_version: u16,
+        group: &GroupKeys,
     ) -> Self {
         let security = &bss.security;
-        let igtk_len = match security.group_mgmt_cipher {
-            Cipher::BipGmac256 => 32,
-            _ => 16,
-        };
-        let mut gtk = vec![0u8; 16];
-        let mut igtk = vec![0u8; igtk_len];
-        getrandom::fill(&mut gtk).expect("RNG");
-        getrandom::fill(&mut igtk).expect("RNG");
         Self {
             pmk: [0u8; 32],
             mic_alg,
             desc_version,
             mfp: true,
-            group: GroupKeys {
-                gtk,
-                gtk_index: 1,
-                igtk,
-                igtk_index: 4,
-            },
+            group: group.clone(),
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),

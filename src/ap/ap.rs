@@ -107,6 +107,8 @@ struct BssRuntime {
     sae_sessions: HashMap<[u8; 6], SaeSession>,
     sae_pmk: HashMap<[u8; 6], ([u8; 32], [u8; 16])>,
     ft_sessions: HashMap<[u8; 6], FtSession>,
+    /// GTK/IGTK shared by every station of this BSS.
+    group: wpa::GroupKeys,
     psk_auth: Option<wpa::PskAuth>,
     eap_config: Option<EapTlsServerConfig>,
     eapol: Option<RawEapol>,
@@ -927,6 +929,7 @@ impl ApDaemon {
                 MicAlg::AesCmac,
                 0,
                 true,
+                &self.bss[index].group,
             ));
         }
         let mut extra_ies = Vec::new();
@@ -969,6 +972,7 @@ impl ApDaemon {
                     pmk_r1,
                     mic_alg,
                     desc,
+                    &self.bss[index].group,
                 ));
                 extra_ies = wl_nl80211::mdie(mdid, 1);
                 extra_ies.extend_from_slice(&ftie_element(
@@ -1034,6 +1038,7 @@ impl ApDaemon {
                     MicAlg::HmacSha256,
                     0,
                     true,
+                    &self.bss[index].group,
                 ));
                 extra_ies = ap_element;
             }
@@ -1282,6 +1287,7 @@ impl ApDaemon {
             } else {
                 0
             },
+            &self.bss[index].group,
         )
         .into() else {
             unreachable!()
@@ -1623,6 +1629,7 @@ impl ApDaemon {
                     mic_alg,
                     desc_version,
                     mfp,
+                    &self.bss[index].group,
                 );
                 let bssid = self.bss[index].bssid;
                 let handshake = wpa::StaHandshake::new(&auth, bssid, sta)?;
@@ -1936,7 +1943,8 @@ async fn prepare_bsses(
                 format!("registering frames on {iface}: {}", e.msg),
             )
         })?;
-        let psk_auth = wpa::PskAuth::from_bss(bss);
+        let group = wpa::GroupKeys::new(&bss.security);
+        let psk_auth = wpa::PskAuth::from_bss(bss, group.clone());
         let eap_config = build_eap_config(bss)?;
         let eapol = if bss.security.mode != SecurityMode::Open {
             let socket = RawEapol::open(if_index)?;
@@ -1959,6 +1967,7 @@ async fn prepare_bsses(
             sae_sessions: HashMap::new(),
             sae_pmk: HashMap::new(),
             ft_sessions: HashMap::new(),
+            group,
             psk_auth,
             eap_config,
             eapol,
