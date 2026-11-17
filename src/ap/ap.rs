@@ -144,6 +144,10 @@ pub struct ApDaemon {
     bss: Vec<BssRuntime>,
     control_rx: mpsc::UnboundedReceiver<ControlCall>,
     eapol_rx: mpsc::UnboundedReceiver<EapolFrame>,
+    /// Kept for the lifetime of the daemon so [`Self::eapol_rx`] never
+    /// closes. Without a secure BSS no reader task exists, and a closed
+    /// receiver would make the `run()` select loop spin on `None`.
+    _eapol_tx: mpsc::UnboundedSender<EapolFrame>,
     control_path: PathBuf,
     ft_pmk_r0: HashMap<[u8; 6], PmkR0>,
 }
@@ -235,6 +239,7 @@ impl ApDaemon {
             bss,
             control_rx,
             eapol_rx,
+            _eapol_tx: eapol_tx,
             control_path,
             ft_pmk_r0: HashMap::new(),
         })
@@ -262,7 +267,10 @@ impl ApDaemon {
                 }
                 call = self.control_rx.recv() => {
                     let Some((request, reply)) = call else {
-                        continue;
+                        // The control server is gone; without it the
+                        // daemon cannot be controlled or stopped.
+                        log::warn!("control channel closed; shutting down");
+                        break;
                     };
                     let stop = matches!(request, ApControlRequest::Stop);
                     let response = self.handle_control(request).await;
