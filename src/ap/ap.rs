@@ -25,6 +25,7 @@ use shuli_core::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    signal::unix::{Signal, SignalKind},
     net::{UnixListener, UnixStream},
     sync::{mpsc, oneshot},
 };
@@ -248,8 +249,10 @@ impl ApDaemon {
         })
     }
 
-    /// Run until `stop` or an unrecoverable error.
+    /// Run until `stop`, a shutdown signal, or an unrecoverable error.
     pub async fn run(&mut self) -> Result<(), WifiError> {
+        let mut sigterm = shutdown_signal(SignalKind::terminate(), "SIGTERM");
+        let mut sigint = shutdown_signal(SignalKind::interrupt(), "SIGINT");
         loop {
             tokio::select! {
                 event = self.event_rx.next() => {
@@ -275,6 +278,14 @@ impl ApDaemon {
                             log::warn!("failed to handle EAPOL frame: {e}");
                         }
                     }
+                }
+                _ = recv_signal(&mut sigterm) => {
+                    log::info!("received SIGTERM, shutting down");
+                    break;
+                }
+                _ = recv_signal(&mut sigint) => {
+                    log::info!("received SIGINT, shutting down");
+                    break;
                 }
                 call = self.control_rx.recv() => {
                     let Some((request, reply)) = call else {
@@ -1758,6 +1769,25 @@ impl ApDaemon {
         self.bss[index].stations.remove(&mac);
         self.bss[index].sae_sessions.remove(&mac);
         ok("disassociated")
+    }
+}
+
+fn shutdown_signal(kind: SignalKind, name: &str) -> Option<Signal> {
+    match tokio::signal::unix::signal(kind) {
+        Ok(signal) => Some(signal),
+        Err(e) => {
+            log::warn!("failed to register {name} handler: {e}");
+            None
+        }
+    }
+}
+
+async fn recv_signal(signal: &mut Option<Signal>) {
+    match signal {
+        Some(signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending::<()>().await,
     }
 }
 

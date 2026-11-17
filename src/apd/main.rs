@@ -20,32 +20,6 @@ async fn main() -> ExitCode {
         }
     };
 
-    // Let a signal stop the daemon through its own control socket so the
-    // BSSes are torn down cleanly.
-    if let Some(socket) = config.control_socket.clone() {
-        tokio::spawn(async move {
-            let mut sigterm = match tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::terminate(),
-            ) {
-                Ok(signal) => signal,
-                Err(e) => {
-                    log::warn!("failed to register SIGTERM handler: {e}");
-                    return;
-                }
-            };
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = sigterm.recv() => {}
-            }
-            log::info!("received shutdown signal");
-            if let Ok(mut client) =
-                shuli_ap::ApControlClient::connect(&socket).await
-            {
-                let _ = client.request(&shuli_ap::ApControlRequest::Stop).await;
-            }
-        });
-    }
-
     match shuli_ap::run_daemon(config).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
