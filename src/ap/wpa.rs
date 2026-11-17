@@ -48,9 +48,7 @@ impl GroupKeys {
     /// with the BSS must receive these same keys: generating them per
     /// station would install a new default key on the interface and
     /// silently break the group traffic of the stations already joined.
-    pub(crate) fn new(
-        security: &crate::config::SecurityConfig,
-    ) -> Self {
+    pub(crate) fn new(security: &crate::config::SecurityConfig) -> Self {
         let igtk_len = match security.group_mgmt_cipher {
             Cipher::BipGmac256 => 32,
             _ => 16,

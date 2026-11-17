@@ -93,14 +93,14 @@ struct FtPmkR0 {
     pmk: PmkR0,
 }
 
-/// SAE PMK/PMKID for a station, plus whether it came from the SAE
-/// exchange that just completed (`fresh`) or from the PMKSA cache.
 /// Outstanding SA Query for a station (802.11w, 802.11-2020 §12.6.21).
 struct SaQuery {
     txid: u16,
     deadline: tokio::time::Instant,
 }
 
+/// SAE PMK/PMKID for a station, plus whether it came from the SAE
+/// exchange that just completed (`fresh`) or from the PMKSA cache.
 #[derive(Clone, Copy)]
 struct SaePmk {
     pmk: [u8; 32],
@@ -425,9 +425,7 @@ impl ApDaemon {
         let wildcard = requested.is_empty();
         let mut responses = Vec::new();
         for bss in &self.bss {
-            if !bss.running
-                || if_index.is_some_and(|idx| idx != bss.if_index)
-            {
+            if !bss.running || if_index.is_some_and(|idx| idx != bss.if_index) {
                 continue;
             }
             let matched = requested == bss.config.ssid.as_bytes();
@@ -440,11 +438,8 @@ impl ApDaemon {
             } else if !wildcard && !matched {
                 continue;
             }
-            let body = ies::probe_resp_body(
-                &bss.config,
-                bss.channel,
-                BEACON_INTERVAL,
-            );
+            let body =
+                ies::probe_resp_body(&bss.config, bss.channel, BEACON_INTERVAL);
             let mut frame =
                 ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
             frame.extend_from_slice(&body);
@@ -882,12 +877,9 @@ impl ApDaemon {
         // an extended element after the commit-element for H2E. A new
         // commit that does not echo our token (or a stale one) restarts
         // the challenge instead of being parsed with the wrong offsets.
-        let Some((peer_scalar, peer_elem, elements)) = sae_commit_body(
-            payload,
-            h2e,
-            session.challenged,
-            &session.token,
-        ) else {
+        let Some((peer_scalar, peer_elem, elements)) =
+            sae_commit_body(payload, h2e, session.challenged, &session.token)
+        else {
             let reply = build_sae_challenge(&mut session, h2e);
             self.bss[index].sae_sessions.insert(sta, session);
             return self.send_auth_response(index, sta, 1, 76, &reply).await;
@@ -1055,8 +1047,7 @@ impl ApDaemon {
                         true,
                         &self.bss[index].group,
                     ));
-                    if let Some(cached) =
-                        self.bss[index].sae_pmk.get_mut(&sta)
+                    if let Some(cached) = self.bss[index].sae_pmk.get_mut(&sta)
                     {
                         cached.fresh = false;
                     }
@@ -1104,11 +1095,9 @@ impl ApDaemon {
                     &self.bss[index].config.security,
                     &self.bss[index].config.ssid,
                 ),
-                SecurityMode::FtSae => self
-                    .bss[index]
-                    .sae_pmk
-                    .get(&sta)
-                    .map(|cached| cached.pmk),
+                SecurityMode::FtSae => {
+                    self.bss[index].sae_pmk.get(&sta).map(|cached| cached.pmk)
+                }
                 _ => None,
             };
             if let Some(xxkey) = xxkey {
@@ -2082,9 +2071,7 @@ fn sae_commit_body<'a>(
     if challenged && h2e && !sae_h2e_token_matches(elements, token) {
         return None;
     }
-    if challenged
-        && !h2e
-        && (token.is_empty() || payload[2..offset] != *token)
+    if challenged && !h2e && (token.is_empty() || payload[2..offset] != *token)
     {
         return None;
     }
