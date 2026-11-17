@@ -31,10 +31,6 @@ pub(crate) fn ie(element_id: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn ssid_ie(ssid: &str) -> Vec<u8> {
-    ie(EID_SSID, ssid.as_bytes())
-}
-
 pub(crate) fn ds_ie(channel: u32) -> Vec<u8> {
     ie(EID_DS_PARAM, &[channel as u8])
 }
@@ -77,8 +73,26 @@ pub(crate) fn beacon_head(
     out.extend_from_slice(&[0u8; 8]); // Timestamp
     out.extend_from_slice(&beacon_interval.to_le_bytes());
     out.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
-    out.extend_from_slice(&management_ies(bss, channel));
+    out.extend_from_slice(&if bss.hidden {
+        management_ies_for(bss, channel, &[])
+    } else {
+        management_ies(bss, channel)
+    });
     out
+}
+
+/// Probe response body: timestamp, beacon interval, capability and IEs.
+pub(crate) fn probe_resp_body(
+    bss: &BssConfig,
+    channel: u32,
+    beacon_interval: u16,
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(256);
+    body.extend_from_slice(&[0u8; 8]); // Timestamp
+    body.extend_from_slice(&beacon_interval.to_le_bytes());
+    body.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
+    body.extend_from_slice(&management_ies(bss, channel));
+    body
 }
 
 fn cipher_selector(cipher: Cipher) -> [u8; 4] {
@@ -189,8 +203,18 @@ pub(crate) fn ft_mdie(bss: &BssConfig) -> Vec<u8> {
 
 /// IEs shared by beacon, probe response and association response frames.
 pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
+    management_ies_for(bss, channel, bss.ssid.as_bytes())
+}
+
+/// Like [`management_ies`] but with an explicit SSID (an empty slice for
+/// the hidden-SSID beacon/probe template).
+pub(crate) fn management_ies_for(
+    bss: &BssConfig,
+    channel: u32,
+    ssid: &[u8],
+) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&ssid_ie(&bss.ssid));
+    out.extend_from_slice(&ie(EID_SSID, ssid));
     out.extend_from_slice(&supported_rates_ies());
     out.extend_from_slice(&ds_ie(channel));
     out.extend_from_slice(&erp_ie());

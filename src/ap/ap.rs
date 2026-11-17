@@ -6,7 +6,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use genetlink::RawGenlMessage;
-use netlink_packet_core::NetlinkMessage;
+use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use shuli_core::{
     ErrorKind, WifiError,
     eap::EapPacket,
@@ -25,14 +25,14 @@ use shuli_core::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    signal::unix::{Signal, SignalKind},
     net::{UnixListener, UnixStream},
+    signal::unix::{Signal, SignalKind},
     sync::{mpsc, oneshot},
 };
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
-    Nl80211Event, Nl80211Handle, Nl80211StartAp, Nl80211StopAp,
-    Nl80211WpaVersions,
+    Nl80211Command, Nl80211Event, Nl80211Handle, Nl80211Message,
+    Nl80211StartAp, Nl80211StopAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -52,6 +52,7 @@ const STYPE_ASSOC_RESP: u16 = 0x0010;
 const STYPE_REASSOC_REQ: u16 = 0x0020;
 const STYPE_REASSOC_RESP: u16 = 0x0030;
 const STYPE_PROBE_REQ: u16 = 0x0040;
+const STYPE_PROBE_RESP: u16 = 0x0050;
 const STYPE_DISASSOC: u16 = 0x00a0;
 const STYPE_AUTH: u16 = 0x00b0;
 const STYPE_DEAUTH: u16 = 0x00c0;
@@ -262,12 +263,15 @@ impl ApDaemon {
                             "nl80211 event stream ended",
                         ));
                     };
+                    let if_index = frame_ifindex(&msg);
                     if let Some(event) = Nl80211Event::parse(msg) {
                         // A malformed or rejected frame must only drop the
                         // frame; tearing the daemon down would let any
                         // station (or a stray EAPOL frame) take the AP off
                         // the air.
-                        if let Err(e) = self.handle_event(event).await {
+                        if let Err(e) =
+                            self.handle_event(event, if_index).await
+                        {
                             log::warn!("failed to handle nl80211 event: {e}");
                         }
                     }
@@ -325,17 +329,22 @@ impl ApDaemon {
     async fn handle_event(
         &mut self,
         event: Nl80211Event,
+        if_index: Option<u32>,
     ) -> Result<(), WifiError> {
         match event {
             Nl80211Event::Frame(frame) => {
                 let raw = frame.to_bytes();
-                self.handle_frame(&raw).await
+                self.handle_frame(&raw, if_index).await
             }
             _ => Ok(()),
         }
     }
 
-    async fn handle_frame(&mut self, raw: &[u8]) -> Result<(), WifiError> {
+    async fn handle_frame(
+        &mut self,
+        raw: &[u8],
+        if_index: Option<u32>,
+    ) -> Result<(), WifiError> {
         if raw.len() < 24 {
             return Ok(());
         }
@@ -347,6 +356,11 @@ impl ApDaemon {
         let da: [u8; 6] = raw[4..10].try_into().unwrap();
         let sa: [u8; 6] = raw[10..16].try_into().unwrap();
         let bssid: [u8; 6] = raw[16..22].try_into().unwrap();
+        // A probe request is addressed to the broadcast BSSID, so match it
+        // by the interface that received it instead of the frame header.
+        if subtype == STYPE_PROBE_REQ {
+            return self.handle_probe_request(sa, raw, if_index).await;
+        }
         let Some(index) = self
             .bss
             .iter()
@@ -365,9 +379,50 @@ impl ApDaemon {
                 Ok(())
             }
             STYPE_ACTION => self.handle_action(index, sa, raw).await,
-            STYPE_PROBE_REQ => Ok(()),
             _ => Ok(()),
         }
+    }
+
+    async fn handle_probe_request(
+        &mut self,
+        sta: [u8; 6],
+        raw: &[u8],
+        if_index: Option<u32>,
+    ) -> Result<(), WifiError> {
+        let requested =
+            wl_nl80211::find_ie(&raw[24..], ies::EID_SSID).unwrap_or(&[]);
+        let wildcard = requested.is_empty();
+        let mut responses = Vec::new();
+        for bss in &self.bss {
+            if !bss.running
+                || if_index.is_some_and(|idx| idx != bss.if_index)
+            {
+                continue;
+            }
+            let matched = requested == bss.config.ssid.as_bytes();
+            if bss.config.hidden {
+                // Only a directed probe reveals the hidden SSID; a
+                // wildcard request must not get a response.
+                if !matched {
+                    continue;
+                }
+            } else if !wildcard && !matched {
+                continue;
+            }
+            let body = ies::probe_resp_body(
+                &bss.config,
+                bss.channel,
+                BEACON_INTERVAL,
+            );
+            let mut frame =
+                ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
+            frame.extend_from_slice(&body);
+            responses.push((bss.if_index, bss.freq, frame));
+        }
+        for (if_index, freq, frame) in responses {
+            nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
+        }
+        Ok(())
     }
 
     async fn handle_action(
@@ -1772,6 +1827,22 @@ impl ApDaemon {
     }
 }
 
+/// Interface index of an `NL80211_CMD_FRAME` event, so broadcast probe
+/// requests can be attributed to the BSS that received them.
+fn frame_ifindex(msg: &NetlinkMessage<RawGenlMessage>) -> Option<u32> {
+    let NetlinkPayload::InnerMessage(raw) = &msg.payload else {
+        return None;
+    };
+    let genl = raw.parse_into_genlmsg::<Nl80211Message>().ok()?;
+    if genl.payload.cmd != Nl80211Command::Frame {
+        return None;
+    }
+    genl.payload.attributes.iter().find_map(|attr| match attr {
+        Nl80211Attr::IfIndex(index) => Some(*index),
+        _ => None,
+    })
+}
+
 fn shutdown_signal(kind: SignalKind, name: &str) -> Option<Signal> {
     match tokio::signal::unix::signal(kind) {
         Ok(signal) => Some(signal),
@@ -2150,6 +2221,7 @@ async fn register_frames(
         STYPE_DISASSOC,
         STYPE_AUTH,
         STYPE_DEAUTH,
+        STYPE_PROBE_REQ,
         STYPE_ACTION,
     ] {
         nl::register_frame(handle, if_index, FRAME_TYPE_MGMT | subtype).await?;
@@ -2186,7 +2258,15 @@ async fn start_bss(
 ) -> Result<(), WifiError> {
     let head =
         ies::beacon_head(bss.bssid, &bss.config, bss.channel, BEACON_INTERVAL);
-    let all_ies = ies::management_ies(&bss.config, bss.channel);
+    let all_ies = ies::management_ies_for(
+        &bss.config,
+        bss.channel,
+        if bss.config.hidden {
+            &[]
+        } else {
+            bss.config.ssid.as_bytes()
+        },
+    );
     let hidden = if bss.config.hidden {
         wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
     } else {
