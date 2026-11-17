@@ -1,0 +1,46 @@
+---
+# Example shuli-apd configuration.
+control_socket: /run/shuli-apd.sock
+radios:
+  - phy: phy1
+    interface: wifi_ap
+    channel: 1
+    hw_mode: g
+    bss:
+      - ssid: Test-WIFI-PSK
+        bssid: 02:00:00:00:01:00
+        bss_transition: true
+        rrm_neighbor_report: true
+        security:
+          mode: wpa2-psk
+          passphrase: "12345678"
+          pmf: disabled
+      - ssid: Test-WIFI-SAE
+        bssid: 02:00:00:00:02:00
+        nas_identifier: ap1
+        bss_transition: true
+        rrm_neighbor_report: true
+        security:
+          mode: ft-sae
+          sae_password: "12345678"
+          pmf: required
+          ft:
+            mobility_domain: a1b2
+            pmk_r1_push: true
+            r0kh:
+              - bssid: 02:00:00:00:02:00
+                nas_id: ap1
+                key: 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
+            r1kh:
+              - bssid: 02:00:00:00:02:00
+                key: 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
+      # - ssid: Test-WIFI-EAP
+      #   bssid: 02:00:00:00:03:00
+      #   security:
+      #     mode: wpa3-eap
+      #     pmf: required
+      #     eap:
+      #       ca_cert: /etc/shuli/ca.pem
+      #       server_cert: /etc/shuli/server.pem
+      #       private_key: /etc/shuli/server.key
+      #       users: /etc/shuli/eap-users

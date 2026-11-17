@@ -1,11 +1,11 @@
 # 书立 (shuli)
 
-**Linux WiFi, wired 802.1X, and IPsec library and daemon in Rust**
+**Linux WiFi client and access point, wired 802.1X, and IPsec in Rust**
 
-The `shuli-wifi`, `shuli-wired`, and `shuli-ipsec` crates and the `shulid`
-daemon authenticate a Linux station (client) to modern WiFi and wired
-802.1X networks and terminate native IKEv2/IPsec tunnels, written
-entirely in Rust.
+The `shuli-wifi`, `shuli-ap`, `shuli-wired`, and `shuli-ipsec` crates and
+the `shulid` / `shuli-apd` daemons authenticate a Linux station (client)
+to modern WiFi and wired 802.1X networks, run a native WiFi access point,
+and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
 
 ## Features
 
@@ -32,18 +32,24 @@ entirely in Rust.
 * **Hardening** - WoWLAN (opt-in), OCV, Extended Key ID, Transition
   Disable, and BIP cipher negotiation (GMAC-256/CMAC-256/GMAC-128/
   CMAC-128).
-* **Rust crates** - Async `shuli-wifi` and `shuli-wired` libraries with a
-  shared `shuli-core` EAP engine.
+* **WiFi access point** - `shuli-apd` creates AP/BSS interfaces and runs
+  the userspace AP MLME, WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS),
+  802.11r FT, 802.11k/v, and a `shuli-apctl` control CLI.
+* **Rust crates** - Async `shuli-wifi`, `shuli-ap`, and `shuli-wired`
+  libraries with a shared `shuli-core` EAP engine.
 * **shulid daemon** - YAML configuration, one client per network
   namespace, systemd unit, handling both WIFI and IP config.
 
 ## Workspace layout
 
-* `shuli-core` - shared errors, EAP/EAP-TLS, EAPOL framing, and `EapConfig`.
+* `shuli-core` - shared errors, EAP/EAP-TLS peer and server, EAPOL
+  framing, FT/SAE/OWE crypto, and `EapConfig`.
 * `shuli-wifi` - WiFi/WPA client.
+* `shuli-ap` - WiFi access point library (`shuli-apd` daemon and
+  `shuli-apctl` control CLI).
 * `shuli-wired` - wired 802.1X/EAP and MACsec/MKA client.
 * `shuli-ipsec` - native IKEv2 engine and `XfrmManager` (usable by nipart).
-* `shulid` - the daemon.
+* `shulid` - the client daemon.
 * `tools/` - developer/debugging tools.
 
 ## Using the daemon for simple WiFi configuration
@@ -135,21 +141,40 @@ ethernets:
       auto: true
 ```
 
+## Running a native access point
+
+`shuli-apd` reads a YAML file describing radios and BSSes; see
+[`examples/apd_config.yml`](examples/apd_config.yml) and
+`man/shuli-apd.8`.  It creates missing AP interfaces itself and exposes a
+line-oriented control socket used by `shuli-apctl`:
+
+```sh
+sudo shuli-apd /etc/shuli-apd.yml &
+sudo shuli-apctl -p /run/shuli-apd.sock status
+sudo shuli-apctl -p /run/shuli-apd.sock bss_tm_req 02:00:00:00:00:01 \
+    pref=1 neighbor=02:00:00:00:02:00,0,81,1,10
+```
+
 ## Installing and running shulid
 
-Build and install the daemon, the systemd unit, and the default config:
+Build and install the daemons, the systemd units, and the default config:
 
 ```sh
 cargo build --release
 sudo install -Dm755 target/release/shulid /usr/bin/shulid
 sudo install -Dm644 packaging/shulid.service /etc/systemd/system/shulid.service
 sudo install -Dm644 examples/wifi_config.yml /etc/shuli/config.yml
+sudo install -Dm755 target/release/shuli-apd /usr/bin/shuli-apd
+sudo install -Dm755 target/release/shuli-apctl /usr/bin/shuli-apctl
+sudo install -Dm644 packaging/shuli-apd.service /etc/systemd/system/shuli-apd.service
+sudo install -Dm644 examples/apd_config.yml /etc/shuli-apd.yml
 sudo systemctl daemon-reload
 sudo systemctl enable --now shulid
 ```
 
-`shulid` must run with root privileges (`CAP_NET_ADMIN` and `CAP_NET_RAW`)
-to start WIFI and DHCP, writes IPv6 sysctls, and updates `/etc/resolv.conf`.
+`shulid` and `shuli-apd` must run with root privileges (`CAP_NET_ADMIN`
+and `CAP_NET_RAW`); `shulid` also starts DHCP, writes IPv6 sysctls, and
+updates `/etc/resolv.conf`.
 
 ## Capturing WiFi debug data
 

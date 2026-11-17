@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Integration tests for [`WifiClient::run()`] against real
-//! mac80211_hwsim radios + hostapd.
+//! mac80211_hwsim radios and the native `shuli-apd` access point.
 //!
-//! These tests are fully self-contained: [`WifiTestEnv::setup`] provisions
+//! These tests are fully self-contained: [`WifiTestEnv::setup_ap`] provisions
 //! the virtual radios (`modprobe mac80211_hwsim radios=2`, or 3 via
-//! `setup_with_radios`), moves one radio
-//! into a dedicated network namespace, starts `hostapd` there, and [`Drop`]
-//! tears everything down again afterwards (hostapd, netns, module). No
+//! `setup_ap_with_radios`), moves one radio
+//! into a dedicated network namespace, starts `shuli-apd` there, and [`Drop`]
+//! tears everything down again afterwards (AP daemon, netns, module). No
 //! manual environment preparation is needed.
 //!
 //! They require root (they touch the kernel wifi stack) and are skipped
@@ -108,7 +108,6 @@ const AP_IP: &str = "192.0.2.1";
 const AP_IP2: &str = "192.0.2.2";
 
 struct WifiTestEnv {
-    hostapd_pid: Option<String>,
     apd_child: Option<Child>,
     apd_socket: Option<PathBuf>,
     apd_config: Option<PathBuf>,
@@ -119,28 +118,9 @@ struct WifiTestEnv {
 }
 
 impl WifiTestEnv {
-    /// Provision the environment (hwsim radios + netns + NICs) AND start
-    /// hostapd right away. Tests that want to observe the client's
-    /// background scan before any AP exists should use
-    /// [`provision`](Self::provision) + [`start_hostapd`](Self::start_hostapd)
-    /// instead.
-    fn setup(hostapd_conf: &str) -> Self {
-        Self::setup_with_radios(hostapd_conf, 2)
-    }
-
-    /// Like [`setup`](Self::setup), but provisions `radios` hwsim radios
-    /// (currently up to 3). The third radio is named `TEST_NIC2` and
-    /// stays in the default netns, so a test can hand a second wifi-phy
-    /// to a running client.
-    fn setup_with_radios(hostapd_conf: &str, radios: u32) -> Self {
-        let mut env = Self::provision_with_radios(radios);
-        env.start_hostapd(hostapd_conf);
-        env
-    }
-
-    /// Provision hwsim radios + netns + NICs, but do NOT start hostapd,
+    /// Provision hwsim radios + netns + NICs, but do NOT start the AP,
     /// so the client's background scan can be observed while no AP is on
-    /// air. Start the AP later with [`start_hostapd`](Self::start_hostapd).
+    /// air. Start the AP later with [`start_apd`](Self::start_apd).
     fn provision() -> Self {
         Self::provision_with_radios(2)
     }
@@ -184,33 +164,11 @@ impl WifiTestEnv {
         ));
 
         Self {
-            hostapd_pid: None,
             apd_child: None,
             apd_socket: None,
             apd_config: None,
             extra_nics,
         }
-    }
-
-    /// Start hostapd with `hostapd_conf` in the test netns. Idempotent
-    /// only in the sense of being callable once; a second call would
-    /// start a second instance. Debug output goes to a log file so
-    /// failures can be inspected afterwards.
-    fn start_hostapd(&mut self, hostapd_conf: &str) {
-        let conf_path = "/tmp/shuli_rs_test_hostapd.conf";
-        std::fs::write(conf_path, hostapd_conf).expect("write hostapd conf");
-        let pid_path = "/tmp/shuli_rs_test_hostapd.pid";
-        let bin = hostapd_bin("hostapd");
-        sh_ok(&format!(
-            "ip netns exec {TEST_NS} {bin} -B -dd -t -f \
-             /tmp/shuli_rs_test_hostapd.log -P {pid_path} {conf_path}"
-        ));
-        std::thread::sleep(std::time::Duration::from_secs(1));
-
-        let hostapd_pid = std::fs::read_to_string(pid_path)
-            .ok()
-            .map(|s| s.trim().to_string());
-        self.hostapd_pid = hostapd_pid;
     }
 
     /// Provision the radios/netns and start `shuli-apd` with `config`.
@@ -283,9 +241,6 @@ impl WifiTestEnv {
 
 impl Drop for WifiTestEnv {
     fn drop(&mut self) {
-        if let Some(ref pid) = self.hostapd_pid {
-            sh_allow_fail(&format!("kill {pid}"));
-        }
         if let Some(ref mut child) = self.apd_child {
             let _ = child.kill();
             let _ = child.wait();
@@ -305,28 +260,8 @@ impl Drop for WifiTestEnv {
         }
         sh_allow_fail(&format!("ip link del {TEST_NIC}"));
         sh_allow_fail("modprobe -r mac80211_hwsim");
-        let _ = std::fs::remove_file("/tmp/shuli_rs_test_hostapd.conf");
-        let _ = std::fs::remove_file("/tmp/shuli_rs_test_hostapd.pid");
     }
 }
-
-/// Plain WPA2-PSK (no PMF) - "full 4-way + data path" case.
-/// `ieee80211w` defaults to 0 here, so the handshake is the classic
-/// WPA2-PSK 4-way (PRF-384 PTK + HMAC-SHA1 MIC, no IGTK KDE).
-const WPA2_PSK_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-PSK
-wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase=12345678
-bss_transition=1
-rrm_neighbor_report=1
-ctrl_interface=/var/run/hostapd
-";
 
 /// Two different SSIDs on one radio: the preferred `Test-WIFI-PSK`
 /// (primary BSS) with `Test-WIFI-OTHER` (secondary BSS) as the next
@@ -362,19 +297,6 @@ fn write_test_certs() {
     }
     std::fs::write("/tmp/shuli_rs_test_eap_users", "\"shuli-test\" TLS\n")
         .expect("write eap_user_file");
-}
-
-/// The hostapd/hostapd_cli binaries to use: prefer a locally built
-/// copy in /usr/local/bin (the tests need CONFIG_WNM_AP + CONFIG_IEEE80211R
-/// for the roaming tests, which distro packages may lack), and fall
-/// back to whatever is on PATH.
-fn hostapd_bin(name: &str) -> String {
-    let local = format!("/usr/local/bin/{name}");
-    if std::path::Path::new(&local).exists() {
-        local
-    } else {
-        name.to_string()
-    }
 }
 
 /// Path to the `shuli-apd` binary. Builds it once if it is not present.
@@ -1246,7 +1168,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
     client.shutdown().await;
 }
 
-/// anti-clogging token. `anti_clogging_threshold=0` makes hostapd
+/// anti-clogging token. `anti_clogging_threshold=0` makes shuli-apd
 /// demand a token on every SAE commit (`use_anti_clogging()` returns 1
 /// unconditionally), so a successful connection proves the client
 /// re-sends its commit with the echoed token.
@@ -1276,7 +1198,7 @@ async fn wifi_client_sae_anti_clogging() {
     client.shutdown().await;
 }
 
-/// hunting-and-pecking fallback. `sae_pwe=0` makes hostapd both
+/// hunting-and-pecking fallback. `sae_pwe=0` makes shuli-apd both
 /// omit SAE H2E support from its RSNXE and accept only HnP commits
 /// (`sae_status_success()` rejects the H2E status 126 with
 /// UNSPECIFIED_FAILURE). With the default `SaePwe::Auto` the client
@@ -1340,7 +1262,7 @@ async fn wifi_client_sae_hnp_fallback() {
 
 /// with `sae_password_id` configured, the client mixes the
 /// identifier into the H2E PWE and the commit's Password Identifier
-/// element, so hostapd (which only knows `12345678|id=corp-id`)
+/// element, so the AP (which only knows `12345678|id=corp-id`)
 /// accepts the connection.
 #[tokio::test]
 async fn wifi_client_sae_password_identifier() {
@@ -1455,7 +1377,7 @@ async fn wifi_client_sae_bip_gmac256() {
     client.shutdown().await;
 }
 
-/// a hostapd AP that sends the Transition Disable KDE must
+/// an AP that sends the Transition Disable KDE must
 /// still connect (the KDE is parsed and logged; the bits are a policy
 /// hint for future profile changes).
 #[tokio::test]
@@ -1525,7 +1447,7 @@ async fn wifi_client_multi_network_connect() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    // Radios + netns up, but NO hostapd yet: the client must run its
+    // Radios + netns up, but NO AP yet: the client must run its
     // background scan on its own while no AP is on air.
     let mut env = WifiTestEnv::provision();
 
@@ -1592,7 +1514,7 @@ async fn wifi_client_multi_network_connect() {
 /// end-to-end: with PMF (ieee80211w=2) the AP sends an SA Query
 /// request - a protected action frame - to the STA. mac80211 only lets
 /// it through when shuli installed the IGTK from 4-way Message 3 (the
-/// kernel's SA Query responder answers it), and hostapd disassociates a
+/// kernel's SA Query responder answers it), and the AP disassociates a
 /// STA that gives no answer. Surviving the SA Query therefore proves
 /// the IGTK reached the kernel.
 #[tokio::test]
@@ -1633,7 +1555,7 @@ async fn wifi_client_sae_pmf_sa_query() {
         .join(":");
     ap_cli(&format!("SA_QUERY {sta_mac}"));
 
-    // hostapd disassociates a STA that does not answer the SA Query
+    // the AP disassociates a STA that does not answer the SA Query
     // within ~2s (response timeout + retries). Keep the client pumping
     // events for longer than that; the connection must survive.
     let deadline =
@@ -1697,7 +1619,7 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
     client.shutdown().await;
 }
 
-/// WPA2-PSK (AKM 00-0F-AC:2) full 4-way handshake against hostapd
+/// WPA2-PSK (AKM 00-0F-AC:2) full 4-way handshake against shuli-apd
 /// without PMF - the classic WPA2 setup. Mirrors the SAE connect test and
 /// additionally pushes traffic over the encrypted data path: with the STA
 /// and AP on the same 192.0.2.0/24, an ICMP echo must round-trip through
@@ -1893,7 +1815,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
 }
 
 /// WPA2-PSK-SHA256 (AKM 00-0F-AC:6) full 4-way handshake
-/// against hostapd, with the encrypted data path exercised end-to-end
+/// against shuli-apd, with the encrypted data path exercised end-to-end
 /// (KDV 3 + AES-CMAC MIC + KDF-Hash-Length PTK must be correct for
 /// traffic to flow).
 #[tokio::test]
@@ -2106,7 +2028,7 @@ async fn wifi_client_wpa3_eap_connect() {
 
     // Mandatory PMF: the kernel must have the IGTK installed to
     // answer the AP's protected SA Query (same check as the SAE PMF
-    // test); hostapd disassociates a STA that does not respond.
+    // test); the AP disassociates a STA that does not respond.
     let sta_mac = client
         .ifaces
         .values_mut()
@@ -2358,7 +2280,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
 
 /// A PMKID the AP no longer knows must not blacklist the BSS or repeat
 /// the same cached-PMKID attempt: the client drops the stale entry and
-/// reconnects with full SAE right away. hostapd answers the PMKID
+/// reconnects with full SAE right away. the AP answers the PMKID
 /// association with `WLAN_STATUS_INVALID_PMKID` (a failure (Re)Association
 /// Response); APs that deauthenticate the station with reason 9
 /// (`STA_REQ_ASSOC_WITHOUT_AUTH`) take the same fallback.

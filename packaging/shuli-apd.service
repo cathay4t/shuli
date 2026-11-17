@@ -1,0 +1,15 @@
+[Unit]
+Description=Shuli native WiFi access point daemon
+Documentation=man:shuli-apd(8)
+Wants=network-pre.target
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/shuli-apd /etc/shuli-apd.yml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

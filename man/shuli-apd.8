@@ -1,0 +1,175 @@
+.\" SPDX-License-Identifier: Apache-2.0
+.TH SHULI-APD 8 "November 2026" "shuli" "System Administration"
+.SH NAME
+shuli-apd \- native WiFi access point daemon
+.SH SYNOPSIS
+.B shuli-apd
+.RI [ config ]
+.SH DESCRIPTION
+.B shuli-apd
+is a pure-Rust WiFi access point daemon implementing
+WPA3-Personal (SAE), WPA2-Personal (PSK), OWE (RFC 8110),
+WPA2/WPA3-Enterprise (EAP-TLS), open authentication, and 802.11r
+fast BSS transition.
+It creates AP interfaces and secondary BSS vifs from YAML, builds
+beacons and association responses, runs the userspace AP MLME over
+nl80211, and performs the EAPOL authenticator, SAE/OWE/FT responder,
+and 4-way handshake.  Data-frame encryption (CCMP) is handled by the
+kernel once keys are installed.
+.PP
+One daemon can serve multiple radios and multiple BSSes per radio.
+The AP is controlled through a Unix domain socket by
+.BR shuli-apctl (1).
+.SH OPTIONS
+.TP
+.I config
+Path to the YAML configuration file.  Default:
+.IR /etc/shuli-apd.yml .
+.SH CONFIGURATION
+The configuration file is YAML, one entry per radio:
+.PP
+.RS
+.nf
+---
+control_socket: /run/shuli-apd.sock
+radios:
+  - phy: phy1
+    interface: wifi_ap
+    channel: 1
+    hw_mode: g
+    bss:
+      - ssid: Test-WIFI-PSK
+        bssid: 02:00:00:00:01:00
+        security:
+          mode: wpa2-psk
+          passphrase: "12345678"
+.fi
+.RE
+.TP
+.B control_socket
+Unix domain socket used by
+.BR shuli-apctl .
+Default \fI/run/shuli-apd.sock\fR.
+.TP
+.B radios
+One entry per wiphy.  Each radio has an optional
+.B phy
+name, an optional primary
+.B interface
+(created on the phy when absent), a
+.B channel
+and
+.BR hw_mode ,
+and a list of
+.B bss
+entries.
+.TP
+.B bss
+Each BSS carries an
+.BR ssid ,
+an optional
+.B bssid
+(required for secondary BSSes unless an interface name is given), an
+optional
+.B interface
+name,
+.BR hidden ,
+.BR bss_transition ,
+.BR rrm_neighbor_report ,
+and an optional
+.B nas_identifier
+used as the FT R0KH-ID.
+.SH SECURITY
+The
+.B security
+block applies to one BSS:
+.TP
+.B mode
+\fBopen\fR, \fBwpa2-psk\fR, \fBwpa2-psk-sha256\fR, \fBsae\fR,
+\fBowe\fR, \fBwpa2-eap\fR, \fBwpa3-eap\fR, \fBft-psk\fR, or
+\fBft-sae\fR.
+.TP
+.B passphrase
+WPA-PSK passphrase (8 to 63 ASCII characters) or 64 hex digits.
+.TP
+.B sae_password / sae_password_id / sae_pwe
+SAE password, optional password identifier, and PWE mode
+(\fBauto\fR, \fBh2e\fR, or \fBhnp\fR).
+.B anti_clogging_threshold: 0
+requires an anti-clogging token for every SAE commit.
+.TP
+.B pmf
+\fBdisabled\fR, \fBoptional\fR, or \fBrequired\fR.
+.TP
+.B pairwise_cipher / group_cipher / group_mgmt_cipher
+\fBccmp\fR, \fBtkip\fR, \fBbip-cmac-128\fR, or \fBbip-gmac-256\fR.
+.TP
+.B transition_disable / extended_key_id
+Transition Disable KDE bitmap (e.g. \fB0x08\fR) and Extended Key ID.
+.TP
+.B ft
+Fast BSS Transition settings: \fBmobility_domain\fR (2 hex octets),
+\fBr0_key_lifetime\fR, \fBpmk_r1_push\fR, and the \fBr0kh\fR /
+\fBr1kh\fR key-holder entries.
+.TP
+.B eap
+Internal EAP-TLS server credentials for the Enterprise AKMs:
+\fBca_cert\fR, \fBserver_cert\fR, \fBprivate_key\fR, and an optional
+\fBusers\fR file (hostapd-style \fB"identity" TLS\fR lines).  TLS 1.3
+and a CA-signed client certificate are required.
+.SH CONTROL
+.B shuli-apctl
+connects to the control socket and sends one command per invocation:
+.PP
+.RS
+.nf
+shuli-apctl -p /run/shuli-apd.sock status
+shuli-apctl -p /run/shuli-apd.sock disable [target]
+shuli-apctl -p /run/shuli-apd.sock enable [target]
+shuli-apctl -p /run/shuli-apd.sock disassociate MAC [reason=N]
+shuli-apctl -p /run/shuli-apd.sock pmksa_flush [target]
+shuli-apctl -p /run/shuli-apd.sock bss_tm_req MAC pref=1 neighbor=BSSID,0,81,1,10
+shuli-apctl -p /run/shuli-apd.sock stop
+.fi
+.RE
+.PP
+A \fItarget\fR is an interface name, SSID, or BSSID; omitting it
+applies the command to every BSS.
+.SH SYSTEMD
+The package ships
+.I packaging/shuli-apd.service
+which starts
+.B shuli-apd
+as root (required for nl80211, creating interfaces, and the raw
+EAPOL socket).  Install it and the example config with:
+.PP
+.RS
+.nf
+sudo install -Dm644 packaging/shuli-apd.service /etc/systemd/system/
+sudo install -Dm644 examples/apd_config.yml /etc/shuli-apd.yml
+sudo systemctl daemon-reload
+sudo systemctl enable --now shuli-apd
+.fi
+.RE
+.SH FILES
+.TP
+.I /etc/shuli-apd.yml
+Default configuration file.
+.TP
+.I /usr/bin/shuli-apd
+Daemon binary.
+.TP
+.I /usr/bin/shuli-apctl
+Control client.
+.TP
+.I /etc/systemd/system/shuli-apd.service
+Installed systemd unit.
+.SH SIGNALS
+.TP
+.B SIGINT, SIGTERM
+Stop all BSSes cleanly and exit.
+.SH SEE ALSO
+.BR shuli-apctl (1),
+.BR shulid (8),
+.BR wpa_supplicant (8),
+.BR iwd (8)

@@ -69,7 +69,7 @@ radios:
 
 ## Status (2026-11-17)
 
-- **Done**: M0, M1, M2, M3, M4, M5, M6, M7 and M8.
+- **Done**: M0, M1, M2, M3, M4, M5, M6, M7, M8 and M9.
 - **Done for M7**: FT-PSK/FT-SAE key hierarchy and over-the-air FT
   reassociation, 802.11k Neighbor Report responses, BTM enabled
   capability, and the `BSS_TM_REQ` control command. The FT, BTM,
@@ -78,8 +78,9 @@ radios:
   `shuli-core`; the AP runs EAP-TLS over EAPOL and starts the 4-way
   handshake from the MSK. WPA2/WPA3-Enterprise tests run against
   `shuli-apd`.
-- **Remaining**: M9 (remove the now-unused hostapd helpers from the
-  tests, add docs/man page/packaging) and a full hostapd-free suite run.
+- **Done for M9**: the Rust WiFi integration suite no longer uses
+  hostapd, and `shuli-apd` has a man page, example config, systemd unit,
+  README and CHANGELOG entries.
 
 ## Milestones
 
@@ -161,21 +162,18 @@ radios:
 - Migrate the Enterprise tests.
 - Commit: `ap: implement the EAP-TLS enterprise authenticator`.
 
-### M9 - test migration cleanup and docs [pending]
+### M9 - test migration cleanup and docs [done]
 - Remove hostapd/hostapd_cli helpers and configs from the tests.
 - Add `shuli-apd` man page, config example, README/CHANGELOG entries,
   packaging.
 - Run the complete integration suite on `ssh dev`; no hostapd
   dependency remains.
-- Status: pending; blocked on M7 and M8.
 - Commit: `test: run the WiFi integration suite against shuli-apd`.
 
 ## Verification
 
-Every completed milestone runs the existing crypto/unit tests plus the
-migrated integration subset. The complete hostapd-free run is only
-expected after M8/M9; until then the FT and Enterprise tests still use
-hostapd:
+Every milestone runs the existing crypto/unit tests plus the migrated
+integration subset. The complete WiFi integration suite is hostapd-free:
 
 ```sh
 ssh dev 'cd /home/fge/Source/shuli && cargo test --workspace'
@@ -185,5 +183,5 @@ ssh dev 'cd /home/fge/Source/shuli && cargo clippy --workspace --all-targets'
 ```
 
 `cargo test` already runs through `sudo` (see `.cargo/config.toml`);
-`ssh dev` is used because the test host has the required kernel,
-`mac80211_hwsim`, and a working hostapd reference binary.
+`ssh dev` is used because the test host has the required kernel and
+`mac80211_hwsim`.
