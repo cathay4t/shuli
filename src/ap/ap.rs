@@ -1009,6 +1009,8 @@ impl ApDaemon {
             STYPE_ASSOC_RESP
         };
         let aid = self.bss[index].aid();
+        // A new (re)association supersedes any SA Query in flight.
+        self.bss[index].sa_queries.remove(&sta);
         if reassoc
             && let Some(session) = self.bss[index].ft_sessions.remove(&sta)
         {
