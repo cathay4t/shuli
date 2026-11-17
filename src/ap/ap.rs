@@ -257,12 +257,20 @@ impl ApDaemon {
                         ));
                     };
                     if let Some(event) = Nl80211Event::parse(msg) {
-                        self.handle_event(event).await?;
+                        // A malformed or rejected frame must only drop the
+                        // frame; tearing the daemon down would let any
+                        // station (or a stray EAPOL frame) take the AP off
+                        // the air.
+                        if let Err(e) = self.handle_event(event).await {
+                            log::warn!("failed to handle nl80211 event: {e}");
+                        }
                     }
                 }
                 frame = self.eapol_rx.recv() => {
                     if let Some(frame) = frame {
-                        self.handle_eapol(frame).await?;
+                        if let Err(e) = self.handle_eapol(frame).await {
+                            log::warn!("failed to handle EAPOL frame: {e}");
+                        }
                     }
                 }
                 call = self.control_rx.recv() => {
