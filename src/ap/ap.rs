@@ -94,6 +94,15 @@ struct FtPmkR0 {
     pmk: PmkR0,
 }
 
+/// SAE PMK/PMKID for a station, plus whether it came from the SAE
+/// exchange that just completed (`fresh`) or from the PMKSA cache.
+#[derive(Clone, Copy)]
+struct SaePmk {
+    pmk: [u8; 32],
+    pmkid: [u8; 16],
+    fresh: bool,
+}
+
 #[derive(Default)]
 struct SaeSession {
     challenged: bool,
@@ -118,7 +127,7 @@ struct BssRuntime {
     next_aid: u16,
     stations: HashMap<[u8; 6], Station>,
     sae_sessions: HashMap<[u8; 6], SaeSession>,
-    sae_pmk: HashMap<[u8; 6], ([u8; 32], [u8; 16])>,
+    sae_pmk: HashMap<[u8; 6], SaePmk>,
     ft_sessions: HashMap<[u8; 6], FtSession>,
     /// GTK/IGTK shared by every station of this BSS.
     group: wpa::GroupKeys,
@@ -928,7 +937,14 @@ impl ApDaemon {
                     if let (Some(pmk), Some(pmkid)) =
                         (session.pmk, session.pmkid)
                     {
-                        self.bss[index].sae_pmk.insert(sta, (pmk, pmkid));
+                        self.bss[index].sae_pmk.insert(
+                            sta,
+                            SaePmk {
+                                pmk,
+                                pmkid,
+                                fresh: true,
+                            },
+                        );
                     }
                 }
                 Err(e) => {
@@ -992,23 +1008,68 @@ impl ApDaemon {
                 .await;
         }
         let mut psk_auth = self.bss[index].psk_auth.clone();
-        let open = self.bss[index].config.security.mode == SecurityMode::Open;
-        if psk_auth.is_none()
-            && self.bss[index].config.security.mode == SecurityMode::Sae
-            && let Some((pmk, _pmkid)) =
-                self.bss[index].sae_pmk.get(&sta).copied()
-        {
-            psk_auth = Some(wpa::PskAuth::from_parts(
-                &self.bss[index].config,
-                pmk,
-                MicAlg::AesCmac,
-                0,
-                true,
-                &self.bss[index].group,
-            ));
+        let mode = self.bss[index].config.security.mode;
+        let open = mode == SecurityMode::Open;
+        if psk_auth.is_none() && mode == SecurityMode::Sae {
+            // A PMKSA hit is only valid when the station presents the
+            // PMKID the AP cached for it (or when the PMK came from the
+            // SAE exchange that just completed). Otherwise reject with
+            // WLAN_STATUS_INVALID_PMKID so the client falls back to a
+            // full SAE exchange.
+            let requested_pmkid = assoc_pmkid(assoc_ies);
+            match self.bss[index].sae_pmk.get(&sta).copied() {
+                Some(cached)
+                    if cached.fresh
+                        || requested_pmkid == Some(cached.pmkid) =>
+                {
+                    psk_auth = Some(wpa::PskAuth::from_parts(
+                        &self.bss[index].config,
+                        cached.pmk,
+                        MicAlg::AesCmac,
+                        0,
+                        true,
+                        &self.bss[index].group,
+                    ));
+                    if let Some(cached) =
+                        self.bss[index].sae_pmk.get_mut(&sta)
+                    {
+                        cached.fresh = false;
+                    }
+                }
+                Some(_) => {
+                    let bss = &self.bss[index];
+                    send_assoc_response(
+                        &mut self.handle,
+                        bss,
+                        sta,
+                        resp_subtype,
+                        capability,
+                        aid,
+                        53,
+                        &[],
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                None if requested_pmkid.is_some() => {
+                    let bss = &self.bss[index];
+                    send_assoc_response(
+                        &mut self.handle,
+                        bss,
+                        sta,
+                        resp_subtype,
+                        capability,
+                        aid,
+                        53,
+                        &[],
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                None => {}
+            }
         }
         let mut extra_ies = Vec::new();
-        let mode = self.bss[index].config.security.mode;
         if psk_auth.is_none()
             && matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae)
             && let Some((_, mdid)) = self.ft_config(index)
@@ -1021,9 +1082,11 @@ impl ApDaemon {
                         },
                     )
                 }
-                SecurityMode::FtSae => {
-                    self.bss[index].sae_pmk.get(&sta).map(|(pmk, _)| *pmk)
-                }
+                SecurityMode::FtSae => self
+                    .bss[index]
+                    .sae_pmk
+                    .get(&sta)
+                    .map(|cached| cached.pmk),
                 _ => None,
             };
             if let Some(xxkey) = xxkey {
@@ -1858,6 +1921,12 @@ impl ApDaemon {
         self.bss[index].sae_sessions.remove(&mac);
         ok("disassociated")
     }
+}
+
+/// First PMKID from the RSNE of an association request, if any.
+fn assoc_pmkid(assoc_ies: &[u8]) -> Option<[u8; 16]> {
+    let rsne = wl_nl80211::find_ie(assoc_ies, wl_nl80211::ELEMENT_ID_RSN)?;
+    wl_nl80211::rsne_first_pmkid(rsne)
 }
 
 /// Interface index of an `NL80211_CMD_FRAME` event, so broadcast probe
