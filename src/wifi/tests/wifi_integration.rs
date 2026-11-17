@@ -35,8 +35,8 @@ use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
 use shuli_ap::{
-    ApConfig, BssConfig, Cipher, Pmf, RadioConfig, SaePwe, SecurityConfig,
-    SecurityMode,
+    ApConfig, BssConfig, Cipher, FtConfig, Pmf, R0khEntry, R1khEntry,
+    RadioConfig, SaePwe, SecurityConfig, SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -740,23 +740,6 @@ fn tkip_ap_config() -> ApConfig {
     );
     config.radios[0].bss[0].security.group_cipher = shuli_ap::Cipher::Tkip;
     config
-}
-
-/// Run `hostapd_cli` against a specific BSS interface (multi-BSS setups).
-fn hostapd_cli_if(iface: &str, args: &str) {
-    let bin = hostapd_bin("hostapd_cli");
-    sh_ok(&format!(
-        "ip netns exec {TEST_NS} {bin} -p /var/run/hostapd -i {iface} {args}"
-    ));
-}
-
-/// hostapd interface name serving a given BSSID in the two-BSS FT tests.
-fn ft_ap_iface(bssid: [u8; 6]) -> &'static str {
-    if bssid == [0x02, 0x00, 0x00, 0x00, 0x01, 0x00] {
-        "wifi_ap"
-    } else {
-        "wifi_ap_2"
-    }
 }
 
 /// Run [`WifiClient::run()`] in a loop until a connected state is
@@ -3323,93 +3306,103 @@ async fn wifi_client_resume_cancels_retry_backoff() {
     client.shutdown().await;
 }
 
-/// Two-BSS FT-SAE topology on a single radio: both BSSes share the
-/// SSID and mobility domain, and r0kh/r1kh entries cross-connect them
-/// so PMK-R1 is available on both (pmk_r1_push=1). `sae_pwe` selects the
-/// AP-side PWE mode: 2 (H2E) for the H2E tests, 0 (HnP-only) for the HnP
-/// FT roam test.
-fn ft_sae_hostapd_conf(sae_pwe: u8) -> String {
-    format!(
-        r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-FT
-wpa=2
-wpa_key_mgmt=FT-SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe={sae_pwe}
-sae_password=12345678
-nas_identifier=ap1
-mobility_domain=a1b2
-r0_key_lifetime=10000
-pmk_r1_push=1
-r0kh=02:00:00:00:03:00 ap2 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-r1kh=02:00:00:00:03:00 02:00:00:00:03:00 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-ctrl_interface=/var/run/hostapd
-
-bss=wifi_ap_2
-bssid=02:00:00:00:03:00
-ssid=Test-WIFI-FT
-wpa=2
-wpa_key_mgmt=FT-SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe={sae_pwe}
-sae_password=12345678
-nas_identifier=ap2
-mobility_domain=a1b2
-r0_key_lifetime=10000
-pmk_r1_push=1
-r0kh=02:00:00:00:01:00 ap1 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-r1kh=02:00:00:00:01:00 02:00:00:00:01:00 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-ctrl_interface=/var/run/hostapd
-"
-    )
+/// FT key holder configuration shared by both BSSes of the test ESS.
+fn ft_config() -> FtConfig {
+    FtConfig {
+        mobility_domain: Some("a1b2".to_string()),
+        r0_key_lifetime: Some(10000),
+        pmk_r1_push: true,
+        r0kh: vec![
+            R0khEntry {
+                bssid: "02:00:00:00:01:00".to_string(),
+                nas_id: "ap1".to_string(),
+                key: "000102030405060708090a0b0c0d0e0f\
+                      000102030405060708090a0b0c0d0e0f"
+                    .to_string(),
+            },
+            R0khEntry {
+                bssid: "02:00:00:00:03:00".to_string(),
+                nas_id: "ap2".to_string(),
+                key: "000102030405060708090a0b0c0d0e0f\
+                      000102030405060708090a0b0c0d0e0f"
+                    .to_string(),
+            },
+        ],
+        r1kh: vec![
+            R1khEntry {
+                bssid: "02:00:00:00:01:00".to_string(),
+                key: "000102030405060708090a0b0c0d0e0f\
+                      000102030405060708090a0b0c0d0e0f"
+                    .to_string(),
+            },
+            R1khEntry {
+                bssid: "02:00:00:00:03:00".to_string(),
+                key: "000102030405060708090a0b0c0d0e0f\
+                      000102030405060708090a0b0c0d0e0f"
+                    .to_string(),
+            },
+        ],
+    }
 }
 
-/// Same topology with FT-PSK (WPA2, optional PMF).
-const FT_PSK_HOSTAPD_CONF: &str = r"
-interface=wifi_ap
-driver=nl80211
-hw_mode=g
-channel=1
-ssid=Test-WIFI-FT
-wpa=2
-wpa_key_mgmt=FT-PSK
-rsn_pairwise=CCMP
-ieee80211w=1
-wpa_passphrase=12345678
-bss_transition=1
-rrm_neighbor_report=1
-nas_identifier=ap1
-mobility_domain=a1b2
-r0_key_lifetime=10000
-pmk_r1_push=1
-r0kh=02:00:00:00:03:00 ap2 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-r1kh=02:00:00:00:03:00 02:00:00:00:03:00 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-ctrl_interface=/var/run/hostapd
+/// Two-BSS FT-SAE topology on a single radio: both BSSes share the
+/// SSID and mobility domain.  `sae_pwe` selects the AP-side PWE mode:
+/// H2E for the H2E tests, HnP-only for the HnP FT roam test.
+fn ft_sae_ap_config(sae_pwe: SaePwe) -> ApConfig {
+    let mut security = sae_security();
+    security.mode = SecurityMode::FtSae;
+    security.sae_pwe = sae_pwe;
+    security.ft = Some(ft_config());
+    let mut primary = BssConfig::new("Test-WIFI-FT");
+    primary.nas_identifier = Some("ap1".to_string());
+    primary.security = security.clone();
+    let mut secondary = BssConfig::new("Test-WIFI-FT");
+    secondary.bssid = Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]);
+    secondary.nas_identifier = Some("ap2".to_string());
+    secondary.security = security;
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![primary, secondary],
+            ..Default::default()
+        }],
+    }
+}
 
-bss=wifi_ap_2
-bssid=02:00:00:00:03:00
-ssid=Test-WIFI-FT
-wpa=2
-wpa_key_mgmt=FT-PSK
-rsn_pairwise=CCMP
-ieee80211w=1
-wpa_passphrase=12345678
-bss_transition=1
-rrm_neighbor_report=1
-nas_identifier=ap2
-mobility_domain=a1b2
-r0_key_lifetime=10000
-pmk_r1_push=1
-r0kh=02:00:00:00:01:00 ap1 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-r1kh=02:00:00:00:01:00 02:00:00:00:01:00 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
-ctrl_interface=/var/run/hostapd
-";
+/// Same topology with FT-PSK (WPA2, optional PMF, BTM/11k enabled).
+fn ft_psk_ap_config() -> ApConfig {
+    let mut security = SecurityConfig {
+        mode: SecurityMode::FtPsk,
+        passphrase: Some("12345678".to_string()),
+        pmf: Pmf::Optional,
+        ..Default::default()
+    };
+    security.ft = Some(ft_config());
+    let mut primary = BssConfig::new("Test-WIFI-FT")
+        .with_bss_transition()
+        .with_rrm_neighbor_report();
+    primary.nas_identifier = Some("ap1".to_string());
+    primary.security = security.clone();
+    let mut secondary = BssConfig::new("Test-WIFI-FT")
+        .with_bss_transition()
+        .with_rrm_neighbor_report();
+    secondary.bssid = Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]);
+    secondary.nas_identifier = Some("ap2".to_string());
+    secondary.security = security;
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![primary, secondary],
+            ..Default::default()
+        }],
+    }
+}
 
 /// connect to a two-BSS FT-SAE ESS, then let a BSS Transition
 /// Management Request steer the client to the other BSS - an
@@ -3439,7 +3432,11 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(&ft_sae_hostapd_conf(sae_pwe));
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(if sae_pwe == 0 {
+        SaePwe::Hnp
+    } else {
+        SaePwe::H2e
+    }));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-FT", Some("12345678"));
@@ -3512,12 +3509,9 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(":");
-    hostapd_cli_if(
-        ft_ap_iface(start_bssid),
-        &format!(
-            "BSS_TM_REQ {sta_mac} pref=1 neighbor={target_bssid_str},0,81,1,10"
-        ),
-    );
+    ap_cli(&format!(
+        "BSS_TM_REQ {sta_mac} pref=1 neighbor={target_bssid_str},0,81,1,10"
+    ));
 
     // BTM accept + FT authentication + reassociation + key install.
     let state = run_until_connected(&mut client, 20).await.expect("roam");
@@ -3609,7 +3603,7 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(&ft_sae_hostapd_conf(2));
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-FT", Some("12345678"));
@@ -3733,7 +3727,7 @@ async fn wifi_client_ft_psk_signal_roam() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup(FT_PSK_HOSTAPD_CONF);
+    let _env = WifiTestEnv::setup_ap(ft_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-FT", Some("12345678"));

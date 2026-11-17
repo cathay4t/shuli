@@ -503,7 +503,10 @@ impl ApDaemon {
                 let h2e = status == 126;
                 self.handle_sae_commit(index, sta, h2e, &payload).await
             }
-            WLAN_AUTH_SAE if mode == SecurityMode::Sae && transaction == 2 => {
+            WLAN_AUTH_SAE
+                if matches!(mode, SecurityMode::Sae | SecurityMode::FtSae)
+                    && transaction == 2 =>
+            {
                 self.handle_sae_confirm(index, sta, &payload).await
             }
             WLAN_AUTH_SAE => {
@@ -804,6 +807,7 @@ impl ApDaemon {
         sta: [u8; 6],
         payload: &[u8],
     ) -> Result<(), WifiError> {
+        log::debug!("SAE confirm from {}", format_mac(sta));
         let Some(mut session) = self.bss[index].sae_sessions.remove(&sta)
         else {
             log::warn!(
@@ -813,6 +817,7 @@ impl ApDaemon {
             return Ok(());
         };
         let Some(auth) = session.auth.as_mut() else {
+            log::warn!("SAE confirm from {} without a commit", format_mac(sta));
             self.bss[index].sae_sessions.insert(sta, session);
             return Ok(());
         };
@@ -843,6 +848,7 @@ impl ApDaemon {
         reply.extend_from_slice(&1u16.to_le_bytes());
         reply.extend_from_slice(&session.ap_confirm);
         self.bss[index].sae_sessions.insert(sta, session);
+        log::debug!("sending SAE confirm response to {}", format_mac(sta));
         self.send_auth_response(index, sta, 2, 0, &reply).await
     }
 
@@ -1157,7 +1163,14 @@ impl ApDaemon {
         {
             mic_data.extend_from_slice(wl_nl80211::ie_at(assoc_ies, pos));
         }
-        let kck: [u8; 16] = session.pmk_r1.key[..16].try_into().unwrap();
+        let ptk = derive_ft_ptk(
+            &session.pmk_r1,
+            &session.snonce,
+            &session.anonce,
+            bssid,
+            sta,
+        );
+        let kck: [u8; 16] = ptk[..16].try_into().unwrap();
         let expected = ft_mic(&kck, sta, bssid, 5, &mic_data)?;
         if expected != ftie.mic {
             log::warn!("FT reassoc from {}: MIC mismatch", format_mac(sta));
@@ -1178,13 +1191,6 @@ impl ApDaemon {
         .into() else {
             unreachable!()
         };
-        let ptk = derive_ft_ptk(
-            &session.pmk_r1,
-            &session.snonce,
-            &session.anonce,
-            bssid,
-            sta,
-        );
         let kek: [u8; 16] = ptk[16..32].try_into().unwrap();
         let mut key_subelems = Vec::new();
         let wrapped_gtk =

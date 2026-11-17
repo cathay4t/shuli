@@ -3,12 +3,12 @@
 Goal: replace hostapd in the shuli integration test suite with a native
 Rust AP stack:
 
-* `shuli-ap` - AP library (nl80211 AP interface management, beacon/IE
+- `shuli-ap` - AP library (nl80211 AP interface management, beacon/IE
   construction, AP MLME, EAPOL authenticator, SAE/OWE/FT responder, EAP
   server, control protocol).
-* `shuli-apd` - daemon (YAML config, netdev/BSS lifecycle, control
+- `shuli-apd` - daemon (YAML config, netdev/BSS lifecycle, control
   socket).
-* `shuli-apctl` - small control CLI used by tests (replaces
+- `shuli-apctl` - small control CLI used by tests (replaces
   `hostapd_cli`).
 
 The client-side `shuli-wifi` code stays the reference behavior: the
@@ -16,19 +16,19 @@ tests must pass unchanged apart from the AP provisioning helper.
 
 ## Design decisions
 
-* **Interface ownership**: `shuli-apd` creates the primary AP netdev
+- **Interface ownership**: `shuli-apd` creates the primary AP netdev
   when absent and creates/deletes secondary BSS vifs itself from YAML.
-* **Control**: Unix domain socket with a line-oriented text protocol;
+- **Control**: Unix domain socket with a line-oriented text protocol;
   `shuli-apctl` is a thin client. Test helper spawns the real daemon.
-* **Crypto**: shared primitives move to `shuli-core`; `shuli-wifi`
+- **Crypto**: shared primitives move to `shuli-core`; `shuli-wifi`
   keeps its client state machines, `shuli-ap` adds AP role machines.
-* **nl80211**: use and extend the local
+- **nl80211**: use and extend the local
   `/home/fge/Source/netlink/wl-nl80211` checkout as a path dependency.
   Upstream-ready typed builders are preferred over raw
   `Nl80211Attr::Other` hacks.
-* **Transport**: EAPOL over an `AF_PACKET`/`ETH_P_PAE` socket (the
+- **Transport**: EAPOL over an `AF_PACKET`/`ETH_P_PAE` socket (the
   hostapd path) so both client control-port modes keep working.
-* **MLME**: userspace AP MLME via `REGISTER_FRAME` for auth, assoc,
+- **MLME**: userspace AP MLME via `REGISTER_FRAME` for auth, assoc,
   reassoc, deauth, disassoc, probe request, and action frames; responses
   are sent with `NL80211_CMD_FRAME`; stations are created with
   `NEW_STATION` and authorized with `SET_STATION`.
@@ -67,98 +67,118 @@ radios:
         rrm_neighbor_report: true
 ```
 
+## Status (2026-11-17)
+
+- **Done**: M0, M1, M2, M3, M4, M5, M6 and M7.
+- **Done for M7**: FT-PSK/FT-SAE key hierarchy and over-the-air FT
+  reassociation, 802.11k Neighbor Report responses, BTM enabled
+  capability, and the `BSS_TM_REQ` control command. The FT, BTM,
+  signal-roam and cross-SSID tests run against `shuli-apd`.
+- **Remaining**: implement the M8 EAP-TLS server, then do M9 (remove
+  hostapd from the tests, docs, man page, packaging).
+- The WPA2/WPA3-Enterprise tests still use hostapd.
+- `cargo check --workspace` and the migrated integration subsets pass on
+  `ssh dev`; the complete hostapd-free suite is not achieved yet.
+
 ## Milestones
 
-### M0 - shared crypto primitives in shuli-core
-* Move KDF/SAE/OWE/FT/4-way/OCV primitives from `shuli-wifi` into
+### M0 - shared crypto primitives in shuli-core [done]
+- Move KDF/SAE/OWE/FT/4-way/OCV primitives from `shuli-wifi` into
   `shuli-core` (feature `wifi-crypto`), keeping `shuli-wifi` behavior
   identical via re-exports.
-* No functional change; all existing unit tests must pass.
-* Commit: `core: share WiFi crypto primitives with the AP stack`.
+- No functional change; all existing unit tests must pass.
+- Commit: `core: share WiFi crypto primitives with the AP stack`.
 
-### M1 - wl-nl80211 AP API
-* Add typed attributes and request builders for:
+### M1 - wl-nl80211 AP API [done]
+- Add typed attributes and request builders for:
   `START_AP`/`SET_BEACON` (beacon head/tail, interval, DTIM, hidden
   SSID, privacy, auth type, WPA versions, AKM/cipher suites, IE,
   probe/assoc response IEs, AP settings flags), `NEW_STATION`,
   `SET_STATION`, `DEL_STATION` (STA flags2, AID, listen interval,
   supported rates, capability, WME), and `NEW_INTERFACE` (MAC/BSSID,
   iftype).
-* Add a unit test that emits every new request and checks the attrs.
-* Commit in `wl-nl80211`: `nl80211: add AP mode requests and attributes`.
-* Commit in `shuli`: `deps: use local wl-nl80211 with AP mode support`.
+- Add a unit test that emits every new request and checks the attrs.
+- Commit in `wl-nl80211`: `nl80211: add AP mode requests and attributes`.
+- Commit in `shuli`: `deps: use local wl-nl80211 with AP mode support`.
 
-### M2 - AP skeleton, daemon and open network
-* New crates `src/ap` (`shuli-ap`) and `src/apd` (`shuli-apd`).
-* Config parsing, netdev creation, `START_AP`, beacon/probe/assoc
+### M2 - AP skeleton, daemon and open network [done]
+- New crates `src/ap` (`shuli-ap`) and `src/apd` (`shuli-apd`).
+- Config parsing, netdev creation, `START_AP`, beacon/probe/assoc
   response IEs, `REGISTER_FRAME`, open auth/assoc handling,
   `NEW_STATION`, control socket + `shuli-apctl`
   (`status`, `disable`, `enable`, `disassociate`, `stop`).
-* Test helper `ApTestEnv` in the WiFi tests spawns `shuli-apd`; migrate
+- Test helper `ApTestEnv` in the WiFi tests spawns `shuli-apd`; migrate
   open-network tests.
-* Commit: `ap: add the shuli-ap library and shuli-apd daemon`.
+- Commit: `ap: add the shuli-ap library and shuli-apd daemon`.
 
-### M3 - WPA2-PSK / PMF / 4-way authenticator
-* AP EAPOL authenticator: PTK derivation, Message 1/3/4, GTK/IGTK
+### M3 - WPA2-PSK / PMF / 4-way authenticator [done]
+- AP EAPOL authenticator: PTK derivation, Message 1/3/4, GTK/IGTK
   generation, key install, station authorization, replay handling,
   retransmission.
-* Config: WPA-PSK, WPA-PSK-SHA256, PMF optional/required, CCMP,
+- Config: WPA-PSK, WPA-PSK-SHA256, PMF optional/required, CCMP,
   TKIP group advertisement (for client NoSupport test),
   transition-disable, extended key-id.
-* PMKSA cache + `PMKSA_FLUSH`, `DISASSOCIATE` reason handling.
-* Migrate the WPA2 tests (open/TKIP/PMF/SHA256/two-BSS basic/PMKSA).
-* Commit: `ap: implement the WPA2-PSK authenticator`.
+- PMKSA cache + `PMKSA_FLUSH`, `DISASSOCIATE` reason handling.
+- Migrate the WPA2 tests (open/TKIP/PMF/SHA256/two-BSS basic/PMKSA).
+- Commit: `ap: implement the WPA2-PSK authenticator`.
 
-### M4 - SAE responder
-* AP SAE state machine: commit/confirm, H2E and HnP, anti-clogging
+### M4 - SAE responder [done]
+- AP SAE state machine: commit/confirm, H2E and HnP, anti-clogging
   token, password identifier, SAE-EXT-KEY, BIP-GMAC-256 IGTK,
   `SA_QUERY`, PMKSA caching/PMKID advertisement.
-* Migrate the SAE tests.
-* Commit: `ap: implement the SAE responder`.
+- Migrate the SAE tests.
+- Commit: `ap: implement the SAE responder`.
 
-### M5 - OWE responder
-* AP OWE DH exchange in (re)association, PMK/PMKID derivation, PMF
+### M5 - OWE responder [done]
+- AP OWE DH exchange in (re)association, PMK/PMKID derivation, PMF
   required, 4-way with OWE AKM.
-* Migrate the OWE tests.
-* Commit: `ap: implement the OWE responder`.
+- Migrate the OWE tests.
+- Commit: `ap: implement the OWE responder`.
 
-### M6 - multi-BSS and multi-radio
-* Secondary BSS vif creation/deletion, per-BSS BSSID/SSID/security,
+### M6 - multi-BSS and multi-radio [done]
+- Secondary BSS vif creation/deletion, per-BSS BSSID/SSID/security,
   per-BSS control targeting, multiple radios.
-* Migrate the two-SSID, same-SSID and two-AP tests.
-* Commit: `apd: support multi-BSS and multi-radio configurations`.
+- Migrate the two-SSID, same-SSID and two-AP tests.
+- Commit: `apd: support multi-BSS and multi-radio configurations`.
 
-### M7 - FT and 802.11v/11k
-* AP FT: MDIE/FTIE, R0KH/R1KH, PMK-R0/R1 derivation, FT-PSK and
+### M7 - FT and 802.11v/11k [done]
+- AP FT: MDIE/FTIE, R0KH/R1KH, PMK-R0/R1 derivation, FT-PSK and
   FT-SAE authentication, reassociation, key install.
-* Neighbor Report response, BSS transition enabled IEs,
+- Neighbor Report response, BSS transition enabled IEs,
   `BSS_TM_REQ` control command.
-* Migrate the FT/BTM/signal-roam/cross-SSID tests.
-* Commit: `ap: implement FT, BTM and neighbor reports`.
+- Migrate the FT/BTM/signal-roam/cross-SSID tests.
+- Commits: `ap: implement BTM and neighbor reports`,
+  `ap: add the FT key hierarchy and reassociation scaffolding`, and
+  `ap: complete FT-SAE and FT reassociation`.
 
-### M8 - WPA2/WPA3-Enterprise EAP-TLS server
-* `shuli-core` EAP server state machine + EAP-TLS server (rustls).
-* AP 802.1X authenticator integration, WPA-EAP and WPA-EAP-SHA256
+### M8 - WPA2/WPA3-Enterprise EAP-TLS server [pending]
+- `shuli-core` EAP server state machine + EAP-TLS server (rustls).
+- AP 802.1X authenticator integration, WPA-EAP and WPA-EAP-SHA256
   AKMs, PMF for WPA3-Enterprise.
-* Migrate the Enterprise tests.
-* Commit: `ap: implement the EAP-TLS enterprise authenticator`.
+- Migrate the Enterprise tests.
+- Status: not started.
+- Commit: `ap: implement the EAP-TLS enterprise authenticator`.
 
-### M9 - test migration cleanup and docs
-* Remove hostapd/hostapd_cli helpers and configs from the tests.
-* Add `shuli-apd` man page, config example, README/CHANGELOG entries,
+### M9 - test migration cleanup and docs [pending]
+- Remove hostapd/hostapd_cli helpers and configs from the tests.
+- Add `shuli-apd` man page, config example, README/CHANGELOG entries,
   packaging.
-* Run the complete integration suite on `ssh dev`; no hostapd
+- Run the complete integration suite on `ssh dev`; no hostapd
   dependency remains.
-* Commit: `test: run the WiFi integration suite against shuli-apd`.
+- Status: pending; blocked on M7 and M8.
+- Commit: `test: run the WiFi integration suite against shuli-apd`.
 
 ## Verification
 
-Every milestone runs the existing crypto/unit tests plus the migrated
-integration subset:
+Every completed milestone runs the existing crypto/unit tests plus the
+migrated integration subset. The complete hostapd-free run is only
+expected after M8/M9; until then the FT and Enterprise tests still use
+hostapd:
 
 ```sh
 ssh dev 'cd /home/fge/Source/shuli && cargo test --workspace'
-ssh dev 'cd /home/fge/Source/shuli && cargo test -p shuli-wifi wifi_client_ -- --test-threads=1'
+ssh dev 'cd /home/fge/Source/shuli &&
+cargo test -p shuli-wifi wifi_client_ -- --test-threads=1'
 ssh dev 'cd /home/fge/Source/shuli && cargo clippy --workspace --all-targets'
 ```
 

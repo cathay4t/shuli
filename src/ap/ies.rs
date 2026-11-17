@@ -162,6 +162,31 @@ pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
     }
 }
 
+/// Mobility Domain element for a Fast BSS Transition BSS, or empty.
+pub(crate) fn ft_mdie(bss: &BssConfig) -> Vec<u8> {
+    if !matches!(bss.security.mode, SecurityMode::FtPsk | SecurityMode::FtSae) {
+        return Vec::new();
+    }
+    let Some(ft) = bss.security.ft.as_ref() else {
+        return Vec::new();
+    };
+    let Some(text) = ft.mobility_domain.as_deref() else {
+        return Vec::new();
+    };
+    let digits: String =
+        text.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if digits.len() != 4 {
+        return Vec::new();
+    }
+    let (Ok(first), Ok(second)) = (
+        u8::from_str_radix(&digits[..2], 16),
+        u8::from_str_radix(&digits[2..], 16),
+    ) else {
+        return Vec::new();
+    };
+    wl_nl80211::mdie([first, second], 1)
+}
+
 /// IEs shared by beacon, probe response and association response frames.
 pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
     let mut out = Vec::new();
@@ -172,6 +197,7 @@ pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
+    out.extend_from_slice(&ft_mdie(bss));
     out.extend_from_slice(&rsnxe(bss));
     if bss.bss_transition {
         out.extend_from_slice(&extended_capabilities(true));
