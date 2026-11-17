@@ -84,6 +84,16 @@ struct FtSession {
     mdid: [u8; 2],
 }
 
+/// Cached PMK-R0 of an FT station. It is bound to the SSID, mobility
+/// domain and R0KH-ID its derivation used; reusing it for another ESS
+/// would let a station that knows one network's key roam into another.
+struct FtPmkR0 {
+    ssid: String,
+    mdid: [u8; 2],
+    r0kh_id: Vec<u8>,
+    pmk: PmkR0,
+}
+
 #[derive(Default)]
 struct SaeSession {
     challenged: bool,
@@ -154,7 +164,7 @@ pub struct ApDaemon {
     /// receiver would make the `run()` select loop spin on `None`.
     _eapol_tx: mpsc::UnboundedSender<EapolFrame>,
     control_path: PathBuf,
-    ft_pmk_r0: HashMap<[u8; 6], PmkR0>,
+    ft_pmk_r0: HashMap<[u8; 6], FtPmkR0>,
 }
 
 type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
@@ -713,8 +723,17 @@ impl ApDaemon {
             .r0kh_id
             .clone()
             .unwrap_or_else(|| self.ft_r0kh_id(index));
-        let pmk_r0 = if let Some(pmk_r0) = self.ft_pmk_r0.get(&sta) {
-            pmk_r0.clone()
+        let cached_pmk_r0 = self
+            .ft_pmk_r0
+            .get(&sta)
+            .filter(|cached| {
+                cached.ssid == self.bss[index].config.ssid
+                    && cached.mdid == mdid
+                    && cached.r0kh_id == r0kh_id
+            })
+            .map(|cached| cached.pmk.clone());
+        let pmk_r0 = if let Some(pmk_r0) = cached_pmk_r0 {
+            pmk_r0
         } else if self.bss[index].config.security.mode == SecurityMode::FtPsk {
             let Some(passphrase) =
                 self.bss[index].config.security.passphrase.as_deref()
@@ -1018,7 +1037,15 @@ impl ApDaemon {
                     sta,
                 );
                 let pmk_r1 = derive_pmk_r1(&pmk_r0, bssid, sta);
-                self.ft_pmk_r0.insert(sta, pmk_r0);
+                self.ft_pmk_r0.insert(
+                    sta,
+                    FtPmkR0 {
+                        ssid: self.bss[index].config.ssid.clone(),
+                        mdid,
+                        r0kh_id: r0kh_id.clone(),
+                        pmk: pmk_r0,
+                    },
+                );
                 let (mic_alg, desc) = match mode {
                     SecurityMode::FtPsk => (MicAlg::AesCmac, 3),
                     _ => (MicAlg::AesCmac, 0),
@@ -1776,6 +1803,12 @@ impl ApDaemon {
                 if indices.is_empty() {
                     return err("no matching BSS");
                 }
+                let ssids: Vec<String> = indices
+                    .iter()
+                    .map(|index| self.bss[*index].config.ssid.clone())
+                    .collect();
+                self.ft_pmk_r0
+                    .retain(|_, cached| !ssids.contains(&cached.ssid));
                 for index in indices {
                     self.bss[index].sae_pmk.clear();
                     self.bss[index].sae_sessions.clear();
