@@ -96,6 +96,12 @@ struct FtPmkR0 {
 
 /// SAE PMK/PMKID for a station, plus whether it came from the SAE
 /// exchange that just completed (`fresh`) or from the PMKSA cache.
+/// Outstanding SA Query for a station (802.11w, 802.11-2020 §12.6.21).
+struct SaQuery {
+    txid: u16,
+    deadline: tokio::time::Instant,
+}
+
 #[derive(Clone, Copy)]
 struct SaePmk {
     pmk: [u8; 32],
@@ -127,6 +133,7 @@ struct BssRuntime {
     next_aid: u16,
     stations: HashMap<[u8; 6], Station>,
     sae_sessions: HashMap<[u8; 6], SaeSession>,
+    sa_queries: HashMap<[u8; 6], SaQuery>,
     sae_pmk: HashMap<[u8; 6], SaePmk>,
     ft_sessions: HashMap<[u8; 6], FtSession>,
     /// GTK/IGTK shared by every station of this BSS.
@@ -273,6 +280,8 @@ impl ApDaemon {
     pub async fn run(&mut self) -> Result<(), WifiError> {
         let mut sigterm = shutdown_signal(SignalKind::terminate(), "SIGTERM");
         let mut sigint = shutdown_signal(SignalKind::interrupt(), "SIGINT");
+        let mut sa_tick =
+            tokio::time::interval(std::time::Duration::from_millis(500));
         loop {
             tokio::select! {
                 event = self.event_rx.next() => {
@@ -301,6 +310,9 @@ impl ApDaemon {
                             log::warn!("failed to handle EAPOL frame: {e}");
                         }
                     }
+                }
+                _ = sa_tick.tick() => {
+                    self.expire_sa_queries().await;
                 }
                 _ = recv_signal(&mut sigterm) => {
                     log::info!("received SIGTERM, shutting down");
@@ -395,6 +407,7 @@ impl ApDaemon {
             STYPE_DEAUTH | STYPE_DISASSOC => {
                 self.bss[index].stations.remove(&sa);
                 self.bss[index].sae_sessions.remove(&sa);
+                self.bss[index].sa_queries.remove(&sa);
                 Ok(())
             }
             STYPE_ACTION => self.handle_action(index, sa, raw).await,
@@ -450,6 +463,20 @@ impl ApDaemon {
         sta: [u8; 6],
         raw: &[u8],
     ) -> Result<(), WifiError> {
+        // SA Query Response: category 8, action 1, then the transaction
+        // identifier. The kernel/firmware answers our protected request.
+        if raw.len() >= 28 && raw[24] == 8 && raw[25] == 1 {
+            let txid = u16::from_le_bytes([raw[26], raw[27]]);
+            if self.bss[index]
+                .sa_queries
+                .get(&sta)
+                .is_some_and(|query| query.txid == txid)
+            {
+                self.bss[index].sa_queries.remove(&sta);
+                log::debug!("SA Query answered by {}", format_mac(sta));
+            }
+            return Ok(());
+        }
         let Ok(action) = wl_nl80211::Ieee80211ActionFrame::parse(raw) else {
             return Ok(());
         };
@@ -1803,6 +1830,55 @@ impl ApDaemon {
         Ok(())
     }
 
+    async fn send_sa_query(&mut self, mac: [u8; 6]) -> ApControlResponse {
+        let Some(index) =
+            self.bss.iter().position(|b| b.stations.contains_key(&mac))
+        else {
+            return err("unknown station");
+        };
+        let mut txid = [0u8; 2];
+        getrandom::fill(&mut txid).expect("RNG");
+        let txid = u16::from_le_bytes(txid);
+        let bss = &self.bss[index];
+        let body = [8u8, 0u8, txid.to_le_bytes()[0], txid.to_le_bytes()[1]];
+        let frame = ies::action_frame(mac, bss.bssid, &body);
+        let (if_index, freq) = (bss.if_index, bss.freq);
+        if let Err(e) =
+            nl::send_frame(&mut self.handle, if_index, freq, frame).await
+        {
+            return err(&e.to_string());
+        }
+        self.bss[index].sa_queries.insert(
+            mac,
+            SaQuery {
+                txid,
+                deadline: tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(2),
+            },
+        );
+        ok("sa query started")
+    }
+
+    async fn expire_sa_queries(&mut self) {
+        let now = tokio::time::Instant::now();
+        let mut expired = Vec::new();
+        for (index, bss) in self.bss.iter().enumerate() {
+            for (mac, query) in &bss.sa_queries {
+                if query.deadline <= now {
+                    expired.push((index, *mac));
+                }
+            }
+        }
+        for (index, mac) in expired {
+            self.bss[index].sa_queries.remove(&mac);
+            log::warn!(
+                "SA Query to {} timed out; disassociating",
+                format_mac(mac)
+            );
+            self.disassociate(mac, 6).await;
+        }
+    }
+
     async fn handle_control(
         &mut self,
         request: ApControlRequest,
@@ -1878,10 +1954,7 @@ impl ApDaemon {
                 }
                 ok("pmksa cache flushed")
             }
-            ApControlRequest::SaQuery(mac) => {
-                let _ = mac;
-                ok("sa query started")
-            }
+            ApControlRequest::SaQuery(mac) => self.send_sa_query(mac).await,
             ApControlRequest::BssTmReq { mac, args } => {
                 self.send_btm_request(mac, &args).await
             }
@@ -1919,6 +1992,7 @@ impl ApDaemon {
         let _ = nl::delete_station(&mut self.handle, if_index, mac).await;
         self.bss[index].stations.remove(&mac);
         self.bss[index].sae_sessions.remove(&mac);
+        self.bss[index].sa_queries.remove(&mac);
         ok("disassociated")
     }
 }
@@ -2228,6 +2302,7 @@ async fn prepare_bsses(
             next_aid: 1,
             stations: HashMap::new(),
             sae_sessions: HashMap::new(),
+            sa_queries: HashMap::new(),
             sae_pmk: HashMap::new(),
             ft_sessions: HashMap::new(),
             group,
@@ -2430,6 +2505,7 @@ async fn stop_bss(
     nl::drain(handle.stop_ap(attrs).execute().await).await?;
     bss.running = false;
     bss.stations.clear();
+    bss.sa_queries.clear();
     log::info!("stopped BSS {}", bss.iface);
     Ok(())
 }

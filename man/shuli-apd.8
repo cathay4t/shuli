@@ -128,6 +128,7 @@ shuli-apctl -p /run/shuli-apd.sock disable [target]
 shuli-apctl -p /run/shuli-apd.sock enable [target]
 shuli-apctl -p /run/shuli-apd.sock disassociate MAC [reason=N]
 shuli-apctl -p /run/shuli-apd.sock pmksa_flush [target]
+shuli-apctl -p /run/shuli-apd.sock sa_query MAC
 shuli-apctl -p /run/shuli-apd.sock bss_tm_req MAC pref=1 neighbor=BSSID,0,81,1,10
 shuli-apctl -p /run/shuli-apd.sock stop
 .fi

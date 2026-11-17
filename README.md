@@ -176,7 +176,7 @@ radios:
 ```
 
 Start the daemon and drive it through `shuli-apctl` over the control
-socket (`status`, `disable`, `enable`, `disassociate`, `pmksa_flush`,
+socket (`status`, `disable`, `enable`, `disassociate`, `pmksa_flush`, `sa_query`,
 `bss_tm_req`, `stop`):
 
 ```sh
