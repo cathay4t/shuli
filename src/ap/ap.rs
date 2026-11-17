@@ -1286,6 +1286,16 @@ impl ApDaemon {
             .await?;
             return Ok(());
         }
+        // The RSNE (and RSNXE for SAE) belongs in the (re)association
+        // response of every secured BSS. The FT branch above already
+        // built the MDIE/FTIE/RSNE set.
+        if !open && !matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae) {
+            let mut secured =
+                ies::rsne(&self.bss[index].config).unwrap_or_default();
+            secured.extend_from_slice(&ies::rsnxe(&self.bss[index].config));
+            secured.extend_from_slice(&extra_ies);
+            extra_ies = secured;
+        }
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         let freq = self.bss[index].freq;
