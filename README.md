@@ -56,9 +56,10 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
 
 Full configuration examples are stored in
 [`examples/wifi_config.yml`](examples/wifi_config.yml),
-[`examples/eap_config.yml`](examples/eap_config.yml), and
-[`examples/macsec_config.yml`](examples/macsec_config.yml), and
-[`examples/ipsec_config.yml`](examples/ipsec_config.yml).
+[`examples/eap_config.yml`](examples/eap_config.yml),
+[`examples/macsec_config.yml`](examples/macsec_config.yml),
+[`examples/ipsec_config.yml`](examples/ipsec_config.yml), and
+[`examples/apd_config.yml`](examples/apd_config.yml).
 
 `shulid` reads YAML from `/etc/shuli/config.yml` (or a path given on the
 command line).  It targets small systems that don't run nipart: each WiFi
@@ -143,10 +144,40 @@ ethernets:
 
 ## Running a native access point
 
-`shuli-apd` reads a YAML file describing radios and BSSes; see
+`shuli-apd` is the AP counterpart of `shulid`.  It reads a YAML file
+describing one or more radios and the BSSes served by each radio, creates
+missing AP/BSS interfaces itself, and runs the userspace AP MLME,
+WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS), FT and 802.11k/v.  See
 [`examples/apd_config.yml`](examples/apd_config.yml) and
-`man/shuli-apd.8`.  It creates missing AP interfaces itself and exposes a
-line-oriented control socket used by `shuli-apctl`:
+`man/shuli-apd.8` for the complete schema.
+
+```yaml
+---
+control_socket: /run/shuli-apd.sock
+radios:
+  - phy: phy1
+    interface: wifi_ap
+    channel: 1
+    hw_mode: g
+    bss:
+      - ssid: Test-WIFI-PSK
+        bssid: 02:00:00:00:01:00
+        bss_transition: true
+        rrm_neighbor_report: true
+        security:
+          mode: wpa2-psk
+          passphrase: "12345678"
+      - ssid: Test-WIFI-SAE
+        bssid: 02:00:00:00:02:00
+        security:
+          mode: sae
+          sae_password: "12345678"
+          pmf: required
+```
+
+Start the daemon and drive it through `shuli-apctl` over the control
+socket (`status`, `disable`, `enable`, `disassociate`, `pmksa_flush`,
+`bss_tm_req`, `stop`):
 
 ```sh
 sudo shuli-apd /etc/shuli-apd.yml &
@@ -154,6 +185,11 @@ sudo shuli-apctl -p /run/shuli-apd.sock status
 sudo shuli-apctl -p /run/shuli-apd.sock bss_tm_req 02:00:00:00:00:01 \
     pref=1 neighbor=02:00:00:00:02:00,0,81,1,10
 ```
+
+The packaged `shuli-apd.service` starts it at boot with
+`/etc/shuli-apd.yml`.  The same daemon instance can serve multiple radios
+and multiple BSSes per radio; commands without a target apply to every
+BSS.
 
 ## Installing and running shulid
 
@@ -170,6 +206,7 @@ sudo install -Dm644 packaging/shuli-apd.service /etc/systemd/system/shuli-apd.se
 sudo install -Dm644 examples/apd_config.yml /etc/shuli-apd.yml
 sudo systemctl daemon-reload
 sudo systemctl enable --now shulid
+sudo systemctl enable --now shuli-apd
 ```
 
 `shulid` and `shuli-apd` must run with root privileges (`CAP_NET_ADMIN`

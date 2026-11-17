@@ -1,5 +1,10 @@
 ---
 # Example shuli-apd configuration.
+#
+# Security modes: open, wpa2-psk, wpa2-psk-sha256, sae, owe, wpa2-eap,
+# wpa3-eap, ft-psk, ft-sae.
+# Secondary BSSes need a bssid (or an explicit interface name); the
+# primary BSS uses the radio interface and its MAC as the BSSID.
 control_socket: /run/shuli-apd.sock
 radios:
   - phy: phy1
@@ -34,6 +39,11 @@ radios:
             r1kh:
               - bssid: 02:00:00:00:02:00
                 key: 000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
+      # - ssid: Test-WIFI-OWE
+      #   bssid: 02:00:00:00:04:00
+      #   security:
+      #     mode: owe
+      #     pmf: required
       # - ssid: Test-WIFI-EAP
       #   bssid: 02:00:00:00:03:00
       #   security:
