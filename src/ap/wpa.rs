@@ -83,6 +83,27 @@ pub(crate) struct PskAuth {
     pub(crate) ft_pmk_r1: Option<PmkR1>,
 }
 
+/// Derive the WPA2-PSK PMK from the configured passphrase, or decode
+/// the 64-hex-digit raw PMK form.
+pub(crate) fn psk_pmk(
+    security: &crate::config::SecurityConfig,
+    ssid: &str,
+) -> Option<[u8; 32]> {
+    let passphrase = security.passphrase.as_deref()?;
+    if passphrase.len() == 64
+        && passphrase.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let mut pmk = [0u8; 32];
+        for (i, chunk) in passphrase.as_bytes().chunks_exact(2).enumerate() {
+            let text = std::str::from_utf8(chunk).ok()?;
+            pmk[i] = u8::from_str_radix(text, 16).ok()?;
+        }
+        Some(pmk)
+    } else {
+        Some(kdf::pbkdf2_pmk(passphrase, ssid))
+    }
+}
+
 impl PskAuth {
     /// Build the PSK authenticator for a BSS, or `None` for non-PSK modes.
     pub(crate) fn from_bss(bss: &BssConfig, group: GroupKeys) -> Option<Self> {
@@ -92,20 +113,7 @@ impl PskAuth {
             SecurityMode::Wpa2PskSha256 => (3, MicAlg::AesCmac),
             _ => return None,
         };
-        let passphrase = security.passphrase.as_deref()?;
-        let pmk = if passphrase.len() == 64
-            && passphrase.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            let mut pmk = [0u8; 32];
-            for (i, chunk) in passphrase.as_bytes().chunks_exact(2).enumerate()
-            {
-                let text = std::str::from_utf8(chunk).ok()?;
-                pmk[i] = u8::from_str_radix(text, 16).ok()?;
-            }
-            pmk
-        } else {
-            kdf::pbkdf2_pmk(passphrase, &bss.ssid)
-        };
+        let pmk = psk_pmk(security, &bss.ssid)?;
         let mfp = security.pmf != crate::config::Pmf::Disabled;
         Some(Self {
             pmk,

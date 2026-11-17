@@ -18,7 +18,6 @@ use shuli_core::{
             PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
         },
         handshake4::{MicAlg, aes_key_wrap},
-        kdf,
         owe::{OweAuth, find_owe_dh_element},
         sae::SaeAuth,
     },
@@ -771,15 +770,14 @@ impl ApDaemon {
         let pmk_r0 = if let Some(pmk_r0) = cached_pmk_r0 {
             pmk_r0
         } else if self.bss[index].config.security.mode == SecurityMode::FtPsk {
-            let Some(passphrase) =
-                self.bss[index].config.security.passphrase.as_deref()
-            else {
+            let Some(xxkey) = wpa::psk_pmk(
+                &self.bss[index].config.security,
+                &self.bss[index].config.ssid,
+            ) else {
                 return self
                     .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
                     .await;
             };
-            let xxkey =
-                kdf::pbkdf2_pmk(passphrase, &self.bss[index].config.ssid);
             derive_pmk_r0(
                 &xxkey,
                 &self.bss[index].config.ssid,
@@ -1102,13 +1100,10 @@ impl ApDaemon {
             && let Some((_, mdid)) = self.ft_config(index)
         {
             let xxkey = match mode {
-                SecurityMode::FtPsk => {
-                    self.bss[index].config.security.passphrase.as_deref().map(
-                        |pass| {
-                            kdf::pbkdf2_pmk(pass, &self.bss[index].config.ssid)
-                        },
-                    )
-                }
+                SecurityMode::FtPsk => wpa::psk_pmk(
+                    &self.bss[index].config.security,
+                    &self.bss[index].config.ssid,
+                ),
                 SecurityMode::FtSae => self
                     .bss[index]
                     .sae_pmk
