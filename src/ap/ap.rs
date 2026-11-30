@@ -177,6 +177,7 @@ struct BssRuntime {
     group_rekeys: u64,
     ptk_rekeys: u64,
     psk_auth: Option<wpa::PskAuth>,
+    psk_file: Option<wpa::PskFile>,
     eap_config: Option<EapTlsServerConfig>,
     eapol: Option<RawEapol>,
 }
@@ -1283,6 +1284,36 @@ impl ApDaemon {
         let mut psk_auth = self.bss[index].psk_auth.clone();
         let mode = self.bss[index].config.security.mode;
         let open = mode == SecurityMode::Open;
+        if matches!(mode, SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256)
+            && let Some(psk_file) = &self.bss[index].psk_file
+        {
+            if let Some(pmk) = psk_file.lookup(sta) {
+                psk_auth = wpa::PskAuth::from_pmk(
+                    &self.bss[index].config,
+                    pmk,
+                    &self.bss[index].group,
+                );
+            } else if psk_auth.is_none() {
+                log::warn!(
+                    "{}: rejecting association from {}: no per-station PSK",
+                    self.bss[index].iface,
+                    format_mac(sta)
+                );
+                let bss = &self.bss[index];
+                send_assoc_response(
+                    &mut self.handle,
+                    bss,
+                    sta,
+                    resp_subtype,
+                    capability,
+                    aid,
+                    1,
+                    &[],
+                )
+                .await?;
+                return Ok(());
+            }
+        }
         if psk_auth.is_none() && mode == SecurityMode::Sae {
             // A PMKSA hit is only valid when the station presents the
             // PMKID the AP cached for it (or when the PMK came from the
@@ -3055,6 +3086,12 @@ async fn prepare_bsses(
         })?;
         let group = wpa::GroupKeys::new(&bss.security);
         let psk_auth = wpa::PskAuth::from_bss(bss, group.clone());
+        let psk_file = bss
+            .security
+            .wpa_psk_file
+            .as_deref()
+            .map(|path| wpa::PskFile::load(path, &bss.ssid))
+            .transpose()?;
         let eap_config = build_eap_config(bss)?;
         let mut runtime_config = bss.clone();
         if runtime_config.wmm_uapsd && !rt.ap_uapsd_supported {
@@ -3099,6 +3136,7 @@ async fn prepare_bsses(
             group_rekeys: 0,
             ptk_rekeys: 0,
             psk_auth,
+            psk_file,
             eap_config,
             eapol,
         });

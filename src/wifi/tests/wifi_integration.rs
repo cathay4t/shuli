@@ -520,6 +520,31 @@ fn rekey_ap_config(group_rekey: u32, ptk_rekey: u32) -> ApConfig {
     config
 }
 
+fn psk_file_ap_config() -> ApConfig {
+    let path = "/tmp/shuli_rs_test_wpa_psk_file";
+    std::fs::write(
+        path,
+        format!("{HWSIM0_PERM_MAC} 12345678\n"),
+    )
+    .expect("write per-station PSK file");
+    let mut bss = BssConfig::new("Test-WIFI-PSK-File");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        wpa_psk_file: Some(path.into()),
+        ..Default::default()
+    };
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![bss],
+            ..Default::default()
+        }],
+    }
+}
+
 fn pmf_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK",
@@ -2016,6 +2041,36 @@ async fn wifi_client_wpa2_ptk_rekey() {
     }
     let _guard = WIFI_LOCK.lock().await;
     exercise_wpa2_rekey(0, 2, "ptk_rekeys").await;
+}
+
+/// A WPA2-PSK BSS without a global passphrase authenticates the station
+/// with the PMK selected from `wpa_psk_file` by its MAC address.
+#[tokio::test]
+async fn wifi_client_wpa2_per_station_psk_file() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_wpa2_per_station_psk_file: test binary not \
+             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
+             plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(psk_file_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-PSK-File", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+    let _ = std::fs::remove_file("/tmp/shuli_rs_test_wpa_psk_file");
 }
 
 /// WPA2-PSK (AKM 00-0F-AC:2) full 4-way handshake against shuli-apd

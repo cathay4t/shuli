@@ -2,6 +2,8 @@
 
 //! AP-side WPA2-PSK / WPA2-PSK-SHA256 authenticator (4-way handshake).
 
+use std::{collections::HashMap, path::Path};
+
 use shuli_core::{
     ErrorKind, WifiError,
     wifi_crypto::{
@@ -101,18 +103,118 @@ pub(crate) fn psk_pmk(
     ssid: &str,
 ) -> Option<[u8; 32]> {
     let passphrase = security.passphrase.as_deref()?;
-    if passphrase.len() == 64
-        && passphrase.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    psk_to_pmk(passphrase, ssid).ok()
+}
+
+fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], WifiError> {
+    if psk.len() == 64 && psk.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut pmk = [0u8; 32];
-        for (i, chunk) in passphrase.as_bytes().chunks_exact(2).enumerate() {
-            let text = std::str::from_utf8(chunk).ok()?;
-            pmk[i] = u8::from_str_radix(text, 16).ok()?;
+        for (i, chunk) in psk.as_bytes().chunks_exact(2).enumerate() {
+            let text = std::str::from_utf8(chunk).map_err(|e| {
+                WifiError::new(ErrorKind::InvalidConfig, e.to_string())
+            })?;
+            pmk[i] = u8::from_str_radix(text, 16).map_err(|e| {
+                WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("invalid hexadecimal PSK: {e}"),
+                )
+            })?;
         }
-        Some(pmk)
+        Ok(pmk)
+    } else if (8..=63).contains(&psk.len())
+        && psk.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
+    {
+        Ok(kdf::pbkdf2_pmk(psk, ssid))
     } else {
-        Some(kdf::pbkdf2_pmk(passphrase, ssid))
+        Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            "PSK must be 8..=63 printable ASCII characters or 64 hex digits",
+        ))
     }
+}
+
+/// File-backed per-station PSKs resolved to PMKs at startup.
+pub(crate) struct PskFile {
+    entries: HashMap<[u8; 6], [u8; 32]>,
+}
+
+impl PskFile {
+    pub(crate) fn load(path: &Path, ssid: &str) -> Result<Self, WifiError> {
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("failed to read wpa_psk_file {}: {e}", path.display()),
+            )
+        })?;
+        let mut entries = HashMap::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() != 2 {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!(
+                        "{}:{}: expected `MAC PSK`",
+                        path.display(),
+                        index + 1
+                    ),
+                ));
+            }
+            let mac = parse_mac(fields[0]).map_err(|e| {
+                WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("{}:{}: {e}", path.display(), index + 1),
+                )
+            })?;
+            let pmk = psk_to_pmk(fields[1], ssid).map_err(|e| {
+                WifiError::new(
+                    e.kind,
+                    format!("{}:{}: {}", path.display(), index + 1, e.msg),
+                )
+            })?;
+            if entries.insert(mac, pmk).is_some() {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!(
+                        "{}:{}: duplicate MAC {}",
+                        path.display(),
+                        index + 1,
+                        fields[0]
+                    ),
+                ));
+            }
+        }
+        if entries.is_empty() {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("wpa_psk_file {} has no entries", path.display()),
+            ));
+        }
+        Ok(Self { entries })
+    }
+
+    pub(crate) fn lookup(&self, mac: [u8; 6]) -> Option<[u8; 32]> {
+        self.entries
+            .get(&mac)
+            .or_else(|| self.entries.get(&[0u8; 6]))
+            .copied()
+    }
+}
+
+fn parse_mac(value: &str) -> Result<[u8; 6], String> {
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 6 {
+        return Err(format!("invalid MAC address {value}"));
+    }
+    let mut mac = [0u8; 6];
+    for (index, part) in parts.iter().enumerate() {
+        mac[index] = u8::from_str_radix(part, 16)
+            .map_err(|e| format!("invalid MAC address {value}: {e}"))?;
+    }
+    Ok(mac)
 }
 
 impl PskAuth {
@@ -163,6 +265,31 @@ impl PskAuth {
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
         }
+    }
+
+    pub(crate) fn from_pmk(
+        bss: &BssConfig,
+        pmk: [u8; 32],
+        group: &GroupKeys,
+    ) -> Option<Self> {
+        let security = &bss.security;
+        let (desc_version, mic_alg) = match security.mode {
+            SecurityMode::Wpa2Psk => (2, MicAlg::HmacSha1),
+            SecurityMode::Wpa2PskSha256 => (3, MicAlg::AesCmac),
+            _ => return None,
+        };
+        Some(Self {
+            pmk,
+            mic_alg,
+            desc_version,
+            mfp: security.pmf != crate::config::Pmf::Disabled,
+            group: group.clone(),
+            transition_disable: security.transition_disable,
+            extended_key_id: security.extended_key_id,
+            rsne: super::ies::rsne(bss).unwrap_or_default(),
+            rsnxe: super::ies::rsnxe(bss),
+            ft_pmk_r1: None,
+        })
     }
 
     /// Build the 4-way parameters for an FT AKM: the PTK comes from the
@@ -713,5 +840,61 @@ mod tests {
         Ieee80211EapolKeyFrame::set_mic(&mut msg2, &mic);
         let parsed = Ieee80211EapolKeyFrame::parse(&msg2).unwrap();
         process_group_msg2(&auth, &ptk, 7, &parsed).unwrap();
+    }
+
+    #[test]
+    fn per_station_psk_file_prefers_station_and_falls_back_to_wildcard() {
+        let path = std::env::temp_dir().join(format!(
+            "shuli-psk-file-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        std::fs::write(
+            &path,
+            "# station-specific\n\
+             02:00:00:00:00:09 12345678\n\
+             00:00:00:00:00:00 \
+             000102030405060708090a0b0c0d0e0f\
+             000102030405060708090a0b0c0d0e0f\n",
+        )
+        .unwrap();
+        let file = PskFile::load(&path, "Test-PSK-File").unwrap();
+        let station = [0x02, 0, 0, 0, 0, 9];
+        assert_eq!(
+            file.lookup(station),
+            Some(kdf::pbkdf2_pmk("12345678", "Test-PSK-File"))
+        );
+        assert_eq!(
+            file.lookup([0x02, 0, 0, 0, 0, 10]),
+            Some([
+                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+                0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x00, 0x01, 0x02, 0x03,
+                0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                0x0e, 0x0f,
+            ])
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn per_station_psk_file_rejects_attributes_and_duplicates() {
+        let path = std::env::temp_dir().join(format!(
+            "shuli-invalid-psk-file-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "vlanid=7 02:00:00:00:00:09 12345678\n",
+        )
+        .unwrap();
+        assert!(PskFile::load(&path, "Test").is_err());
+        std::fs::write(
+            &path,
+            "02:00:00:00:00:09 12345678\n\
+             02:00:00:00:00:09 87654321\n",
+        )
+        .unwrap();
+        assert!(PskFile::load(&path, "Test").is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

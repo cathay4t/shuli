@@ -51,6 +51,7 @@ pub(crate) struct Bss {
 pub(crate) struct Security {
     pub mode: &'static str,
     pub passphrase: Option<&'static str>,
+    pub psk_file: bool,
     pub sae_password: Option<&'static str>,
     pub sae_password_id: Option<&'static str>,
     pub sae_pwe: Option<&'static str>,
@@ -71,6 +72,7 @@ impl Default for Security {
         Self {
             mode: "open",
             passphrase: None,
+            psk_file: false,
             sae_password: None,
             sae_password_id: None,
             sae_pwe: None,
@@ -105,9 +107,10 @@ pub(crate) struct Station {
     pub eap: bool,
 }
 
-const PASS: &str = "12345678";
+pub(crate) const PASS: &str = "12345678";
 pub(crate) const EAP_ID: &str = "shuli-test";
 pub(crate) const EAP_USER_FILE: &str = "eap-users";
+pub(crate) const PSK_FILE: &str = "wpa-psk-file";
 const CERT_DIR: &str = "testdata/certs";
 const FT_KEY: &str =
     "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f";
@@ -282,6 +285,19 @@ impl Case {
         payload
     }
 
+    pub(crate) fn configure_psk_file(
+        &self,
+        config: &mut ApConfig,
+        path: &Path,
+    ) {
+        for (index, bss) in self.bsses.iter().enumerate() {
+            if bss.security.psk_file {
+                config.radios[0].bss[index].security.wpa_psk_file =
+                    Some(path.to_path_buf());
+            }
+        }
+    }
+
     fn expected_metadata(&self, options: &ApOptions) -> Value {
         let primary = self.bsses.first().expect("case has at least one BSS");
         let channel = options.channel.unwrap_or(self.channel);
@@ -354,6 +370,7 @@ impl Security {
         SecurityConfig {
             mode: security_mode(self.mode),
             passphrase: self.passphrase.map(str::to_string),
+            wpa_psk_file: None,
             sae_password: self.sae_password.map(str::to_string),
             sae_password_id: self.sae_password_id.map(str::to_string),
             sae_pwe: self.sae_pwe.map(sae_pwe).unwrap_or_default(),
@@ -404,6 +421,11 @@ fn all_cases() -> Vec<Case> {
             "wpa2-psk-sha256",
             "WPA2-Personal PSK-SHA256 AKM",
             psk("Wpa2PskSha256", "disabled", false),
+        ),
+        named(
+            "wpa2-psk-file",
+            "WPA2-Personal with a per-station PSK file",
+            psk_file(),
         ),
         named(
             "sae-h2e",
@@ -544,6 +566,15 @@ fn psk(mode: &'static str, pmf: &'static str, ext_key_id: bool) -> Case {
         },
         false,
     )
+}
+
+fn psk_file() -> Case {
+    let mut case = psk("Wpa2Psk", "optional", false);
+    case.bsses[0].ssid = "Shuli-TB-PSK-File".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].security.passphrase = None;
+    case.bsses[0].security.psk_file = true;
+    case
 }
 
 fn sae(
@@ -952,6 +983,7 @@ mod tests {
             "wpa2-psk",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",
+            "wpa2-psk-file",
             "sae-h2e",
             "sae-hnp",
             "sae-group-19",
@@ -1065,6 +1097,27 @@ mod tests {
             &eap_paths(Path::new("/repo")),
         );
         assert_eq!(config.radios[0].bss[0].security.sae_groups, vec![19]);
+    }
+
+    #[test]
+    fn psk_file_case_has_no_global_password_and_sets_the_case_file() {
+        let case = selected(&["wpa2-psk-file".to_string()])
+            .expect("select PSK file case")
+            .remove(0);
+        let mut config = case.ap_config(
+            "wlan0",
+            Some([0x02, 0, 0, 0, 1, 0]),
+            &options(),
+            Path::new("/tmp/ap.sock"),
+            Path::new("/tmp/eap-users"),
+            &eap_paths(Path::new("/repo")),
+        );
+        assert!(config.radios[0].bss[0].security.passphrase.is_none());
+        case.configure_psk_file(&mut config, Path::new("/tmp/psk-file"));
+        assert_eq!(
+            config.radios[0].bss[0].security.wpa_psk_file.as_deref(),
+            Some(Path::new("/tmp/psk-file"))
+        );
     }
 
     #[test]

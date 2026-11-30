@@ -385,6 +385,10 @@ pub struct SecurityConfig {
     /// WPA-PSK passphrase (8..=63 ASCII characters) or 64 hex digits.
     #[serde(default)]
     pub passphrase: Option<String>,
+    /// Hostapd-style per-station PSK file. Each non-comment line contains
+    /// `MAC PSK`; a zero MAC acts as the wildcard entry.
+    #[serde(default)]
+    pub wpa_psk_file: Option<PathBuf>,
     /// SAE password (or SAE password identifier password).
     #[serde(default)]
     pub sae_password: Option<String>,
@@ -424,6 +428,7 @@ impl Default for SecurityConfig {
         Self {
             mode: SecurityMode::default(),
             passphrase: None,
+            wpa_psk_file: None,
             sae_password: None,
             sae_password_id: None,
             sae_pwe: SaePwe::default(),
@@ -636,6 +641,30 @@ impl ApConfig {
                             bss.ssid
                         ),
                     ));
+                }
+                if let Some(path) = &bss.security.wpa_psk_file {
+                    if path.as_os_str().is_empty() {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} has an empty wpa_psk_file",
+                                bss.ssid
+                            ),
+                        ));
+                    }
+                    if !matches!(
+                        bss.security.mode,
+                        SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                    ) {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} configures wpa_psk_file for non-PSK \
+                                 security",
+                                bss.ssid
+                            ),
+                        ));
+                    }
                 }
                 if !(1..=2007).contains(&bss.max_num_sta) {
                     return Err(WifiError::new(
@@ -1050,6 +1079,35 @@ mod tests {
         config.radios[0].bss[0].security.sae_groups = vec![19, 19];
         assert!(config.validate().is_err());
         config.radios[0].bss[0].security.sae_groups.clear();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn psk_file_is_limited_to_wpa2_psk_modes_and_requires_a_path() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                ieee80211d: false,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].security.wpa_psk_file =
+            Some(PathBuf::from("station-psks"));
+        assert!(config.validate().is_ok());
+
+        config.radios[0].bss[0].security.wpa_psk_file = Some(PathBuf::new());
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].security.wpa_psk_file =
+            Some(PathBuf::from("station-psks"));
+        config.radios[0].bss[0].security.mode = SecurityMode::Sae;
         assert!(config.validate().is_err());
     }
 }

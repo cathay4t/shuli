@@ -74,6 +74,8 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     }
     let station_interface =
         protocol::field_str(&hello, "iface").unwrap_or("unknown");
+    let station_mac = protocol::field_str(&hello, "iface_mac")
+        .and_then(cases::parse_mac);
     println!(
         "station connected: peer={} iface={station_interface}",
         connection.peer()
@@ -102,6 +104,7 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
             &repo,
             &eap,
             &case,
+            station_mac,
         )
         .await;
         let elapsed = started.elapsed();
@@ -151,6 +154,7 @@ async fn run_case(
     repo: &Path,
     eap: &EapPaths,
     case: &Case,
+    station_mac: Option<[u8; 6]>,
 ) -> Result<String, String> {
     let case_channel = options.channel.unwrap_or(case.channel);
     let case_dir = options.output_dir.join(case.name);
@@ -167,7 +171,7 @@ async fn run_case(
         case.name
     ));
     let _ = std::fs::remove_file(&socket);
-    let config = case.ap_config(
+    let mut config = case.ap_config(
         interface,
         Some(primary_bssid),
         options,
@@ -175,6 +179,27 @@ async fn run_case(
         &options.output_dir.join(EAP_USER_FILE),
         eap,
     );
+    if case.bsses.iter().any(|bss| bss.security.psk_file) {
+        let station_mac = station_mac.ok_or_else(|| {
+            "station did not report its MAC address for wpa_psk_file"
+                .to_string()
+        })?;
+        let path = case_dir.join(cases::PSK_FILE);
+        let content = format!(
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}\n",
+            station_mac[0],
+            station_mac[1],
+            station_mac[2],
+            station_mac[3],
+            station_mac[4],
+            station_mac[5],
+            cases::PASS
+        );
+        std::fs::write(&path, content).map_err(|error| {
+            format!("failed to write {}: {error}", path.display())
+        })?;
+        case.configure_psk_file(&mut config, &path);
+    }
     let mut daemon = ApDaemon::start(config).await.map_err(|error| {
         format!("failed to start shuli AP library: {error}")
     })?;
