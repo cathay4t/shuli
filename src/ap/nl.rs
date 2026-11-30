@@ -8,8 +8,9 @@ use futures_util::{TryStream, TryStreamExt};
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Nl80211Attr, Nl80211Command, Nl80211Error, Nl80211Handle,
-    Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
+    Nl80211Attr, Nl80211AttrsBuilder, Nl80211Command, Nl80211Error,
+    Nl80211Handle, Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
+    Nl80211RegisterFrame,
 };
 
 /// Drain a request stream to its ACK/response.
@@ -299,10 +300,38 @@ pub(crate) async fn register_frame(
     if_index: u32,
     frame_type: u16,
 ) -> Result<(), WifiError> {
-    let attrs = wl_nl80211::Nl80211RegisterFrame::new(if_index)
+    let wdev = interface_wdev(handle, if_index).await?;
+    let attrs = Nl80211AttrsBuilder::<Nl80211RegisterFrame>::new()
+        .replace(Nl80211Attr::Wdev(wdev))
         .frame_type(frame_type)
+        .frame_match(Vec::new())
         .build();
     drain(handle.connection().register_frame(attrs).execute().await).await
+}
+
+async fn interface_wdev(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+) -> Result<u64, WifiError> {
+    let mut stream = handle
+        .interface()
+        .get(vec![Nl80211Attr::IfIndex(if_index)])
+        .execute()
+        .await;
+    while let Some(msg) = stream.try_next().await? {
+        if let Some(wdev) =
+            msg.payload.attributes.iter().find_map(|attr| match attr {
+                Nl80211Attr::Wdev(wdev) => Some(*wdev),
+                _ => None,
+            })
+        {
+            return Ok(wdev);
+        }
+    }
+    Err(WifiError::new(
+        ErrorKind::Nl80211,
+        format!("no wdev identifier for interface index {if_index}"),
+    ))
 }
 
 /// Delete a station entry from an AP interface.

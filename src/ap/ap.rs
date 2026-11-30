@@ -168,7 +168,12 @@ impl BssRuntime {
 /// Running AP daemon.
 pub struct ApDaemon {
     handle: Nl80211Handle,
+    _mgmt_handle: Nl80211Handle,
     event_rx: UnboundedReceiver<(
+        NetlinkMessage<RawGenlMessage>,
+        netlink_sys::SocketAddr,
+    )>,
+    mgmt_rx: UnboundedReceiver<(
         NetlinkMessage<RawGenlMessage>,
         netlink_sys::SocketAddr,
     )>,
@@ -196,6 +201,22 @@ impl ApDaemon {
                 )
             })?;
         tokio::spawn(conn);
+        // hostapd keeps management-frame registration on a dedicated
+        // nl80211 socket. Some drivers only deliver registered AP frames to
+        // the socket that owns the registration while command replies are
+        // still using the main socket.
+        // Use a dedicated, explicitly bound socket for registered management
+        // frames. An unbound command socket can register successfully while
+        // real drivers drop frame delivery because the registration still
+        // carries port ID 0.
+        let (mgmt_conn, mut mgmt_handle, mgmt_rx) =
+            wl_nl80211::new_multicast_connection(&[]).map_err(|e| {
+                WifiError::new(
+                    ErrorKind::Nl80211,
+                    format!("failed to open nl80211 management socket: {e}"),
+                )
+            })?;
+        tokio::spawn(mgmt_conn);
 
         let (eapol_tx, eapol_rx) = mpsc::unbounded_channel();
         let mut radios = Vec::new();
@@ -232,6 +253,7 @@ impl ApDaemon {
             });
             prepare_bsses(
                 &mut handle,
+                &mut mgmt_handle,
                 &radios,
                 radio,
                 radio_index,
@@ -266,7 +288,9 @@ impl ApDaemon {
 
         Ok(Self {
             handle,
+            _mgmt_handle: mgmt_handle,
             event_rx,
+            mgmt_rx,
             bss,
             control_rx,
             eapol_rx,
@@ -292,6 +316,7 @@ impl ApDaemon {
                         ));
                     };
                     let if_index = frame_ifindex(&msg);
+                    log::trace!("received nl80211 event: {msg:?}");
                     if let Some(event) = Nl80211Event::parse(msg) {
                         // A malformed or rejected frame must only drop the
                         // frame; tearing the daemon down would let any
@@ -302,6 +327,32 @@ impl ApDaemon {
                         {
                             log::warn!("failed to handle nl80211 event: {e}");
                         }
+                    } else {
+                        log::debug!(
+                            "ignored nl80211 event that could not be parsed"
+                        );
+                    }
+                }
+                event = self.mgmt_rx.next() => {
+                    let Some((msg, _addr)) = event else {
+                        return Err(WifiError::new(
+                            ErrorKind::Nl80211,
+                            "nl80211 management event stream ended",
+                        ));
+                    };
+                    let if_index = frame_ifindex(&msg);
+                    log::trace!("received management nl80211 event: {msg:?}");
+                    if let Some(event) = Nl80211Event::parse(msg) {
+                        if let Err(e) =
+                            self.handle_event(event, if_index).await
+                        {
+                            log::warn!("failed to handle nl80211 event: {e}");
+                        }
+                    } else {
+                        log::debug!(
+                            "ignored nl80211 management event that could not \
+                             be parsed"
+                        );
                     }
                 }
                 frame = self.eapol_rx.recv() => {
@@ -387,6 +438,13 @@ impl ApDaemon {
         let da: [u8; 6] = raw[4..10].try_into().unwrap();
         let sa: [u8; 6] = raw[10..16].try_into().unwrap();
         let bssid: [u8; 6] = raw[16..22].try_into().unwrap();
+        log::debug!(
+            "received management frame subtype=0x{subtype:02x} \
+             ifindex={if_index:?} sa={} da={} bssid={}",
+            format_mac(sa),
+            format_mac(da),
+            format_mac(bssid),
+        );
         // A probe request is addressed to the broadcast BSSID, so match it
         // by the interface that received it instead of the frame header.
         if subtype == STYPE_PROBE_REQ {
@@ -2208,6 +2266,7 @@ fn build_eap_config(
 
 async fn prepare_bsses(
     handle: &mut Nl80211Handle,
+    mgmt_handle: &mut Nl80211Handle,
     radios: &[RadioRuntime],
     radio: &RadioConfig,
     radio_index: usize,
@@ -2269,7 +2328,7 @@ async fn prepare_bsses(
         };
         nl::set_link_up(&iface, true)?;
         log::debug!("registering management frames on {iface} ({if_index})");
-        register_frames(handle, if_index).await.map_err(|e| {
+        register_frames(mgmt_handle, if_index).await.map_err(|e| {
             WifiError::new(
                 e.kind,
                 format!("registering frames on {iface}: {}", e.msg),
