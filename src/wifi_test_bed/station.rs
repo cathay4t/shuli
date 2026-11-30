@@ -115,6 +115,7 @@ async fn run_case(
         .map_err(|error| format!("invalid station IP: {error}"))?;
     let wait_secs = protocol::field_u64(message, "timeout_secs").unwrap_or(45);
 
+    platform::reset_driver(interface)?;
     platform::prepare_interface(interface, true)?;
     let config = station_config(interface, station);
     let mut client = WifiClient::init(vec![config])

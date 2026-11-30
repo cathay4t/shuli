@@ -157,6 +157,7 @@ async fn run_case(
     let events_path = case_dir.join("station-events.jsonl");
     let _ = std::fs::remove_file(&events_path);
     platform::cleanup_ap_interfaces();
+    platform::reset_driver(interface)?;
     platform::prepare_interface(interface, false)?;
 
     let socket = PathBuf::from(format!(
