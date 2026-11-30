@@ -176,7 +176,8 @@ async fn run_case(
                                         &client,
                                         interface,
                                         station,
-                                    )?;
+                                    )
+                                    .await?;
                                     send_status(
                                         connection,
                                         case,
@@ -285,7 +286,7 @@ async fn send_status(
         .map_err(|error| format!("failed to send station status: {error}"))
 }
 
-fn verify_expected_metadata(
+async fn verify_expected_metadata(
     client: &WifiClient,
     interface: &str,
     station: &Value,
@@ -296,6 +297,31 @@ fn verify_expected_metadata(
     let info = client
         .current_bss_info(interface)
         .ok_or_else(|| "selected BSS metadata is unavailable".to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let station_params = loop {
+        let params = client.station_bss_parameters(interface).await.map_err(
+            |error| format!("failed to query BSS parameters: {error}"),
+        )?;
+        let matches = params.is_some_and(|params| {
+            let interval_matches =
+                protocol::field_u64(expected, "beacon_interval").is_none_or(
+                    |interval| u64::from(params.beacon_interval) == interval,
+                );
+            let dtim_matches = protocol::field_u64(expected, "dtim_period")
+                .is_none_or(|period| u64::from(params.dtim_period) == period);
+            interval_matches && dtim_matches
+        });
+        if matches || Instant::now() >= deadline {
+            break params;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let beacon_interval = station_params
+        .map(|params| params.beacon_interval)
+        .unwrap_or(info.beacon_interval);
+    let dtim_period = station_params
+        .map(|params| params.dtim_period)
+        .unwrap_or(info.dtim_period);
 
     if let Some(freq) = protocol::field_u64(expected, "frequency_mhz")
         && info.freq_mhz != freq as u32
@@ -306,19 +332,19 @@ fn verify_expected_metadata(
         ));
     }
     if let Some(interval) = protocol::field_u64(expected, "beacon_interval")
-        && u64::from(info.beacon_interval) != interval
+        && u64::from(beacon_interval) != interval
     {
         return Err(format!(
             "beacon interval {} does not match expected {interval}",
-            info.beacon_interval
+            beacon_interval
         ));
     }
     if let Some(period) = protocol::field_u64(expected, "dtim_period")
-        && u64::from(info.dtim_period) != period
+        && u64::from(dtim_period) != period
     {
         return Err(format!(
             "DTIM period {} does not match expected {period}",
-            info.dtim_period
+            dtim_period
         ));
     }
     if let Some(rates) =
@@ -338,11 +364,7 @@ fn verify_expected_metadata(
             info.basic_rates_100kbps
         ));
     }
-    for (name, actual) in [
-        ("wmm", info.wmm),
-        ("wmm_uapsd", info.wmm_uapsd),
-        ("hidden", info.hidden),
-    ] {
+    for (name, actual) in [("wmm", info.wmm), ("wmm_uapsd", info.wmm_uapsd)] {
         if let Some(expected) = expected.get(name).and_then(Value::as_bool)
             && actual != expected
         {

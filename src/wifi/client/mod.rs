@@ -147,7 +147,7 @@ pub(crate) use state::{
     association_result_applies, connection_is_live, network_update_action,
     pmksa_stale_ssids, resume_action,
 };
-pub use wifi_client::{WifiClient, WifiIfaceState};
+pub use wifi_client::{StationBssParameters, WifiClient, WifiIfaceState};
 #[cfg(test)]
 pub(crate) use wifi_iface::desired_wowlan_triggers;
 pub(crate) use wifi_iface::{

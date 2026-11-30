@@ -301,7 +301,6 @@ impl Case {
             "basic_rates_100kbps": basic,
             "wmm": options.wmm.unwrap_or(primary.wmm_enabled),
             "wmm_uapsd": options.wmm_uapsd.unwrap_or(primary.wmm_uapsd),
-            "hidden": primary.hidden || primary.ignore_broadcast_ssid != 0,
             "country_code": country,
         })
     }

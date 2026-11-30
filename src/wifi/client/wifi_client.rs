@@ -6,11 +6,12 @@ use std::{
 };
 
 use futures_channel::mpsc::UnboundedReceiver;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use netlink_packet_core::NetlinkPayload;
 use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
 use wl_nl80211::{
-    Nl80211Attr, Nl80211Handle, Nl80211Message, Nl80211MulticastGroup,
+    Nl80211Attr, Nl80211Command, Nl80211Handle, Nl80211Message,
+    Nl80211MulticastGroup, Nl80211StationBssParam, Nl80211StationInfo,
 };
 
 use super::{Nl80211EventMsg, WifiEvent, WifiEventSender, WifiIface};
@@ -24,6 +25,14 @@ use crate::{
 pub struct WifiIfaceState {
     pub iface_name: String,
     pub state: WifiState,
+}
+
+/// Beacon timing parameters reported by the kernel for the current BSS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StationBssParameters {
+    pub beacon_interval: u16,
+    pub dtim_period: u8,
 }
 
 /// A single WiFi client managing one or more wifi-phy interfaces.
@@ -285,6 +294,34 @@ impl WifiClient {
             .map(|iface| &iface.link.bss_info)
     }
 
+    /// Query the kernel station entry for the negotiated beacon interval
+    /// and DTIM period.
+    pub async fn station_bss_parameters(
+        &self,
+        iface_name: &str,
+    ) -> Result<Option<StationBssParameters>, WifiError> {
+        let iface = self.ifaces.get(iface_name).ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::InterfaceNotFound,
+                format!("wifi interface {iface_name} not found"),
+            )
+        })?;
+        let mut dump = self
+            .handle
+            .station()
+            .dump(iface.core.nl.if_index)
+            .execute()
+            .await;
+        while let Some(message) = dump.try_next().await? {
+            if let Some(params) =
+                station_bss_parameters_from_message(&message.payload)
+            {
+                return Ok(Some(params));
+            }
+        }
+        Ok(None)
+    }
+
     /// Export hints for the BSS the interface is currently working
     /// toward (or connected to), so the caller can feed them back into
     /// a future [`NetworkConfig`] to enable the scan-free path.
@@ -444,4 +481,75 @@ fn event_if_index(msg: &Nl80211EventMsg) -> Option<u32> {
         );
     }
     None
+}
+
+fn station_bss_parameters_from_message(
+    message: &Nl80211Message,
+) -> Option<StationBssParameters> {
+    if message.cmd != Nl80211Command::NewStation {
+        return None;
+    }
+    let mut beacon_interval = None;
+    let mut dtim_period = None;
+    for attr in &message.attributes {
+        let Nl80211Attr::StationInfo(info) = attr else {
+            continue;
+        };
+        for item in info {
+            let Nl80211StationInfo::BssParam(params) = item else {
+                continue;
+            };
+            for param in params {
+                match param {
+                    Nl80211StationBssParam::BeaconInterval(value) => {
+                        beacon_interval = Some(*value);
+                    }
+                    Nl80211StationBssParam::DtimPeriod(value) => {
+                        dtim_period = Some(*value);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    beacon_interval
+        .zip(dtim_period)
+        .map(|(beacon_interval, dtim_period)| StationBssParameters {
+            beacon_interval,
+            dtim_period,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use wl_nl80211::{
+        Nl80211Attr, Nl80211Command, Nl80211Message, Nl80211StationBssParam,
+        Nl80211StationInfo,
+    };
+
+    use super::station_bss_parameters_from_message;
+    use crate::client::StationBssParameters;
+
+    #[test]
+    fn station_dump_exposes_negotiated_beacon_timing() {
+        let mut message = Nl80211Message {
+            cmd: Nl80211Command::NewStation,
+            attributes: vec![Nl80211Attr::StationInfo(vec![
+                Nl80211StationInfo::BssParam(vec![
+                    Nl80211StationBssParam::BeaconInterval(200),
+                    Nl80211StationBssParam::DtimPeriod(3),
+                ]),
+            ])],
+        };
+        assert_eq!(
+            station_bss_parameters_from_message(&message),
+            Some(StationBssParameters {
+                beacon_interval: 200,
+                dtim_period: 3,
+            })
+        );
+
+        message.cmd = Nl80211Command::GetStation;
+        assert_eq!(station_bss_parameters_from_message(&message), None);
+    }
 }
