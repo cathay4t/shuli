@@ -106,14 +106,14 @@ pub(crate) fn beacon_tail(bss: &BssConfig) -> Vec<u8> {
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
-    out.extend_from_slice(&ft_mdie(bss));
-    out.extend_from_slice(&rsnxe(bss));
-    if bss.bss_transition {
-        out.extend_from_slice(&extended_capabilities(true));
-    }
     if bss.rrm_neighbor_report {
         out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
     }
+    out.extend_from_slice(&ft_mdie(bss));
+    if bss.bss_transition {
+        out.extend_from_slice(&extended_capabilities(true));
+    }
+    out.extend_from_slice(&rsnxe(bss));
     out
 }
 
@@ -258,15 +258,34 @@ pub(crate) fn management_ies_for(
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
-    out.extend_from_slice(&ft_mdie(bss));
-    out.extend_from_slice(&rsnxe(bss));
-    if bss.bss_transition {
-        out.extend_from_slice(&extended_capabilities(true));
-    }
     if bss.rrm_neighbor_report {
         // RM Enabled Capabilities: Neighbor Report (bit 1).
         out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
     }
+    out.extend_from_slice(&ft_mdie(bss));
+    if bss.bss_transition {
+        out.extend_from_slice(&extended_capabilities(true));
+    }
+    out.extend_from_slice(&rsnxe(bss));
+    out
+}
+
+/// Response-specific IEs appended after the rates in an association
+/// response. Hostapd emits RM capabilities before the security and Fast
+/// BSS Transition IEs, followed by Extended Capabilities and RSNXE.
+pub(crate) fn association_tail(
+    bss: &BssConfig,
+    security_ies: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    if bss.rrm_neighbor_report {
+        out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
+    }
+    out.extend_from_slice(security_ies);
+    if bss.bss_transition {
+        out.extend_from_slice(&extended_capabilities(true));
+    }
+    out.extend_from_slice(&rsnxe(bss));
     out
 }
 
@@ -370,6 +389,82 @@ mod tests {
                 EID_DS_PARAM,
                 EID_ERP,
                 EID_EXT_SUPPORTED_RATES,
+            ]
+        );
+    }
+
+    fn configured_order_bss() -> BssConfig {
+        let mut bss = BssConfig::new("shuli-order");
+        bss.bss_transition = true;
+        bss.rrm_neighbor_report = true;
+        bss.security.mode = SecurityMode::FtSae;
+        bss.security.sae_pwe = crate::config::SaePwe::H2e;
+        bss.security.ft = Some(crate::config::FtConfig {
+            mobility_domain: Some("a1b2".to_string()),
+            ..Default::default()
+        });
+        bss
+    }
+
+    #[test]
+    fn beacon_tail_uses_hostapd_element_order() {
+        let bss = configured_order_bss();
+        let tail = beacon_tail(&bss);
+        assert_eq!(
+            ie_ids(&tail),
+            vec![
+                EID_ERP,
+                EID_EXT_SUPPORTED_RATES,
+                EID_RSN,
+                EID_RM_ENABLED_CAPAB,
+                wl_nl80211::ELEMENT_ID_MDIE,
+                EID_EXT_CAPAB,
+                wl_nl80211::ELEMENT_ID_RSN_EXT,
+            ]
+        );
+    }
+
+    #[test]
+    fn probe_response_uses_hostapd_element_order() {
+        let bss = configured_order_bss();
+        let body = probe_resp_body(&bss, 1, 100);
+        assert_eq!(
+            ie_ids(&body[12..]),
+            vec![
+                EID_SSID,
+                EID_SUPPORTED_RATES,
+                EID_DS_PARAM,
+                EID_ERP,
+                EID_EXT_SUPPORTED_RATES,
+                EID_RSN,
+                EID_RM_ENABLED_CAPAB,
+                wl_nl80211::ELEMENT_ID_MDIE,
+                EID_EXT_CAPAB,
+                wl_nl80211::ELEMENT_ID_RSN_EXT,
+            ]
+        );
+    }
+
+    #[test]
+    fn association_response_puts_security_between_rm_and_extensions() {
+        let bss = configured_order_bss();
+        let mut security_ies = rsne(&bss).expect("RSNE");
+        security_ies.extend_from_slice(&ft_mdie(&bss));
+        security_ies
+            .extend_from_slice(&ie(wl_nl80211::ELEMENT_ID_FTIE, &[0u8; 4]));
+        let response_ies = association_tail(&bss, &security_ies);
+        let body = assoc_resp_body(1, 1, &response_ies);
+        assert_eq!(
+            ie_ids(&body[6..]),
+            vec![
+                EID_SUPPORTED_RATES,
+                EID_EXT_SUPPORTED_RATES,
+                EID_RM_ENABLED_CAPAB,
+                EID_RSN,
+                wl_nl80211::ELEMENT_ID_MDIE,
+                wl_nl80211::ELEMENT_ID_FTIE,
+                EID_EXT_CAPAB,
+                wl_nl80211::ELEMENT_ID_RSN_EXT,
             ]
         );
     }

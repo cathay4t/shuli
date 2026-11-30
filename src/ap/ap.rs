@@ -1150,7 +1150,7 @@ impl ApDaemon {
                 None => {}
             }
         }
-        let mut extra_ies = Vec::new();
+        let mut security_ies = Vec::new();
         if psk_auth.is_none()
             && matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae)
             && let Some((_, mdid)) = self.ft_config(index)
@@ -1196,7 +1196,7 @@ impl ApDaemon {
                     desc,
                     &self.bss[index].group,
                 ));
-                extra_ies = ft_assoc_ies(
+                security_ies = ft_assoc_ies(
                     ies::rsne(&self.bss[index].config),
                     wl_nl80211::mdie(mdid, 1),
                     ftie_element(
@@ -1262,7 +1262,7 @@ impl ApDaemon {
                     true,
                     &self.bss[index].group,
                 ));
-                extra_ies = ap_element;
+                security_ies = ap_element;
             }
         }
         let mut eap_server = None;
@@ -1340,16 +1340,17 @@ impl ApDaemon {
             .await?;
             return Ok(());
         }
-        // The RSNE (and RSNXE for SAE) belongs in the (re)association
-        // response of every secured BSS. The FT branch above already
-        // built the MDIE/FTIE/RSNE set.
+        // The RSNE belongs after rates and RM capabilities in every secured
+        // BSS. The FT branch already built the RSNE/MDIE/FTIE sequence;
+        // OWE's DH element follows the RSNE.
         if !open && !matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae) {
             let mut secured =
                 ies::rsne(&self.bss[index].config).unwrap_or_default();
-            secured.extend_from_slice(&ies::rsnxe(&self.bss[index].config));
-            secured.extend_from_slice(&extra_ies);
-            extra_ies = secured;
+            secured.extend_from_slice(&security_ies);
+            security_ies = secured;
         }
+        security_ies =
+            ies::association_tail(&self.bss[index].config, &security_ies);
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         let freq = self.bss[index].freq;
@@ -1398,7 +1399,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(&self.bss[index].config.security),
             aid,
-            &extra_ies,
+            &security_ies,
         );
         let mut frame = ies::mgmt_header(resp_subtype, sta, bssid, bssid);
         frame.extend_from_slice(&body);
@@ -1568,6 +1569,8 @@ impl ApDaemon {
         let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
         resp_ftie[4..20].copy_from_slice(&resp_mic);
         extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);
+        let response_ies =
+            ies::association_tail(&self.bss[index].config, &resp_rsne);
         let if_index = self.bss[index].if_index;
         nl::add_station(
             &mut self.handle,
@@ -1605,7 +1608,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(&self.bss[index].config.security),
             aid,
-            &resp_rsne,
+            &response_ies,
         );
         let mut frame = ies::mgmt_header(STYPE_REASSOC_RESP, sta, bssid, bssid);
         frame.extend_from_slice(&body);
