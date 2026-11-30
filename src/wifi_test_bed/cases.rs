@@ -50,6 +50,7 @@ pub(crate) struct Security {
     pub sae_password: Option<&'static str>,
     pub sae_password_id: Option<&'static str>,
     pub sae_pwe: Option<&'static str>,
+    pub sae_groups: Option<Vec<u16>>,
     pub pmf: Option<&'static str>,
     pub pairwise_cipher: Option<&'static str>,
     pub group_cipher: Option<&'static str>,
@@ -69,6 +70,7 @@ impl Default for Security {
             sae_password: None,
             sae_password_id: None,
             sae_pwe: None,
+            sae_groups: None,
             pmf: None,
             pairwise_cipher: None,
             group_cipher: None,
@@ -349,6 +351,7 @@ impl Security {
             sae_password: self.sae_password.map(str::to_string),
             sae_password_id: self.sae_password_id.map(str::to_string),
             sae_pwe: self.sae_pwe.map(sae_pwe).unwrap_or_default(),
+            sae_groups: self.sae_groups.clone().unwrap_or_else(|| vec![19]),
             pmf: self.pmf.map(pmf).unwrap_or_default(),
             pairwise_cipher: self
                 .pairwise_cipher
@@ -405,6 +408,11 @@ fn all_cases() -> Vec<Case> {
             "sae-hnp",
             "WPA3-SAE with hunting-and-pecking",
             sae("hnp", None, false, None, None, false),
+        ),
+        named(
+            "sae-group-19",
+            "WPA3-SAE restricted to P-256 group 19",
+            sae_group_19(),
         ),
         named(
             "sae-password-id",
@@ -558,6 +566,12 @@ fn sae(
         },
         false,
     )
+}
+
+fn sae_group_19() -> Case {
+    let mut case = sae("h2e", None, false, None, None, false);
+    case.bsses[0].security.sae_groups = Some(vec![19]);
+    case
 }
 
 fn owe() -> Case {
@@ -903,6 +917,7 @@ mod tests {
             "wpa2-psk-sha256",
             "sae-h2e",
             "sae-hnp",
+            "sae-group-19",
             "owe",
             "wpa2-eap",
             "wpa3-eap",
@@ -980,6 +995,22 @@ mod tests {
                 _ => unreachable!(),
             }
         }
+    }
+
+    #[test]
+    fn sae_group_case_builds_explicit_group_configuration() {
+        let case = selected(&["sae-group-19".to_string()])
+            .expect("select SAE group case")
+            .remove(0);
+        let config = case.ap_config(
+            "wlan0",
+            Some([0x02, 0, 0, 0, 1, 0]),
+            &options(),
+            Path::new("/tmp/ap.sock"),
+            Path::new("/tmp/eap-users"),
+            &eap_paths(Path::new("/repo")),
+        );
+        assert_eq!(config.radios[0].bss[0].security.sae_groups, vec![19]);
     }
 
     #[test]

@@ -1046,7 +1046,13 @@ impl ApDaemon {
             return self.send_auth_response(index, sta, 1, 1, &[]).await;
         }
         let group = u16::from_le_bytes([payload[0], payload[1]]);
-        if group != 19 {
+        if !security.sae_groups.contains(&group) {
+            log::warn!(
+                "SAE commit from {} selects group {group}, configured groups \
+                 are {:?}",
+                format_mac(sta),
+                security.sae_groups
+            );
             return self.send_auth_response(index, sta, 1, 77, &[]).await;
         }
         let mut session =

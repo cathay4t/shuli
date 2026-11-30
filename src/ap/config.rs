@@ -10,6 +10,7 @@ use shuli_core::{ErrorKind, WifiError};
 /// Legacy rates in 100 kbit/s units, in the order used by hostapd.
 const LEGACY_RATES: [u16; 12] =
     [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540];
+const SUPPORTED_SAE_GROUPS: [u16; 1] = [19];
 
 /// Top-level daemon configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -369,7 +370,7 @@ impl SecurityConfig {
 }
 
 /// Security configuration of a BSS.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
     #[serde(default)]
     pub mode: SecurityMode,
@@ -384,6 +385,9 @@ pub struct SecurityConfig {
     pub sae_password_id: Option<String>,
     #[serde(default)]
     pub sae_pwe: SaePwe,
+    /// Accepted SAE finite-cyclic groups in preference order.
+    #[serde(default = "default_sae_groups")]
+    pub sae_groups: Vec<u16>,
     #[serde(default)]
     pub pmf: Pmf,
     #[serde(default)]
@@ -405,6 +409,28 @@ pub struct SecurityConfig {
     pub ft: Option<FtConfig>,
     #[serde(default)]
     pub eap: Option<EapServerConfig>,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            mode: SecurityMode::default(),
+            passphrase: None,
+            sae_password: None,
+            sae_password_id: None,
+            sae_pwe: SaePwe::default(),
+            sae_groups: default_sae_groups(),
+            pmf: Pmf::default(),
+            pairwise_cipher: Cipher::default(),
+            group_cipher: Cipher::default(),
+            group_mgmt_cipher: Cipher::default(),
+            transition_disable: None,
+            extended_key_id: false,
+            anti_clogging_threshold: None,
+            ft: None,
+            eap: None,
+        }
+    }
 }
 
 /// Security mode of a BSS.
@@ -612,6 +638,39 @@ impl ApConfig {
                         ),
                     ));
                 }
+                if bss.security.sae_groups.is_empty() {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!("SSID {} has no SAE groups", bss.ssid),
+                    ));
+                }
+                let mut seen_sae_groups = std::collections::HashSet::new();
+                for group in &bss.security.sae_groups {
+                    if !seen_sae_groups.insert(*group) {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} has duplicate SAE group {group}",
+                                bss.ssid
+                            ),
+                        ));
+                    }
+                    if !SUPPORTED_SAE_GROUPS.contains(group) {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} configures unsupported SAE group \
+                                 {group}; supported groups: {}",
+                                bss.ssid,
+                                SUPPORTED_SAE_GROUPS
+                                    .iter()
+                                    .map(u16::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        ));
+                    }
+                }
                 if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -650,6 +709,10 @@ fn default_max_num_sta() -> u16 {
 
 fn default_ap_max_inactivity() -> u16 {
     300
+}
+
+fn default_sae_groups() -> Vec<u16> {
+    SUPPORTED_SAE_GROUPS.to_vec()
 }
 
 fn serialize_opt_mac<S>(
@@ -943,5 +1006,36 @@ mod tests {
         assert!(config.validate().is_err());
         config.radios[0].channel = 36;
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn sae_groups_default_to_p256_and_validate_the_accepted_set() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                ieee80211d: false,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].security.mode = SecurityMode::Sae;
+        config.radios[0].bss[0].security.sae_password =
+            Some("12345678".to_string());
+        assert_eq!(config.radios[0].bss[0].security.sae_groups, vec![19]);
+        assert!(config.validate().is_ok());
+
+        config.radios[0].bss[0].security.sae_groups = vec![20];
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].security.sae_groups = vec![19, 19];
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].security.sae_groups.clear();
+        assert!(config.validate().is_err());
     }
 }

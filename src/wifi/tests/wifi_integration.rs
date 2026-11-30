@@ -596,6 +596,12 @@ fn sae_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI", sae_security())
 }
 
+fn sae_group_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.sae_groups = vec![19];
+    security_ap_config("Test-WIFI-GROUP", security)
+}
+
 fn owe_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-OWE",
@@ -1358,6 +1364,33 @@ async fn wifi_client_sae_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_sae_group_configuration() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_sae_group_configuration: test binary not \
+             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
+             plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(sae_group_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-GROUP", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
     client.shutdown().await;
 }
 
