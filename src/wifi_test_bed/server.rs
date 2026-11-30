@@ -152,6 +152,7 @@ async fn run_case(
     eap: &EapPaths,
     case: &Case,
 ) -> Result<String, String> {
+    let case_channel = options.channel.unwrap_or(case.channel);
     let case_dir = options.output_dir.join(case.name);
     protocol::ensure_dir(&case_dir)?;
     let events_path = case_dir.join("station-events.jsonl");
@@ -169,7 +170,7 @@ async fn run_case(
     let config = case.ap_config(
         interface,
         Some(primary_bssid),
-        options.channel,
+        options,
         &socket,
         &options.output_dir.join(EAP_USER_FILE),
         eap,
@@ -189,11 +190,20 @@ async fn run_case(
         "case_dir".to_string(),
         json!(case_dir.display().to_string()),
     );
-    run.insert("channel".to_string(), json!(options.channel));
+    run.insert("channel".to_string(), json!(case_channel));
+    run.insert(
+        "country".to_string(),
+        json!(
+            options
+                .country
+                .clone()
+                .or_else(|| case.country.map(str::to_string))
+        ),
+    );
     run.insert("ap_ip".to_string(), json!(AP_IP.to_string()));
     run.insert("sta_ip".to_string(), json!(STA_IP.to_string()));
     run.insert("timeout_secs".to_string(), json!(options.timeout_secs));
-    run.insert("station".to_string(), case.station_payload(eap));
+    run.insert("station".to_string(), case.station_payload(eap, options));
     connection
         .send(Value::Object(run))
         .await
@@ -221,7 +231,7 @@ async fn run_case(
             &socket,
             case,
             &events_path,
-            options.channel,
+            case_channel,
         )
         .await
         {

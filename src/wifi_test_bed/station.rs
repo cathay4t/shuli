@@ -114,9 +114,13 @@ async fn run_case(
         .parse::<Ipv4Addr>()
         .map_err(|error| format!("invalid station IP: {error}"))?;
     let wait_secs = protocol::field_u64(message, "timeout_secs").unwrap_or(45);
+    let country = protocol::field_str(message, "country");
 
     platform::reset_driver(interface)?;
     platform::prepare_interface(interface, true)?;
+    if let Some(country) = country {
+        platform::set_country(country)?;
+    }
     let config = station_config(interface, station);
     let mut client = WifiClient::init(vec![config])
         .await
@@ -168,6 +172,11 @@ async fn run_case(
                             | WifiState::ConnectedWithOffloadRekey => {
                                 if !data_ready {
                                     platform::set_address(interface, sta_ip, 24)?;
+                                    verify_expected_metadata(
+                                        &client,
+                                        interface,
+                                        station,
+                                    )?;
                                     send_status(
                                         connection,
                                         case,
@@ -246,11 +255,123 @@ async fn send_status(
         "bssid".to_string(),
         json!(client.current_bssid(interface).map(format_mac)),
     );
+    if let Some(info) = client.current_bss_info(interface) {
+        extra
+            .insert("beacon_interval".to_string(), json!(info.beacon_interval));
+        extra.insert("dtim_period".to_string(), json!(info.dtim_period));
+        extra.insert(
+            "supported_rates_100kbps".to_string(),
+            json!(info.supported_rates_100kbps),
+        );
+        extra.insert(
+            "basic_rates_100kbps".to_string(),
+            json!(info.basic_rates_100kbps),
+        );
+        extra.insert("wmm".to_string(), json!(info.wmm));
+        extra.insert("wmm_uapsd".to_string(), json!(info.wmm_uapsd));
+        extra.insert("hidden".to_string(), json!(info.hidden));
+        extra.insert(
+            "country_code".to_string(),
+            json!(
+                info.country_code
+                    .map(|code| String::from_utf8_lossy(&code).to_string())
+            ),
+        );
+    }
     extra.insert("iface_mac".to_string(), json!(read_mac(interface)?));
     connection
         .send(protocol::status(case, "data_ready", extra))
         .await
         .map_err(|error| format!("failed to send station status: {error}"))
+}
+
+fn verify_expected_metadata(
+    client: &WifiClient,
+    interface: &str,
+    station: &Value,
+) -> Result<(), String> {
+    let Some(expected) = protocol::field_value(station, "expected") else {
+        return Ok(());
+    };
+    let info = client
+        .current_bss_info(interface)
+        .ok_or_else(|| "selected BSS metadata is unavailable".to_string())?;
+
+    if let Some(freq) = protocol::field_u64(expected, "frequency_mhz")
+        && info.freq_mhz != freq as u32
+    {
+        return Err(format!(
+            "BSS frequency {} MHz does not match expected {freq} MHz",
+            info.freq_mhz
+        ));
+    }
+    if let Some(interval) = protocol::field_u64(expected, "beacon_interval")
+        && u64::from(info.beacon_interval) != interval
+    {
+        return Err(format!(
+            "beacon interval {} does not match expected {interval}",
+            info.beacon_interval
+        ));
+    }
+    if let Some(period) = protocol::field_u64(expected, "dtim_period")
+        && u64::from(info.dtim_period) != period
+    {
+        return Err(format!(
+            "DTIM period {} does not match expected {period}",
+            info.dtim_period
+        ));
+    }
+    if let Some(rates) =
+        protocol::field_value(expected, "supported_rates_100kbps")
+        && info.supported_rates_100kbps != json_u16_vec(rates)
+    {
+        return Err(format!(
+            "supported rates {:?} do not match expected {rates}",
+            info.supported_rates_100kbps
+        ));
+    }
+    if let Some(rates) = protocol::field_value(expected, "basic_rates_100kbps")
+        && info.basic_rates_100kbps != json_u16_vec(rates)
+    {
+        return Err(format!(
+            "basic rates {:?} do not match expected {rates}",
+            info.basic_rates_100kbps
+        ));
+    }
+    for (name, actual) in [
+        ("wmm", info.wmm),
+        ("wmm_uapsd", info.wmm_uapsd),
+        ("hidden", info.hidden),
+    ] {
+        if let Some(expected) = expected.get(name).and_then(Value::as_bool)
+            && actual != expected
+        {
+            return Err(format!(
+                "{name} advertisement is {actual}, expected {expected}"
+            ));
+        }
+    }
+    if let Some(expected) = protocol::field_str(expected, "country_code") {
+        let actual = info
+            .country_code
+            .map(|code| String::from_utf8_lossy(&code).to_ascii_uppercase());
+        if actual.as_deref() != Some(expected) {
+            return Err(format!(
+                "country element is {actual:?}, expected {expected:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn json_u16_vec(value: &Value) -> Vec<u16> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .map(|value| value as u16)
+        .collect()
 }
 
 fn station_config(interface: &str, station: &Value) -> WifiConfig {

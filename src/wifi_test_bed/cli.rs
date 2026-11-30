@@ -18,7 +18,17 @@ pub(crate) struct ApOptions {
     pub listen: SocketAddr,
     pub iface: Option<String>,
     pub cases: Vec<String>,
-    pub channel: u32,
+    pub channel: Option<u32>,
+    pub hw_mode: Option<String>,
+    pub country: Option<String>,
+    pub beacon_int: Option<u16>,
+    pub dtim_period: Option<u8>,
+    pub supported_rates: Option<Vec<u16>>,
+    pub basic_rates: Option<Vec<u16>>,
+    pub wmm: Option<bool>,
+    pub wmm_uapsd: Option<bool>,
+    pub max_num_sta: Option<u16>,
+    pub ap_max_inactivity: Option<u16>,
     pub timeout_secs: u64,
     pub keep_going: bool,
     pub output_dir: PathBuf,
@@ -57,7 +67,17 @@ fn parse_ap(
         listen: "0.0.0.0:12384".parse().expect("static socket address"),
         iface: None,
         cases: vec!["all".to_string()],
-        channel: 1,
+        channel: None,
+        hw_mode: None,
+        country: None,
+        beacon_int: None,
+        dtim_period: None,
+        supported_rates: None,
+        basic_rates: None,
+        wmm: None,
+        wmm_uapsd: None,
+        max_num_sta: None,
+        ap_max_inactivity: None,
         timeout_secs: 45,
         keep_going: true,
         output_dir: repo
@@ -80,9 +100,49 @@ fn parse_ap(
                     .collect();
             }
             "--channel" => {
-                options.channel = next(&mut args, &arg)?
-                    .parse()
-                    .map_err(|error| format!("invalid channel: {error}"))?
+                options.channel = Some(
+                    next(&mut args, &arg)?
+                        .parse()
+                        .map_err(|error| format!("invalid channel: {error}"))?,
+                )
+            }
+            "--hw-mode" => options.hw_mode = Some(next(&mut args, &arg)?),
+            "--country" => options.country = Some(next(&mut args, &arg)?),
+            "--beacon-int" => {
+                options.beacon_int =
+                    Some(next(&mut args, &arg)?.parse().map_err(|error| {
+                        format!("invalid beacon interval: {error}")
+                    })?)
+            }
+            "--dtim-period" => {
+                options.dtim_period =
+                    Some(next(&mut args, &arg)?.parse().map_err(|error| {
+                        format!("invalid DTIM period: {error}")
+                    })?)
+            }
+            "--supported-rates" => {
+                options.supported_rates =
+                    Some(parse_rates(&next(&mut args, &arg)?)?)
+            }
+            "--basic-rates" => {
+                options.basic_rates =
+                    Some(parse_rates(&next(&mut args, &arg)?)?)
+            }
+            "--wmm" => options.wmm = Some(true),
+            "--no-wmm" => options.wmm = Some(false),
+            "--wmm-uapsd" => options.wmm_uapsd = Some(true),
+            "--no-wmm-uapsd" => options.wmm_uapsd = Some(false),
+            "--max-num-sta" => {
+                options.max_num_sta =
+                    Some(next(&mut args, &arg)?.parse().map_err(|error| {
+                        format!("invalid max_num_sta: {error}")
+                    })?)
+            }
+            "--ap-max-inactivity" => {
+                options.ap_max_inactivity =
+                    Some(next(&mut args, &arg)?.parse().map_err(|error| {
+                        format!("invalid ap_max_inactivity: {error}")
+                    })?)
             }
             "--timeout-secs" => {
                 options.timeout_secs = next(&mut args, &arg)?
@@ -128,6 +188,17 @@ fn next(
     args.next().ok_or_else(|| format!("{option} needs a value"))
 }
 
+fn parse_rates(value: &str) -> Result<Vec<u16>, String> {
+    value
+        .split(',')
+        .filter(|rate| !rate.is_empty())
+        .map(|rate| {
+            rate.parse()
+                .map_err(|error| format!("invalid rate {rate}: {error}"))
+        })
+        .collect()
+}
+
 pub(crate) fn help() -> &'static str {
     r#"Two-host WiFi test bed using shuli-ap and shuli-wifi as libraries.
 
@@ -146,7 +217,18 @@ AP options:
   --listen ADDR             listen address (default: 0.0.0.0:12384)
   --iface NAME              AP WiFi interface (default: auto-detect)
   --case NAME[,NAME...]     cases to run (default: all)
-  --channel N               2.4 GHz channel (default: 1)
+  --channel N               channel override
+  --hw-mode MODE            a, b, or g override
+  --country CODE            regulatory country override
+  --beacon-int N            beacon interval override
+  --dtim-period N           DTIM period override
+  --supported-rates LIST    comma-separated 100 kbit/s rates
+  --basic-rates LIST        comma-separated basic 100 kbit/s rates
+  --wmm / --no-wmm          WMM override
+  --wmm-uapsd / --no-wmm-uapsd
+                            U-APSD override
+  --max-num-sta N           station limit override
+  --ap-max-inactivity N     inactivity timeout override
   --timeout-secs N          per-case timeout (default: 45)
   --stop-on-failure         stop after the first failed case
   --output-dir PATH         AP-side log directory
@@ -161,4 +243,67 @@ Common:
 
 The command elevates itself through `sudo -E` when not already root.
 "#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, parse};
+
+    #[test]
+    fn parses_base_compatibility_overrides() {
+        let command = parse(
+            [
+                "ap",
+                "--channel",
+                "36",
+                "--hw-mode",
+                "a",
+                "--country",
+                "cn",
+                "--beacon-int",
+                "200",
+                "--dtim-period",
+                "3",
+                "--supported-rates",
+                "60,120,240",
+                "--basic-rates",
+                "60,240",
+                "--wmm",
+                "--wmm-uapsd",
+                "--max-num-sta",
+                "2",
+                "--ap-max-inactivity",
+                "5",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .expect("parse AP overrides");
+        let Command::Ap(options) = command else {
+            panic!("expected AP command");
+        };
+        assert_eq!(options.channel, Some(36));
+        assert_eq!(options.hw_mode.as_deref(), Some("a"));
+        assert_eq!(options.country.as_deref(), Some("cn"));
+        assert_eq!(options.beacon_int, Some(200));
+        assert_eq!(options.dtim_period, Some(3));
+        assert_eq!(options.supported_rates, Some(vec![60, 120, 240]));
+        assert_eq!(options.basic_rates, Some(vec![60, 240]));
+        assert_eq!(options.wmm, Some(true));
+        assert_eq!(options.wmm_uapsd, Some(true));
+        assert_eq!(options.max_num_sta, Some(2));
+        assert_eq!(options.ap_max_inactivity, Some(5));
+    }
+
+    #[test]
+    fn invalid_rate_list_is_rejected() {
+        assert!(
+            parse(
+                ["ap", "--basic-rates", "60,nope"]
+                    .into_iter()
+                    .map(str::to_string)
+            )
+            .is_err()
+        );
+    }
 }

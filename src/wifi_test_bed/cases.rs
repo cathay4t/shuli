@@ -8,10 +8,19 @@ use shuli_ap::{
     R1khEntry, RadioConfig, SaePwe as ApSaePwe, SecurityConfig, SecurityMode,
 };
 
+use crate::cli::ApOptions;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Case {
     pub name: &'static str,
     pub description: &'static str,
+    pub channel: u32,
+    pub hw_mode: &'static str,
+    pub country: Option<&'static str>,
+    pub ieee80211d: bool,
+    pub beacon_int: u16,
+    pub supported_rates: Option<Vec<u16>>,
+    pub basic_rates: Option<Vec<u16>>,
     pub bsses: Vec<Bss>,
     pub station: Station,
     pub expects_roam: bool,
@@ -22,6 +31,12 @@ pub(crate) struct Bss {
     pub ssid: String,
     pub bssid: Option<String>,
     pub hidden: bool,
+    pub ignore_broadcast_ssid: u8,
+    pub dtim_period: u8,
+    pub wmm_enabled: bool,
+    pub wmm_uapsd: bool,
+    pub max_num_sta: u16,
+    pub ap_max_inactivity: u16,
     pub bss_transition: bool,
     pub rrm_neighbor_report: bool,
     pub nas_identifier: Option<String>,
@@ -152,11 +167,20 @@ impl Case {
         &self,
         interface: &str,
         primary_bssid: Option<[u8; 6]>,
-        channel: u32,
+        options: &ApOptions,
         control_socket: &Path,
         eap_user_file: &Path,
         eap: &EapPaths,
     ) -> ApConfig {
+        let channel = options.channel.unwrap_or(self.channel);
+        let hw_mode = options
+            .hw_mode
+            .clone()
+            .unwrap_or_else(|| self.hw_mode.to_string());
+        let country = options
+            .country
+            .clone()
+            .or_else(|| self.country.map(str::to_string));
         let bss = self
             .bsses
             .iter()
@@ -169,14 +193,17 @@ impl Case {
                     bssid: bss.bssid.as_deref().and_then(parse_mac).or_else(
                         || (index == 0).then_some(primary_bssid).flatten(),
                     ),
-                    dtim_period: 2,
-                    ignore_broadcast_ssid:
-                        shuli_ap::IgnoreBroadcastSsid::Visible,
+                    dtim_period: options.dtim_period.unwrap_or(bss.dtim_period),
+                    ignore_broadcast_ssid: hidden_ssid_mode(
+                        bss.ignore_broadcast_ssid,
+                    ),
                     hidden: bss.hidden,
-                    wmm_enabled: false,
-                    wmm_uapsd: false,
-                    max_num_sta: 2007,
-                    ap_max_inactivity: 300,
+                    wmm_enabled: options.wmm.unwrap_or(bss.wmm_enabled),
+                    wmm_uapsd: options.wmm_uapsd.unwrap_or(bss.wmm_uapsd),
+                    max_num_sta: options.max_num_sta.unwrap_or(bss.max_num_sta),
+                    ap_max_inactivity: options
+                        .ap_max_inactivity
+                        .unwrap_or(bss.ap_max_inactivity),
                     bss_transition: bss.bss_transition,
                     rrm_neighbor_report: bss.rrm_neighbor_report,
                     nas_identifier: bss.nas_identifier.clone(),
@@ -190,23 +217,35 @@ impl Case {
                 phy: None,
                 interface: Some(interface.to_string()),
                 channel,
-                hw_mode: "g".to_string(),
-                beacon_int: 100,
-                supported_rates: None,
-                basic_rates: None,
-                country: None,
-                ieee80211d: false,
+                hw_mode,
+                beacon_int: options.beacon_int.unwrap_or(self.beacon_int),
+                supported_rates: options
+                    .supported_rates
+                    .clone()
+                    .or_else(|| self.supported_rates.clone()),
+                basic_rates: options
+                    .basic_rates
+                    .clone()
+                    .or_else(|| self.basic_rates.clone()),
+                ieee80211d: country.is_some()
+                    && (options.country.is_some() || self.ieee80211d),
+                country,
                 bss,
             }],
         }
     }
 
-    pub(crate) fn station_payload(&self, eap: &EapPaths) -> Value {
+    pub(crate) fn station_payload(
+        &self,
+        eap: &EapPaths,
+        options: &ApOptions,
+    ) -> Value {
         let station = &self.station;
         let mut payload = json!({
             "ssid": station.ssid,
             "hidden": station.hidden,
             "expected_bssids": self.bsses.iter().filter_map(|bss| bss.bssid.as_ref()).collect::<Vec<_>>(),
+            "expected": self.expected_metadata(options),
         });
         let object = payload.as_object_mut().expect("station payload object");
         if let Some(password) = station.password {
@@ -233,6 +272,69 @@ impl Case {
             );
         }
         payload
+    }
+
+    fn expected_metadata(&self, options: &ApOptions) -> Value {
+        let primary = self.bsses.first().expect("case has at least one BSS");
+        let channel = options.channel.unwrap_or(self.channel);
+        let hw_mode = options.hw_mode.as_deref().unwrap_or(self.hw_mode);
+        let country = options
+            .country
+            .clone()
+            .or_else(|| self.country.map(str::to_string))
+            .map(|country| country.to_ascii_uppercase());
+        let supported = options
+            .supported_rates
+            .clone()
+            .or_else(|| self.supported_rates.clone())
+            .unwrap_or_else(|| default_supported_rates(hw_mode));
+        let basic = options
+            .basic_rates
+            .clone()
+            .or_else(|| self.basic_rates.clone())
+            .unwrap_or_else(|| default_basic_rates(hw_mode));
+        json!({
+            "frequency_mhz": channel_frequency(channel, hw_mode),
+            "beacon_interval": options.beacon_int.unwrap_or(self.beacon_int),
+            "dtim_period": options.dtim_period.unwrap_or(primary.dtim_period),
+            "supported_rates_100kbps": supported,
+            "basic_rates_100kbps": basic,
+            "wmm": options.wmm.unwrap_or(primary.wmm_enabled),
+            "wmm_uapsd": options.wmm_uapsd.unwrap_or(primary.wmm_uapsd),
+            "hidden": primary.hidden || primary.ignore_broadcast_ssid != 0,
+            "country_code": country,
+        })
+    }
+}
+
+fn hidden_ssid_mode(mode: u8) -> shuli_ap::IgnoreBroadcastSsid {
+    match mode {
+        1 => shuli_ap::IgnoreBroadcastSsid::ZeroLength,
+        2 => shuli_ap::IgnoreBroadcastSsid::ZeroContents,
+        _ => shuli_ap::IgnoreBroadcastSsid::Visible,
+    }
+}
+
+fn default_supported_rates(hw_mode: &str) -> Vec<u16> {
+    match hw_mode {
+        "a" => vec![60, 90, 120, 180, 240, 360, 480, 540],
+        "b" => vec![10, 20, 55, 110],
+        _ => vec![10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540],
+    }
+}
+
+fn default_basic_rates(hw_mode: &str) -> Vec<u16> {
+    match hw_mode {
+        "a" => vec![60, 120, 240],
+        "b" => vec![10, 20],
+        _ => vec![10, 20, 55, 110],
+    }
+}
+
+fn channel_frequency(channel: u32, hw_mode: &str) -> u32 {
+    match hw_mode {
+        "a" => 5000 + 5 * channel,
+        _ => 2407 + 5 * channel,
     }
 }
 
@@ -342,6 +444,32 @@ fn all_cases() -> Vec<Case> {
             enterprise("Wpa3Eap", "required"),
         ),
         named("hidden-wpa2", "hidden WPA2-Personal SSID", hidden_wpa2()),
+        named(
+            "hidden-zero-length",
+            "WPA2-SSID hidden with mode 1",
+            hidden_mode_wpa2(1),
+        ),
+        named(
+            "hidden-zero-contents",
+            "WPA2-SSID hidden with mode 2",
+            hidden_mode_wpa2(2),
+        ),
+        named(
+            "beacon-dtim",
+            "custom beacon interval and DTIM period",
+            beacon_dtim(),
+        ),
+        named(
+            "custom-rates",
+            "custom supported and basic rates",
+            custom_rates(),
+        ),
+        named("wmm", "WMM parameter advertisement", wmm_case()),
+        named(
+            "open-5ghz",
+            "open 5 GHz BSS with regulatory country",
+            open_5ghz(),
+        ),
         named(
             "ft-psk-roam",
             "FT-PSK two-BSS BTM roam",
@@ -464,11 +592,45 @@ fn enterprise(mode: &'static str, pmf: &'static str) -> Case {
 }
 
 fn hidden_wpa2() -> Case {
+    hidden_mode_wpa2(1)
+}
+
+fn hidden_mode_wpa2(mode: u8) -> Case {
     let mut case = psk("Wpa2Psk", "optional", false);
-    case.bsses[0].ssid = "Shuli-TB-Hidden".to_string();
+    case.bsses[0].ssid = format!("Shuli-TB-Hidden-{mode}");
     case.bsses[0].hidden = true;
-    case.station.ssid = "Shuli-TB-Hidden".to_string();
+    case.bsses[0].ignore_broadcast_ssid = mode;
+    case.station.ssid = case.bsses[0].ssid.clone();
     case.station.hidden = true;
+    case
+}
+
+fn beacon_dtim() -> Case {
+    let mut case = open();
+    case.beacon_int = 200;
+    case.bsses[0].dtim_period = 3;
+    case
+}
+
+fn custom_rates() -> Case {
+    let mut case = open();
+    case.supported_rates = Some(vec![10, 20, 60, 120, 240, 540]);
+    case.basic_rates = Some(vec![10, 20, 60]);
+    case
+}
+
+fn wmm_case() -> Case {
+    let mut case = open();
+    case.bsses[0].wmm_enabled = true;
+    case
+}
+
+fn open_5ghz() -> Case {
+    let mut case = open();
+    case.channel = 36;
+    case.hw_mode = "a";
+    case.country = Some("CN");
+    case.ieee80211d = true;
     case
 }
 
@@ -491,6 +653,13 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
     Case {
         name: "",
         description: "",
+        channel: 1,
+        hw_mode: "g",
+        country: None,
+        ieee80211d: false,
+        beacon_int: 100,
+        supported_rates: None,
+        basic_rates: None,
         bsses: vec![
             bss(
                 "Shuli-TB-FT",
@@ -562,6 +731,13 @@ fn single(
     Case {
         name: "",
         description: "",
+        channel: 1,
+        hw_mode: "g",
+        country: None,
+        ieee80211d: false,
+        beacon_int: 100,
+        supported_rates: None,
+        basic_rates: None,
         bsses: vec![bss(
             ssid,
             None,
@@ -597,6 +773,12 @@ fn bss(
         ssid: ssid.to_string(),
         bssid: bssid.map(str::to_string),
         hidden,
+        ignore_broadcast_ssid: u8::from(hidden),
+        dtim_period: 2,
+        wmm_enabled: false,
+        wmm_uapsd: false,
+        max_num_sta: 2007,
+        ap_max_inactivity: 300,
         bss_transition,
         rrm_neighbor_report,
         nas_identifier: nas_identifier.map(str::to_string),
@@ -689,6 +871,28 @@ pub(crate) fn parse_mac(value: &str) -> Option<[u8; 6]> {
 mod tests {
     use super::*;
 
+    fn options() -> ApOptions {
+        ApOptions {
+            listen: "127.0.0.1:12384".parse().unwrap(),
+            iface: None,
+            cases: Vec::new(),
+            channel: None,
+            hw_mode: None,
+            country: None,
+            beacon_int: None,
+            dtim_period: None,
+            supported_rates: None,
+            basic_rates: None,
+            wmm: None,
+            wmm_uapsd: None,
+            max_num_sta: None,
+            ap_max_inactivity: None,
+            timeout_secs: 45,
+            keep_going: true,
+            output_dir: "/tmp/shuli-test".into(),
+        }
+    }
+
     #[test]
     fn matrix_covers_expected_security_modes() {
         let all = all_cases();
@@ -705,6 +909,12 @@ mod tests {
             "wpa3-eap",
             "ft-psk-roam",
             "ft-sae-roam",
+            "open-5ghz",
+            "beacon-dtim",
+            "custom-rates",
+            "wmm",
+            "hidden-zero-length",
+            "hidden-zero-contents",
         ] {
             assert!(names.contains(&expected), "missing case {expected}");
         }
@@ -719,7 +929,7 @@ mod tests {
         let config = case.ap_config(
             "wlan0",
             Some([0x02, 0, 0, 0, 1, 0]),
-            1,
+            &options(),
             Path::new("/tmp/ap.sock"),
             Path::new("/tmp/eap-users"),
             &paths,
@@ -730,6 +940,47 @@ mod tests {
         let ft = radio.bss[0].security.ft.as_ref().expect("FT config");
         assert_eq!(ft.r0kh.len(), 2);
         assert_eq!(ft.r1kh.len(), 2);
+    }
+
+    #[test]
+    fn base_cases_build_hostapd_compatibility_settings() {
+        let paths = eap_paths(Path::new("/repo"));
+        let options = options();
+        for name in ["open-5ghz", "beacon-dtim", "custom-rates", "wmm"] {
+            let case = selected(&[name.to_string()])
+                .expect("select case")
+                .remove(0);
+            let config = case.ap_config(
+                "wlan0",
+                Some([0x02, 0, 0, 0, 1, 0]),
+                &options,
+                Path::new("/tmp/ap.sock"),
+                Path::new("/tmp/eap-users"),
+                &paths,
+            );
+            let radio = &config.radios[0];
+            match name {
+                "open-5ghz" => {
+                    assert_eq!(radio.channel, 36);
+                    assert_eq!(radio.hw_mode, "a");
+                    assert_eq!(radio.country.as_deref(), Some("CN"));
+                    assert!(radio.ieee80211d);
+                }
+                "beacon-dtim" => {
+                    assert_eq!(radio.beacon_int, 200);
+                    assert_eq!(radio.bss[0].dtim_period, 3);
+                }
+                "custom-rates" => {
+                    assert_eq!(
+                        radio.supported_rates,
+                        Some(vec![10, 20, 60, 120, 240, 540])
+                    );
+                    assert_eq!(radio.basic_rates, Some(vec![10, 20, 60]));
+                }
+                "wmm" => assert!(radio.bss[0].wmm_enabled),
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[test]

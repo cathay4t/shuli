@@ -150,6 +150,10 @@ pub(crate) fn set_address(
     )
 }
 
+pub(crate) fn set_country(country: &str) -> Result<(), String> {
+    run("iw", &["reg", "set", country])
+}
+
 pub(crate) fn ping(interface: &str, address: Ipv4Addr) -> Result<(), String> {
     let output = Command::new("ping")
         .args(["-I", interface, "-c", "3", "-W", "1", &address.to_string()])
