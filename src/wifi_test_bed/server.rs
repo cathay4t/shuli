@@ -24,6 +24,16 @@ use crate::{
 const AP_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 188, 1);
 const STA_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 188, 2);
 
+struct BridgeGuard {
+    name: String,
+}
+
+impl Drop for BridgeGuard {
+    fn drop(&mut self) {
+        platform::delete_bridge(&self.name);
+    }
+}
+
 pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     protocol::ensure_dir(&options.output_dir)?;
     let repo = std::env::current_dir().map_err(|error| {
@@ -164,6 +174,19 @@ async fn run_case(
     platform::cleanup_ap_interfaces();
     platform::reset_driver(interface)?;
     platform::prepare_interface(interface, false)?;
+    let bridge = case
+        .bsses
+        .iter()
+        .any(|bss| bss.bridge)
+        .then(|| format!("shtb{}", std::process::id()));
+    let _bridge_guard = if let Some(bridge) = bridge.as_deref() {
+        platform::create_bridge(bridge)?;
+        Some(BridgeGuard {
+            name: bridge.to_string(),
+        })
+    } else {
+        None
+    };
 
     let socket = PathBuf::from(format!(
         "/tmp/wifi_test_bed_{}_{}.sock",
@@ -200,13 +223,17 @@ async fn run_case(
         })?;
         case.configure_psk_file(&mut config, &path);
     }
+    if let Some(bridge) = bridge.as_deref() {
+        case.configure_bridge(&mut config, bridge);
+    }
+    let network_interface = bridge.as_deref().unwrap_or(interface);
     let mut daemon = ApDaemon::start(config).await.map_err(|error| {
         format!("failed to start shuli AP library: {error}")
     })?;
     let daemon_task = tokio::task::spawn_local(async move {
         daemon.run().await.map_err(|error| error.to_string())
     });
-    platform::set_address(interface, AP_IP, 24)?;
+    platform::set_address(network_interface, AP_IP, 24)?;
     sleep(Duration::from_millis(300)).await;
 
     let mut run = protocol::message("run");
@@ -244,7 +271,7 @@ async fn run_case(
         return Err(error);
     }
 
-    if let Err(error) = platform::ping(interface, STA_IP) {
+    if let Err(error) = platform::ping(network_interface, STA_IP) {
         stop_case(connection, &socket, daemon_task).await;
         platform::prepare_interface(interface, false)?;
         return Err(format!("WiFi data path failed: {error}"));
@@ -292,7 +319,7 @@ async fn run_case(
         return Err(error);
     }
     if case.expects_roam
-        && let Err(error) = platform::ping(interface, STA_IP)
+        && let Err(error) = platform::ping(network_interface, STA_IP)
     {
         stop_case(connection, &socket, daemon_task).await;
         platform::prepare_interface(interface, false)?;

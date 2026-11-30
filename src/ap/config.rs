@@ -254,6 +254,9 @@ pub struct BssConfig {
     /// Inactivity timeout in seconds. Zero disables the kernel timer.
     #[serde(default = "default_ap_max_inactivity")]
     pub ap_max_inactivity: u16,
+    /// Linux bridge master to which the AP interface is attached.
+    #[serde(default)]
+    pub bridge: Option<String>,
     /// GTK/IGTK rekey interval in seconds. Zero disables group rekeying.
     #[serde(default = "default_wpa_group_rekey")]
     pub wpa_group_rekey: u32,
@@ -284,6 +287,7 @@ impl BssConfig {
             wmm_uapsd: false,
             max_num_sta: default_max_num_sta(),
             ap_max_inactivity: default_ap_max_inactivity(),
+            bridge: None,
             wpa_group_rekey: default_wpa_group_rekey(),
             wpa_ptk_rekey: 0,
             bss_transition: false,
@@ -650,6 +654,12 @@ impl ApConfig {
                         ),
                     ));
                 }
+                if bss.bridge.as_ref().is_some_and(String::is_empty) {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!("SSID {} has an empty bridge name", bss.ssid),
+                    ));
+                }
                 if let Some(path) = &bss.security.wpa_psk_file {
                     if path.as_os_str().is_empty() {
                         return Err(WifiError::new(
@@ -842,6 +852,7 @@ mod tests {
             wmm_uapsd: false,
             max_num_sta: 2007,
             ap_max_inactivity: 300,
+            bridge: None,
             wpa_group_rekey: default_wpa_group_rekey(),
             wpa_ptk_rekey: 0,
             bss_transition: true,
@@ -1157,6 +1168,29 @@ mod tests {
         config.radios[0].bss[0].security.okc = true;
         assert!(config.validate().is_ok());
         config.radios[0].bss[0].security.mode = SecurityMode::Sae;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn bridge_name_must_not_be_empty() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                ieee80211d: false,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].bridge = Some("br0".to_string());
+        assert!(config.validate().is_ok());
+        config.radios[0].bss[0].bridge = Some(String::new());
         assert!(config.validate().is_err());
     }
 }

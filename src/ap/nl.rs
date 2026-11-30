@@ -346,6 +346,61 @@ fn io_error(what: &str) -> WifiError {
     )
 }
 
+/// Attach an AP interface to a Linux bridge.
+pub(crate) async fn attach_to_bridge(
+    interface: &str,
+    bridge: &str,
+) -> Result<(), WifiError> {
+    use rtnetlink::{LinkUnspec, new_connection};
+
+    if interface == bridge {
+        return Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("interface {interface} cannot be its own bridge"),
+        ));
+    }
+    let (connection, handle, _) = new_connection().map_err(|e| {
+        WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
+    })?;
+    tokio::spawn(connection);
+    let mut bridge_links = handle
+        .link()
+        .get()
+        .match_name(bridge.to_string())
+        .execute();
+    let bridge_link = bridge_links
+        .try_next()
+        .await
+        .map_err(|e| {
+            WifiError::new(
+                ErrorKind::Nl80211,
+                format!("look up bridge {bridge}: {e}"),
+            )
+        })?
+        .ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::InterfaceNotFound,
+                format!("bridge {bridge} not found"),
+            )
+        })?;
+    handle
+        .link()
+        .set(
+            LinkUnspec::new_with_name(interface)
+                .controller(bridge_link.header.index)
+                .down()
+                .build(),
+        )
+        .execute()
+        .await
+        .map_err(|e| {
+            WifiError::new(
+                ErrorKind::Nl80211,
+                format!("attach {interface} to bridge {bridge}: {e}"),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use netlink_packet_core::Nla;

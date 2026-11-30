@@ -41,6 +41,7 @@ pub(crate) struct Bss {
     pub wmm_uapsd: bool,
     pub max_num_sta: u16,
     pub ap_max_inactivity: u16,
+    pub bridge: bool,
     pub wpa_group_rekey: u32,
     pub wpa_ptk_rekey: u32,
     pub bss_transition: bool,
@@ -219,6 +220,7 @@ impl Case {
                     ap_max_inactivity: options
                         .ap_max_inactivity
                         .unwrap_or(bss.ap_max_inactivity),
+                    bridge: None,
                     wpa_group_rekey: bss.wpa_group_rekey,
                     wpa_ptk_rekey: bss.wpa_ptk_rekey,
                     bss_transition: bss.bss_transition,
@@ -300,6 +302,18 @@ impl Case {
             if bss.security.psk_file {
                 config.radios[0].bss[index].security.wpa_psk_file =
                     Some(path.to_path_buf());
+            }
+        }
+    }
+
+    pub(crate) fn configure_bridge(
+        &self,
+        config: &mut ApConfig,
+        bridge: &str,
+    ) {
+        for (index, bss) in self.bsses.iter().enumerate() {
+            if bss.bridge {
+                config.radios[0].bss[index].bridge = Some(bridge.to_string());
             }
         }
     }
@@ -417,6 +431,7 @@ fn all_cases() -> Vec<Case> {
             "WPA2-Personal CCMP, PMF disabled",
             psk("Wpa2Psk", "disabled", false),
         ),
+        named("open-bridge", "open BSS attached to a bridge", bridge()),
         named(
             "wpa2-psk-pmf-optional",
             "WPA2-Personal with optional PMF",
@@ -557,6 +572,14 @@ fn open() -> Case {
         StationSpec::open(),
         false,
     )
+}
+
+fn bridge() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-Bridge".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].bridge = true;
+    case
 }
 
 fn psk(mode: &'static str, pmf: &'static str, ext_key_id: bool) -> Case {
@@ -942,6 +965,7 @@ fn bss(
         wmm_uapsd: false,
         max_num_sta: 2007,
         ap_max_inactivity: 300,
+        bridge: false,
         wpa_group_rekey: 86400,
         wpa_ptk_rekey: 0,
         bss_transition,
@@ -1065,6 +1089,7 @@ mod tests {
         for expected in [
             "open",
             "wpa2-psk",
+            "open-bridge",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",
             "wpa2-psk-file",
@@ -1217,6 +1242,26 @@ mod tests {
         assert_eq!(
             config.radios[0].bss[0].security.wpa_psk_file.as_deref(),
             Some(Path::new("/tmp/psk-file"))
+        );
+    }
+
+    #[test]
+    fn bridge_case_attaches_the_primary_bss() {
+        let case = selected(&["open-bridge".to_string()])
+            .expect("select bridge case")
+            .remove(0);
+        let mut config = case.ap_config(
+            "wlan0",
+            Some([0x02, 0, 0, 0, 1, 0]),
+            &options(),
+            Path::new("/tmp/ap.sock"),
+            Path::new("/tmp/eap-users"),
+            &eap_paths(Path::new("/repo")),
+        );
+        case.configure_bridge(&mut config, "br-test");
+        assert_eq!(
+            config.radios[0].bss[0].bridge.as_deref(),
+            Some("br-test")
         );
     }
 

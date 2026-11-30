@@ -3133,7 +3133,6 @@ async fn prepare_bsses(
                 nl::create_interface(handle, rt.wiphy, &iface, bssid).await?;
             }
             let if_index = nl::if_index(&iface)?;
-            nl::set_link_up(&iface, true)?;
             let bssid = if bssid == [0u8; 6] {
                 nl::interface_mac(&iface)?
             } else {
@@ -3141,6 +3140,10 @@ async fn prepare_bsses(
             };
             (if_index, bssid, true)
         };
+        if let Some(bridge) = bss.bridge.as_deref() {
+            nl::attach_to_bridge(&iface, bridge).await?;
+            log::debug!("attached {iface} to bridge {bridge}");
+        }
         nl::set_link_up(&iface, true)?;
         log::debug!("registering management frames on {iface} ({if_index})");
         register_frames(mgmt_handle, if_index).await.map_err(|e| {

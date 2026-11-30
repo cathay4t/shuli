@@ -150,6 +150,16 @@ pub(crate) fn set_address(
     )
 }
 
+pub(crate) fn create_bridge(name: &str) -> Result<(), String> {
+    let _ = run_optional("ip", &["link", "del", name]);
+    run("ip", &["link", "add", "name", name, "type", "bridge"])?;
+    run("ip", &["link", "set", name, "up"])
+}
+
+pub(crate) fn delete_bridge(name: &str) {
+    let _ = run_optional("ip", &["link", "del", name]);
+}
+
 pub(crate) fn set_country(country: &str) -> Result<(), String> {
     run("iw", &["reg", "set", country])
 }

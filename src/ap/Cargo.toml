@@ -29,6 +29,7 @@ netlink-packet-generic.workspace = true
 genetlink.workspace = true
 netlink-proto.workspace = true
 netlink-sys.workspace = true
+rtnetlink.workspace = true
 serde.workspace = true
 rmsd_yaml.workspace = true
 libc.workspace = true

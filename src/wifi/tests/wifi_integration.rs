@@ -195,6 +195,25 @@ impl WifiTestEnv {
         let socket = PathBuf::from("/tmp/shuli_rs_test_apd.sock");
         let config_path = PathBuf::from("/tmp/shuli_rs_test_apd.yml");
         let _ = std::fs::remove_file(&socket);
+        if let Some(bridge) = config
+            .radios
+            .iter()
+            .flat_map(|radio| &radio.bss)
+            .find_map(|bss| bss.bridge.as_deref())
+        {
+            sh_allow_fail(&format!(
+                "ip netns exec {TEST_NS} ip addr del {AP_IP}/24 dev {AP_NIC}"
+            ));
+            sh_ok(&format!(
+                "ip netns exec {TEST_NS} ip link add name {bridge} type bridge"
+            ));
+            sh_ok(&format!(
+                "ip netns exec {TEST_NS} ip link set {bridge} up"
+            ));
+            sh_ok(&format!(
+                "ip netns exec {TEST_NS} ip addr add {AP_IP}/24 dev {bridge}"
+            ));
+        }
         config.control_socket = Some(socket.clone());
         let yaml = config.to_yaml().expect("serialize AP config");
         std::fs::write(&config_path, yaml).expect("write AP config");
@@ -422,6 +441,12 @@ fn open_ap_config(ssid: &str) -> ApConfig {
             ..Default::default()
         }],
     }
+}
+
+fn bridge_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-BRIDGE");
+    config.radios[0].bss[0].bridge = Some("shulibr0".to_string());
+    config
 }
 
 fn base_compat_ap_config() -> ApConfig {
@@ -1021,6 +1046,50 @@ async fn wifi_client_open_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_bridge_attachment() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_bridge_attachment: test binary not \
+             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
+             plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(bridge_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-BRIDGE", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    let output = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            TEST_NS,
+            "bridge",
+            "link",
+            "show",
+            "dev",
+            AP_NIC,
+        ])
+        .output()
+        .expect("bridge link show");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.contains("master shulibr0"),
+        "AP interface is not attached to the bridge:\n{output}"
+    );
+    ping_ap_via(TEST_NIC);
     client.shutdown().await;
 }
 
