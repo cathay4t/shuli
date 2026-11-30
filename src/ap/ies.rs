@@ -36,8 +36,24 @@ pub(crate) fn ds_ie(channel: u32) -> Vec<u8> {
 }
 
 pub(crate) fn supported_rates_ies() -> Vec<u8> {
-    let mut out = ie(EID_SUPPORTED_RATES, &SUPPORTED_RATES[..8]);
-    out.extend_from_slice(&ie(EID_EXT_SUPPORTED_RATES, &SUPPORTED_RATES[8..]));
+    let mut out = supported_rates_ie();
+    out.extend_from_slice(&extended_supported_rates_ie());
+    out
+}
+
+pub(crate) fn supported_rates_ie() -> Vec<u8> {
+    ie(EID_SUPPORTED_RATES, &SUPPORTED_RATES[..8])
+}
+
+pub(crate) fn extended_supported_rates_ie() -> Vec<u8> {
+    ie(EID_EXT_SUPPORTED_RATES, &SUPPORTED_RATES[8..])
+}
+
+fn beacon_head_ies(channel: u32, ssid: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&ie(EID_SSID, ssid));
+    out.extend_from_slice(&supported_rates_ie());
+    out.extend_from_slice(&ds_ie(channel));
     out
 }
 
@@ -73,11 +89,31 @@ pub(crate) fn beacon_head(
     out.extend_from_slice(&[0u8; 8]); // Timestamp
     out.extend_from_slice(&beacon_interval.to_le_bytes());
     out.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
-    out.extend_from_slice(&if bss.hidden {
-        management_ies_for(bss, channel, &[])
+    let ssid = if bss.hidden {
+        &[][..]
     } else {
-        management_ies(bss, channel)
-    });
+        bss.ssid.as_bytes()
+    };
+    out.extend_from_slice(&beacon_head_ies(channel, ssid));
+    out
+}
+
+/// Beacon elements after the kernel-generated TIM element.
+pub(crate) fn beacon_tail(bss: &BssConfig) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&erp_ie());
+    out.extend_from_slice(&extended_supported_rates_ie());
+    if let Some(rsne) = rsne(bss) {
+        out.extend_from_slice(&rsne);
+    }
+    out.extend_from_slice(&ft_mdie(bss));
+    out.extend_from_slice(&rsnxe(bss));
+    if bss.bss_transition {
+        out.extend_from_slice(&extended_capabilities(true));
+    }
+    if bss.rrm_neighbor_report {
+        out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
+    }
     out
 }
 
@@ -215,9 +251,10 @@ pub(crate) fn management_ies_for(
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
-    out.extend_from_slice(&supported_rates_ies());
+    out.extend_from_slice(&supported_rates_ie());
     out.extend_from_slice(&ds_ie(channel));
     out.extend_from_slice(&erp_ie());
+    out.extend_from_slice(&extended_supported_rates_ie());
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
@@ -285,4 +322,53 @@ pub(crate) fn mgmt_header(
     out.extend_from_slice(&bssid);
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ie_ids(elements: &[u8]) -> Vec<u8> {
+        let mut ids = Vec::new();
+        let mut pos = 0;
+        while pos + 2 <= elements.len() {
+            let len = elements[pos + 1] as usize;
+            let end = pos + 2 + len;
+            assert!(end <= elements.len(), "truncated IE {}", elements[pos]);
+            ids.push(elements[pos]);
+            pos = end;
+        }
+        assert_eq!(pos, elements.len(), "trailing IE bytes");
+        ids
+    }
+
+    #[test]
+    fn beacon_head_stops_before_tim_and_before_tail_elements() {
+        let bss = BssConfig::new("shuli-order");
+        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100);
+        let ies = &head[36..];
+        assert_eq!(
+            ie_ids(ies),
+            vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
+        );
+
+        let tail = beacon_tail(&bss);
+        assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
+    }
+
+    #[test]
+    fn probe_response_uses_standard_element_order() {
+        let bss = BssConfig::new("shuli-order");
+        let body = probe_resp_body(&bss, 1, 100);
+        assert_eq!(
+            ie_ids(&body[12..]),
+            vec![
+                EID_SSID,
+                EID_SUPPORTED_RATES,
+                EID_DS_PARAM,
+                EID_ERP,
+                EID_EXT_SUPPORTED_RATES,
+            ]
+        );
+    }
 }

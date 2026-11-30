@@ -2489,15 +2489,8 @@ async fn start_bss(
 ) -> Result<(), WifiError> {
     let head =
         ies::beacon_head(bss.bssid, &bss.config, bss.channel, BEACON_INTERVAL);
-    let all_ies = ies::management_ies_for(
-        &bss.config,
-        bss.channel,
-        if bss.config.hidden {
-            &[]
-        } else {
-            bss.config.ssid.as_bytes()
-        },
-    );
+    let tail = ies::beacon_tail(&bss.config);
+    let response_ies = ies::management_ies(&bss.config, bss.channel);
     let hidden = if bss.config.hidden {
         wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
     } else {
@@ -2508,16 +2501,16 @@ async fn start_bss(
         .beacon_interval(BEACON_INTERVAL as u32)
         .dtim_period(DTIM_PERIOD)
         .beacon_head(head)
-        .beacon_tail(Vec::new())
+        .beacon_tail(tail)
         .ssid(&bss.config.ssid)
         .hidden_ssid(hidden)
         .privacy(bss.config.security.mode != SecurityMode::Open)
         .auth_type(Nl80211AuthType::OpenSystem)
-        .control_port(netlink_packet_core::EthernetProtocol::Pae)
-        .ie_probe_resp(all_ies.clone())
-        .ie_assoc_resp(all_ies);
+        .ie_probe_resp(response_ies.clone())
+        .ie_assoc_resp(response_ies);
     if bss.config.security.mode != SecurityMode::Open {
         attrs = attrs
+            .control_port(netlink_packet_core::EthernetProtocol::Pae)
             .wpa_versions(Nl80211WpaVersions::WPA2)
             .akm_suites(vec![akm_suite(bss.config.security.mode)])
             .ciphers_pairwise(vec![cipher_suite(
