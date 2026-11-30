@@ -7,7 +7,7 @@ mod ipsec;
 
 use std::{collections::HashMap, path::Path, process::ExitCode};
 
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use tokio::{
     signal,
     signal::unix::{SignalKind, signal as unix_signal},
@@ -108,7 +108,7 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
         )
     })?;
 
-    let mut tasks = futures::stream::FuturesUnordered::new();
+    let mut tasks = futures_util::stream::FuturesUnordered::new();
     if let Some(client) = client {
         let wifi_shutdown_rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(run_wifi_interfaces(

@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use futures::channel::mpsc::UnboundedSender;
+use futures_channel::mpsc::UnboundedSender;
 use tokio::{io::unix::AsyncFd, task::JoinHandle};
 
 use super::WifiEvent;

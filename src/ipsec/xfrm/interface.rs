@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use futures::TryStreamExt;
+use futures_util::TryStreamExt;
 use rtnetlink::{
     LinkXfrm,
     packet_route::link::{

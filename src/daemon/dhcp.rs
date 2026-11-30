@@ -209,7 +209,7 @@ async fn resolve_if_index(
     handle: &rtnetlink::Handle,
     iface_name: &str,
 ) -> Result<u32, WifiError> {
-    use futures::TryStreamExt;
+    use futures_util::TryStreamExt;
     let mut links = handle
         .link()
         .get()

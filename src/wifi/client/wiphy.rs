@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use futures::TryStreamExt;
+use futures_util::TryStreamExt;
 use wl_nl80211::{
     Nl80211Attr, Nl80211Command, Nl80211ExtFeature, Nl80211Handle,
     Nl80211WowlanTriggersSupport,

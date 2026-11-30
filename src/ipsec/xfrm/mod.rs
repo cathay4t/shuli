@@ -15,7 +15,7 @@ use std::{
     collections::HashMap, future::Future, net::IpAddr, pin::Pin, time::Duration,
 };
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use netlink_packet_core::{
     NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST,
     NetlinkMessage, NetlinkPayload,

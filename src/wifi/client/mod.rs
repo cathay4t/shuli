@@ -36,9 +36,9 @@ use crate::{
 
 type Nl80211EventMsg = NetlinkMessage<genetlink::RawGenlMessage>;
 pub(crate) type WifiEventSender =
-    futures::channel::mpsc::UnboundedSender<WifiEvent>;
+    futures_channel::mpsc::UnboundedSender<WifiEvent>;
 pub(crate) type WifiEventReceiver =
-    futures::channel::mpsc::UnboundedReceiver<WifiEvent>;
+    futures_channel::mpsc::UnboundedReceiver<WifiEvent>;
 
 /// One event delivered to a [`WifiIface`].
 ///

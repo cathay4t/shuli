@@ -22,4 +22,3 @@ shuli-ap.workspace = true
 tokio.workspace = true
 log.workspace = true
 env_logger.workspace = true
-futures.workspace = true

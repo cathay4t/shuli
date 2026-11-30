@@ -4,7 +4,7 @@
 
 use std::ffi::CString;
 
-use futures::{TryStream, TryStreamExt};
+use futures_util::{TryStream, TryStreamExt};
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{

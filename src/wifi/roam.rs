@@ -15,7 +15,7 @@
 //!  5. validate the response FTIE MIC and install PTK/GTK/IGTK/BIGTK from the
 //!     FTIE subelements - no 4-way handshake follows.
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use wl_nl80211::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
     Ieee80211ActionFrame, Ieee80211ActionFrameBtmRequest,
@@ -608,7 +608,7 @@ impl WifiIface {
     pub(crate) async fn current_signal_dbm(
         &mut self,
     ) -> Result<Option<i32>, WifiError> {
-        use futures::TryStreamExt;
+        use futures_util::TryStreamExt;
         use wl_nl80211::{
             Nl80211Attr, Nl80211StationHandle, Nl80211StationInfo,
         };

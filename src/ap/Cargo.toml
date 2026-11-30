@@ -18,7 +18,8 @@ shuli-core = { workspace = true, features = ["netlink", "wifi-crypto"] }
 wl-nl80211.workspace = true
 tokio.workspace = true
 log.workspace = true
-futures.workspace = true
+futures-channel.workspace = true
+futures-util.workspace = true
 netlink-packet-core.workspace = true
 netlink-packet-generic.workspace = true
 genetlink.workspace = true

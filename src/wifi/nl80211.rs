@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use futures::{TryStream, TryStreamExt};
+use futures_util::{TryStream, TryStreamExt};
 use netlink_packet_core::{
     DefaultNla, EthernetProtocol, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage,
     NetlinkPayload, Parseable,

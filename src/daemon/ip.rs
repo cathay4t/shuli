@@ -48,7 +48,7 @@ async fn resolve_if_index(
     handle: &rtnetlink::Handle,
     iface_name: &str,
 ) -> Result<u32, WifiError> {
-    use futures::TryStreamExt;
+    use futures_util::TryStreamExt;
     let mut links = handle
         .link()
         .get()
@@ -249,7 +249,7 @@ pub(crate) async fn add_default_route(
 async fn current_default_routes(
     handle: &rtnetlink::Handle,
 ) -> Result<Vec<(IpAddr, Option<u32>, u32)>, WifiError> {
-    use futures::TryStreamExt;
+    use futures_util::TryStreamExt;
     use rtnetlink::packet_route::route::{
         RouteAddress, RouteAttribute, RouteMessage, RouteType,
     };

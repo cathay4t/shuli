@@ -4,7 +4,8 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
-use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
+use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::StreamExt;
 use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use shuli_core::{

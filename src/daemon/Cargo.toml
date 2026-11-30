@@ -23,5 +23,5 @@ env_logger.workspace = true
 serde.workspace = true
 rmsd_yaml.workspace = true
 rtnetlink.workspace = true
-futures.workspace = true
+futures-util.workspace = true
 mozim.workspace = true

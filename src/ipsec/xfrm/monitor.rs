@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use netlink_packet_core::NetlinkPayload;
 use netlink_packet_xfrm::{XfrmMessage, constants::AF_INET};
 use netlink_sys::{AsyncSocket, TokioSocket};
@@ -39,7 +39,7 @@ pub enum XfrmEvent {
 }
 
 pub(crate) struct XfrmMonitor {
-    messages: futures::channel::mpsc::UnboundedReceiver<(
+    messages: futures_channel::mpsc::UnboundedReceiver<(
         netlink_packet_core::NetlinkMessage<XfrmMessage>,
         netlink_proto::sys::SocketAddr,
     )>,

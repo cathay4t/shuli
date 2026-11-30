@@ -5,7 +5,8 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
 };
 
-use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
+use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::StreamExt;
 use netlink_packet_core::NetlinkPayload;
 use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
 use wl_nl80211::{
@@ -90,7 +91,7 @@ impl WifiClient {
             Arc::new(RwLock::new(HashMap::new()));
         let (resume_tx, resume_rx) = tokio::sync::watch::channel(0u64);
         for config in configs {
-            let (event_tx, event_rx) = futures::channel::mpsc::unbounded();
+            let (event_tx, event_rx) = futures_channel::mpsc::unbounded();
             let nl = ShuliNl80211Connection::from_handle(
                 handle.clone(),
                 &config.iface_name,
@@ -152,7 +153,7 @@ impl WifiClient {
                 ),
             ));
         }
-        let (event_tx, event_rx) = futures::channel::mpsc::unbounded();
+        let (event_tx, event_rx) = futures_channel::mpsc::unbounded();
         let nl = ShuliNl80211Connection::from_handle(
             self.handle.clone(),
             &config.iface_name,
@@ -236,7 +237,7 @@ impl WifiClient {
         }
         type IfaceRunFuture<'a> = std::pin::Pin<
             Box<
-                dyn futures::Future<Output = Result<WifiIfaceState, WifiError>>
+                dyn std::future::Future<Output = Result<WifiIfaceState, WifiError>>
                     + Send
                     + 'a,
             >,
@@ -260,7 +261,7 @@ impl WifiClient {
             }));
         }
         let (result, _index, _remaining) =
-            futures::future::select_all(futures).await;
+            futures_util::future::select_all(futures).await;
         result
     }
 
