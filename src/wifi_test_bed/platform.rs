@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    fs,
+    net::Ipv4Addr,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(crate) fn detect_interface(role: &str) -> Result<String, String> {
+    let mut interfaces = Vec::new();
+    let entries = fs::read_dir("/sys/class/net").map_err(|error| {
+        format!("failed to list network interfaces: {error}")
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!("failed to read network interface entry: {error}")
+        })?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !path.join("device").exists() || !path.join("phy80211").exists() {
+            continue;
+        }
+        if name.starts_with("shuli_")
+            || name.starts_with("test-")
+            || name.starts_with("test_")
+            || name.starts_with("p2p-")
+        {
+            continue;
+        }
+        interfaces.push(name);
+    }
+    match interfaces.as_slice() {
+        [interface] => Ok(interface.clone()),
+        [] => Err(format!(
+            "no physical WiFi interface found for {role}; use --iface"
+        )),
+        _ => Err(format!(
+            "multiple physical WiFi interfaces found for {role} ({}); use \
+             --iface",
+            interfaces.join(", ")
+        )),
+    }
+}
+
+pub(crate) fn prepare_interface(
+    interface: &str,
+    bring_up: bool,
+) -> Result<(), String> {
+    unmanage(interface);
+    run_optional("rfkill", &["unblock", "wifi"])?;
+    run("ip", &["link", "set", interface, "down"])?;
+    run_optional("iw", &["dev", interface, "set", "type", "managed"])?;
+    run_optional("ip", &["addr", "flush", "dev", interface])?;
+    if bring_up {
+        run("ip", &["link", "set", interface, "up"])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cleanup_ap_interfaces() {
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("shuli_") || name.starts_with("wifi_test_ap") {
+                let _ = run_optional("iw", &["dev", &name, "del"]);
+            }
+        }
+    }
+}
+
+pub(crate) fn phy_name(interface: &str) -> Result<String, String> {
+    std::fs::read_to_string(format!("/sys/class/net/{interface}/phy80211/name"))
+        .map(|value| value.trim().to_string())
+        .map_err(|error| {
+            format!("failed to determine phy for {interface}: {error}")
+        })
+}
+
+pub(crate) fn mac_address(interface: &str) -> Result<[u8; 6], String> {
+    let text =
+        std::fs::read_to_string(format!("/sys/class/net/{interface}/address"))
+            .map_err(|error| {
+                format!("failed to read MAC address of {interface}: {error}")
+            })?;
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() != 6 {
+        return Err(format!("invalid MAC address on {interface}: {text}"));
+    }
+    let mut mac = [0u8; 6];
+    for (index, part) in parts.iter().enumerate() {
+        mac[index] = u8::from_str_radix(part, 16).map_err(|error| {
+            format!("invalid MAC address on {interface}: {error}")
+        })?;
+    }
+    Ok(mac)
+}
+
+pub(crate) fn reset_driver(interface: &str) -> Result<(), String> {
+    let driver_path =
+        fs::canonicalize(format!("/sys/class/net/{interface}/device/driver"))
+            .map_err(|error| {
+            format!("failed to find driver for {interface}: {error}")
+        })?;
+    let driver = driver_path
+        .file_name()
+        .ok_or_else(|| {
+            format!("invalid driver path {}", driver_path.display())
+        })?
+        .to_string_lossy()
+        .to_string();
+    let unloaded = Command::new("modprobe")
+        .args(["-r", &driver])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("failed to unload {driver}: {error}"))?
+        .success();
+    if !unloaded {
+        return Err(format!("failed to unload WiFi driver {driver}"));
+    }
+    let loaded = Command::new("modprobe")
+        .arg(&driver)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("failed to load {driver}: {error}"))?
+        .success();
+    if !loaded {
+        return Err(format!("failed to load WiFi driver {driver}"));
+    }
+    wait_interface(interface)
+}
+
+pub(crate) fn set_address(
+    interface: &str,
+    address: Ipv4Addr,
+    prefix: u8,
+) -> Result<(), String> {
+    run(
+        "ip",
+        &[
+            "addr",
+            "replace",
+            &format!("{address}/{prefix}"),
+            "dev",
+            interface,
+        ],
+    )
+}
+
+pub(crate) fn ping(interface: &str, address: Ipv4Addr) -> Result<(), String> {
+    let output = Command::new("ping")
+        .args(["-I", interface, "-c", "3", "-W", "1", &address.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("failed to run ping: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "ping to {address} failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+pub(crate) fn wait_interface(interface: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if fs::metadata(format!("/sys/class/net/{interface}")).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!("interface {interface} did not appear"))
+}
+
+fn unmanage(interface: &str) {
+    let _ =
+        run_optional("nmcli", &["device", "set", interface, "managed", "no"]);
+}
+
+fn run(program: &str, args: &[&str]) -> Result<(), String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("failed to run {program}: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{program} {} failed with {}:\n{}{}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+fn run_optional(program: &str, args: &[&str]) -> Result<(), String> {
+    if Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+    {
+        Ok(())
+    } else {
+        Err(format!("{program} {} did not run", args.join(" ")))
+    }
+}

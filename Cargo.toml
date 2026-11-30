@@ -8,6 +8,7 @@ members = [
     "src/daemon",
     "src/ap",
     "src/apd",
+    "src/wifi_test_bed",
 ]
 
 [workspace.package]

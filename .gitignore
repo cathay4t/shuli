@@ -3,3 +3,5 @@ Cargo.lock
 AGENTS.md
 __pycache__/
 .pytest_cache/
+.wifi-test-bed/
+.wifi_test_bed/

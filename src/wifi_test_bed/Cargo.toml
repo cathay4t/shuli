@@ -1,0 +1,22 @@
+[package]
+name = "wifi-test-bed"
+description = "Two-host WiFi integration test bed for shuli-apd and shuli-wifi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wifi_test_bed"
+path = "main.rs"
+
+[dependencies]
+shuli-ap.workspace = true
+shuli-wifi.workspace = true
+tokio.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde_json.workspace = true
+libc.workspace = true

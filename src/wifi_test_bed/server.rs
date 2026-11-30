@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    fs::File,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use shuli_ap::{ApControlClient, ApControlRequest, ApDaemon};
+use tokio::{
+    net::TcpListener,
+    time::{sleep, timeout},
+};
+
+use crate::{
+    cases::{self, Case, EAP_USER_FILE, EapPaths},
+    cli::ApOptions,
+    platform,
+    protocol::{self, Connection, PROTOCOL_VERSION},
+};
+
+const AP_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 188, 1);
+const STA_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 188, 2);
+
+pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
+    protocol::ensure_dir(&options.output_dir)?;
+    let repo = std::env::current_dir().map_err(|error| {
+        format!("cannot determine repository path: {error}")
+    })?;
+    init_logger(&options.output_dir.join("ap-host.log"))?;
+    let interface = match options.iface.clone() {
+        Some(interface) => interface,
+        None => platform::detect_interface("AP")?,
+    };
+    platform::reset_driver(&interface)?;
+    let phy = platform::phy_name(&interface)?;
+    let primary_bssid = platform::mac_address(&interface)?;
+    let all_cases = cases::selected(&options.cases)?;
+    let eap = cases::eap_paths(&repo);
+    std::fs::write(
+        options.output_dir.join(EAP_USER_FILE),
+        cases::eap_user_contents(),
+    )
+    .map_err(|error| format!("failed to write EAP user file: {error}"))?;
+
+    platform::cleanup_ap_interfaces();
+    platform::prepare_interface(&interface, false)?;
+
+    let listener =
+        TcpListener::bind(options.listen).await.map_err(|error| {
+            format!("failed to listen on {}: {error}", options.listen)
+        })?;
+    println!(
+        "wifi_test_bed AP ready: listen={} iface={interface} phy={phy} \
+         cases={}",
+        options.listen,
+        all_cases.len()
+    );
+
+    let (stream, _) = listener
+        .accept()
+        .await
+        .map_err(|error| format!("failed to accept station: {error}"))?;
+    let mut connection = Connection::new(stream)
+        .map_err(|error| format!("failed to initialize connection: {error}"))?;
+    let hello = connection.recv().await?;
+    if protocol::field_str(&hello, "type") != Some("hello") {
+        return Err("station did not send a hello message".to_string());
+    }
+    if protocol::field_u64(&hello, "version") != Some(PROTOCOL_VERSION) {
+        return Err("station protocol version mismatch".to_string());
+    }
+    let station_interface =
+        protocol::field_str(&hello, "iface").unwrap_or("unknown");
+    println!(
+        "station connected: peer={} iface={station_interface}",
+        connection.peer()
+    );
+    let mut ready = protocol::message("ready");
+    ready.insert("version".to_string(), json!(PROTOCOL_VERSION));
+    ready.insert(
+        "output_dir".to_string(),
+        json!(options.output_dir.display().to_string()),
+    );
+    ready.insert("repo".to_string(), json!(repo.display().to_string()));
+    connection
+        .send(Value::Object(ready))
+        .await
+        .map_err(|error| format!("failed to send ready message: {error}"))?;
+
+    let mut results = Vec::new();
+    for case in all_cases {
+        println!("\n[{}] {}", case.name, case.description);
+        let started = Instant::now();
+        let result = run_case(
+            &mut connection,
+            &options,
+            &interface,
+            primary_bssid,
+            &repo,
+            &eap,
+            &case,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        match result {
+            Ok(detail) => {
+                println!("  PASS ({:.2}s) {detail}", elapsed.as_secs_f64());
+                results.push(json!({
+                    "case": case.name,
+                    "result": "pass",
+                    "seconds": elapsed.as_secs_f64(),
+                    "detail": detail,
+                }));
+            }
+            Err(error) => {
+                println!("  FAIL ({:.2}s) {error}", elapsed.as_secs_f64());
+                results.push(json!({
+                    "case": case.name,
+                    "result": "fail",
+                    "seconds": elapsed.as_secs_f64(),
+                    "detail": error,
+                }));
+                if !options.keep_going {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut done = protocol::message("done");
+    done.insert("results".to_string(), Value::Array(results.clone()));
+    let _ = connection.send(Value::Object(done)).await;
+    write_summary(&options.output_dir, &results)?;
+    platform::prepare_interface(&interface, false)?;
+    println!("\nRun directory: {}", options.output_dir.display());
+    if results.iter().any(|result| result["result"] == "fail") {
+        Err("one or more WiFi test cases failed".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+async fn run_case(
+    connection: &mut Connection,
+    options: &ApOptions,
+    interface: &str,
+    primary_bssid: [u8; 6],
+    repo: &Path,
+    eap: &EapPaths,
+    case: &Case,
+) -> Result<String, String> {
+    let case_dir = options.output_dir.join(case.name);
+    protocol::ensure_dir(&case_dir)?;
+    let events_path = case_dir.join("station-events.jsonl");
+    let _ = std::fs::remove_file(&events_path);
+    platform::cleanup_ap_interfaces();
+    platform::prepare_interface(interface, false)?;
+
+    let socket = PathBuf::from(format!(
+        "/tmp/wifi_test_bed_{}_{}.sock",
+        std::process::id(),
+        case.name
+    ));
+    let _ = std::fs::remove_file(&socket);
+    let config = case.ap_config(
+        interface,
+        Some(primary_bssid),
+        options.channel,
+        &socket,
+        &options.output_dir.join(EAP_USER_FILE),
+        eap,
+    );
+    let mut daemon = ApDaemon::start(config).await.map_err(|error| {
+        format!("failed to start shuli AP library: {error}")
+    })?;
+    let daemon_task = tokio::task::spawn_local(async move {
+        daemon.run().await.map_err(|error| error.to_string())
+    });
+    platform::set_address(interface, AP_IP, 24)?;
+    sleep(Duration::from_millis(300)).await;
+
+    let mut run = protocol::message("run");
+    run.insert("case".to_string(), json!(case.name));
+    run.insert(
+        "case_dir".to_string(),
+        json!(case_dir.display().to_string()),
+    );
+    run.insert("channel".to_string(), json!(options.channel));
+    run.insert("ap_ip".to_string(), json!(AP_IP.to_string()));
+    run.insert("sta_ip".to_string(), json!(STA_IP.to_string()));
+    run.insert("timeout_secs".to_string(), json!(options.timeout_secs));
+    run.insert("station".to_string(), case.station_payload(eap));
+    connection
+        .send(Value::Object(run))
+        .await
+        .map_err(|error| format!("failed to send run command: {error}"))?;
+
+    let wait = Duration::from_secs(options.timeout_secs);
+    let data_ready =
+        wait_for_state(connection, case.name, "data_ready", wait, &events_path)
+            .await;
+    if let Err(error) = data_ready {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(error);
+    }
+
+    if let Err(error) = platform::ping(interface, STA_IP) {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(format!("WiFi data path failed: {error}"));
+    }
+
+    let roam_detail = if case.expects_roam {
+        match run_btm_roam(
+            connection,
+            &socket,
+            case,
+            &events_path,
+            options.channel,
+        )
+        .await
+        {
+            Ok(target) => Some(format!("roamed to {target}")),
+            Err(error) => {
+                stop_case(connection, &socket, daemon_task).await;
+                platform::prepare_interface(interface, false)?;
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+
+    stop_case(connection, &socket, daemon_task).await;
+    platform::prepare_interface(interface, false)?;
+    let _ = repo;
+    Ok(match roam_detail {
+        Some(detail) => format!("connected, pinged {STA_IP}, {detail}"),
+        None => format!("connected and pinged {STA_IP}"),
+    })
+}
+
+async fn wait_for_state(
+    connection: &mut Connection,
+    case: &str,
+    wanted: &str,
+    duration: Duration,
+    events_path: &Path,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + duration;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "timed out waiting for station state {wanted}"
+            ));
+        }
+        let message =
+            timeout(remaining, connection.recv()).await.map_err(|_| {
+                format!("timed out waiting for station state {wanted}")
+            })??;
+        protocol::json_lines(events_path, &message);
+        match protocol::field_str(&message, "type") {
+            Some("status")
+                if protocol::field_str(&message, "state") == Some(wanted) =>
+            {
+                return Ok(message);
+            }
+            Some("error")
+                if protocol::field_str(&message, "case") == Some(case) =>
+            {
+                return Err(protocol::field_str(&message, "error")
+                    .unwrap_or("station reported an error")
+                    .to_string());
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn run_btm_roam(
+    connection: &mut Connection,
+    socket: &Path,
+    case: &Case,
+    events_path: &Path,
+    channel: u32,
+) -> Result<String, String> {
+    let first = get_station_status(connection, events_path).await?;
+    let station_mac = protocol::field_str(&first, "iface_mac")
+        .and_then(cases::parse_mac)
+        .ok_or_else(|| {
+            "station did not report a valid interface MAC".to_string()
+        })?;
+    let current = protocol::field_str(&first, "bssid")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let target = case
+        .bsses
+        .iter()
+        .filter_map(|bss| bss.bssid.as_deref())
+        .find(|bssid| !bssid.eq_ignore_ascii_case(&current))
+        .ok_or_else(|| "no alternate FT BSSID configured".to_string())?
+        .to_string();
+
+    let mut client = ApControlClient::connect(socket)
+        .await
+        .map_err(|error| format!("failed to connect AP control: {error}"))?;
+    let response = client
+        .request(&ApControlRequest::BssTmReq {
+            mac: station_mac,
+            args: vec![
+                "pref=1".to_string(),
+                format!("neighbor={target},0,81,{channel},7"),
+            ],
+        })
+        .await
+        .map_err(|error| format!("failed to send BTM request: {error}"))?;
+    if !response.ok {
+        return Err(format!("BTM request rejected: {}", response.message));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if Instant::now() >= deadline {
+            return Err(format!("station did not roam to {target}"));
+        }
+        let status = get_station_status(connection, events_path).await?;
+        if protocol::field_str(&status, "bssid")
+            .is_some_and(|bssid| bssid.eq_ignore_ascii_case(&target))
+        {
+            return Ok(target);
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn get_station_status(
+    connection: &mut Connection,
+    events_path: &Path,
+) -> Result<Value, String> {
+    connection
+        .send(Value::Object(protocol::message("get_status")))
+        .await
+        .map_err(|error| {
+            format!("failed to request station status: {error}")
+        })?;
+    loop {
+        let message = timeout(Duration::from_secs(5), connection.recv())
+            .await
+            .map_err(|_| {
+                "timed out waiting for station status".to_string()
+            })??;
+        protocol::json_lines(events_path, &message);
+        if protocol::field_str(&message, "type") == Some("status") {
+            return Ok(message);
+        }
+        if protocol::field_str(&message, "type") == Some("error") {
+            return Err(protocol::field_str(&message, "error")
+                .unwrap_or("station error")
+                .to_string());
+        }
+    }
+}
+
+async fn stop_case(
+    connection: &mut Connection,
+    socket: &Path,
+    daemon_task: tokio::task::JoinHandle<Result<(), String>>,
+) {
+    let mut stop = protocol::message("stop");
+    stop.insert("type".to_string(), json!("stop"));
+    let _ = connection.send(Value::Object(stop)).await;
+    let _ = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(message) = connection.recv().await {
+                if protocol::field_str(&message, "type") == Some("stopped") {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+    })
+    .await;
+
+    if let Ok(mut client) = ApControlClient::connect(socket).await {
+        let _ = client.request(&ApControlRequest::Stop).await;
+    }
+    let _ = timeout(Duration::from_secs(5), daemon_task).await;
+}
+
+fn init_logger(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!("failed to create log directory: {error}")
+        })?;
+    }
+    let file = File::create(path).map_err(|error| {
+        format!("failed to create {}: {error}", path.display())
+    })?;
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("debug"),
+    )
+    .target(env_logger::Target::Pipe(Box::new(file)))
+    .try_init();
+    Ok(())
+}
+
+fn write_summary(output_dir: &Path, results: &[Value]) -> Result<(), String> {
+    let path = output_dir.join("summary.json");
+    let text = serde_json::to_string_pretty(results)
+        .map_err(|error| format!("failed to serialize summary: {error}"))?;
+    std::fs::write(&path, text)
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))
+}

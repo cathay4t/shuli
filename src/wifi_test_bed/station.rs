@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    fs::File,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Map, Value, json};
+use shuli_wifi::{
+    EapConfig, NetworkConfig, SaePwe as StaSaePwe, WifiClient, WifiConfig,
+    WifiState,
+};
+use tokio::net::TcpStream;
+
+use crate::{
+    cli::StOptions,
+    platform,
+    protocol::{self, Connection, PROTOCOL_VERSION},
+};
+
+pub(crate) async fn run(options: StOptions) -> Result<(), String> {
+    let interface = match options.iface {
+        Some(interface) => interface,
+        None => platform::detect_interface("station")?,
+    };
+    platform::reset_driver(&interface)?;
+    let stream =
+        TcpStream::connect(options.connect).await.map_err(|error| {
+            format!("failed to connect to {}: {error}", options.connect)
+        })?;
+    let mut connection = Connection::new(stream)
+        .map_err(|error| format!("failed to initialize connection: {error}"))?;
+    let mut hello = protocol::message("hello");
+    hello.insert("version".to_string(), json!(PROTOCOL_VERSION));
+    hello.insert("iface".to_string(), json!(interface));
+    connection
+        .send(Value::Object(hello))
+        .await
+        .map_err(|error| format!("failed to send hello: {error}"))?;
+
+    let ready = connection.recv().await?;
+    if protocol::field_str(&ready, "type") != Some("ready") {
+        return Err("AP did not send a ready message".to_string());
+    }
+    if protocol::field_u64(&ready, "version") != Some(PROTOCOL_VERSION) {
+        return Err("AP protocol version mismatch".to_string());
+    }
+    let output_dir = PathBuf::from(
+        protocol::field_str(&ready, "output_dir")
+            .ok_or_else(|| "AP did not send an output directory".to_string())?,
+    );
+    init_logger(&output_dir.join("st-host.log"))?;
+    println!(
+        "wifi_test_bed station connected: iface={interface} logs={}",
+        output_dir.display()
+    );
+
+    loop {
+        let message = connection.recv().await?;
+        match protocol::field_str(&message, "type") {
+            Some("run") => {
+                let case = protocol::field_str(&message, "case")
+                    .unwrap_or("unknown")
+                    .to_string();
+                println!("[{case}] running station case");
+                if let Err(error) =
+                    run_case(&mut connection, &interface, &message).await
+                {
+                    let _ = connection
+                        .send(protocol::error(&case, error.clone()))
+                        .await;
+                    eprintln!("[{case}] {error}");
+                }
+            }
+            Some("stop") => {
+                connection
+                    .send(Value::Object(protocol::message("stopped")))
+                    .await
+                    .map_err(|error| {
+                        format!("failed to acknowledge stop: {error}")
+                    })?;
+            }
+            Some("done") => break,
+            Some(other) => {
+                return Err(format!("unexpected AP command {other}"));
+            }
+            None => return Err("AP sent a message without type".to_string()),
+        }
+    }
+    platform::prepare_interface(&interface, true)?;
+    println!("wifi_test_bed station finished");
+    Ok(())
+}
+
+async fn run_case(
+    connection: &mut Connection,
+    interface: &str,
+    message: &Value,
+) -> Result<(), String> {
+    let case = protocol::field_str(message, "case").unwrap_or("unknown");
+    let case_dir = PathBuf::from(
+        protocol::field_str(message, "case_dir")
+            .ok_or_else(|| "run message has no case_dir".to_string())?,
+    );
+    protocol::ensure_dir(&case_dir)?;
+    let station = protocol::field_value(message, "station")
+        .ok_or_else(|| "run message has no station config".to_string())?;
+    let ssid = protocol::field_str(station, "ssid")
+        .ok_or_else(|| "station config has no SSID".to_string())?;
+    let sta_ip = protocol::field_str(message, "sta_ip")
+        .unwrap_or("192.168.188.2")
+        .parse::<Ipv4Addr>()
+        .map_err(|error| format!("invalid station IP: {error}"))?;
+    let wait_secs = protocol::field_u64(message, "timeout_secs").unwrap_or(45);
+
+    platform::prepare_interface(interface, true)?;
+    let config = station_config(interface, station);
+    let mut client = WifiClient::init(vec![config])
+        .await
+        .map_err(|error| format!("failed to initialize shuli-wifi: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(wait_secs);
+    let mut data_ready = false;
+
+    loop {
+        if Instant::now() >= deadline {
+            client.shutdown().await;
+            platform::prepare_interface(interface, true)?;
+            return Err(format!(
+                "station did not connect within {wait_secs} seconds"
+            ));
+        }
+        tokio::select! {
+            message = connection.recv() => {
+                let message = message?;
+                match protocol::field_str(&message, "type") {
+                    Some("stop") => {
+                        client.shutdown().await;
+                        platform::prepare_interface(interface, true)?;
+                        connection
+                            .send(Value::Object(protocol::message("stopped")))
+                            .await
+                            .map_err(|error| {
+                                format!("failed to acknowledge stop: {error}")
+                            })?;
+                        return Ok(());
+                    }
+                    Some("get_status") => {
+                        send_status(connection, case, interface, &client).await?;
+                    }
+                    Some(other) => {
+                        return Err(format!(
+                            "unexpected AP command while running {case}: {other}"
+                        ));
+                    }
+                    None => {
+                        return Err("AP sent a message without type".to_string());
+                    }
+                }
+            }
+            result = client.run() => {
+                match result {
+                    Ok(state) => {
+                        match state.state {
+                            WifiState::ConnectedWithoutOffloadRekey
+                            | WifiState::ConnectedWithOffloadRekey => {
+                                if !data_ready {
+                                    platform::set_address(interface, sta_ip, 24)?;
+                                    send_status(
+                                        connection,
+                                        case,
+                                        interface,
+                                        &client,
+                                    )
+                                    .await?;
+                                    data_ready = true;
+                                    println!("[{case}] connected to {ssid}");
+                                }
+                            }
+                            WifiState::FailedAuthentication => {
+                                data_ready = false;
+                            }
+                            WifiState::Failed => {
+                                data_ready = false;
+                            }
+                            _ => {
+                                if !data_ready {
+                                    let mut extra = Map::new();
+                                    extra.insert(
+                                        "wifi_state".to_string(),
+                                        json!(format!("{:?}", state.state)),
+                                    );
+                                    connection
+                                        .send(protocol::status(
+                                            case,
+                                            "progress",
+                                            extra,
+                                        ))
+                                        .await
+                                        .map_err(|error| {
+                                            format!(
+                                                "failed to send progress: {error}"
+                                            )
+                                        })?;
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let mut extra = Map::new();
+                        extra.insert(
+                            "wifi_state".to_string(),
+                            json!("error"),
+                        );
+                        extra.insert(
+                            "error".to_string(),
+                            json!(error.to_string()),
+                        );
+                        connection
+                            .send(protocol::status(case, "progress", extra))
+                            .await
+                            .map_err(|send_error| {
+                                format!(
+                                    "station error: {error}; \
+                                     failed to report it: {send_error}"
+                                )
+                            })?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn send_status(
+    connection: &mut Connection,
+    case: &str,
+    interface: &str,
+    client: &WifiClient,
+) -> Result<(), String> {
+    let mut extra = Map::new();
+    extra.insert("ssid".to_string(), json!(client.current_ssid(interface)));
+    extra.insert(
+        "bssid".to_string(),
+        json!(client.current_bssid(interface).map(format_mac)),
+    );
+    extra.insert("iface_mac".to_string(), json!(read_mac(interface)?));
+    connection
+        .send(protocol::status(case, "data_ready", extra))
+        .await
+        .map_err(|error| format!("failed to send station status: {error}"))
+}
+
+fn station_config(interface: &str, station: &Value) -> WifiConfig {
+    let ssid = protocol::field_str(station, "ssid").expect("validated SSID");
+    let mut config = WifiConfig::new(interface);
+    let mut network = NetworkConfig::new(ssid);
+    if let Some(password) = protocol::field_str(station, "password") {
+        network.set_password(password);
+    }
+    network.hidden = protocol::field_bool(station, "hidden");
+    network.roaming = false;
+    network.ext_key_id = protocol::field_bool(station, "ext_key_id");
+    network.sae_pwe = match protocol::field_str(station, "sae_pwe") {
+        Some("h2e") => StaSaePwe::H2E,
+        Some("hnp") => StaSaePwe::HnP,
+        _ => StaSaePwe::Auto,
+    };
+    network.sae_password_id =
+        protocol::field_str(station, "sae_password_id").map(str::to_string);
+    if let Some(eap) = protocol::field_value(station, "eap") {
+        let mut config = EapConfig::default();
+        config.identity = protocol::field_str(eap, "identity")
+            .unwrap_or("shuli-test")
+            .to_string();
+        config.ca_cert = path_field(eap, "ca_cert");
+        config.client_cert = path_field(eap, "client_cert");
+        config.client_key = path_field(eap, "client_key");
+        network.eap = Some(config);
+    }
+    config.networks.push(network);
+    config
+}
+
+fn path_field(value: &Value, name: &str) -> Option<PathBuf> {
+    protocol::field_str(value, name).map(PathBuf::from)
+}
+
+fn read_mac(interface: &str) -> Result<String, String> {
+    std::fs::read_to_string(format!("/sys/class/net/{interface}/address"))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .map_err(|error| {
+            format!("failed to read MAC address of {interface}: {error}")
+        })
+}
+
+fn format_mac(mac: [u8; 6]) -> String {
+    mac.iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn init_logger(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!("failed to create log directory: {error}")
+        })?;
+    }
+    let file = File::create(path).map_err(|error| {
+        format!("failed to create {}: {error}", path.display())
+    })?;
+    let _ = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("debug"),
+    )
+    .target(env_logger::Target::Pipe(Box::new(file)))
+    .try_init();
+    Ok(())
+}
