@@ -173,11 +173,11 @@ pub(crate) fn set_link_up(name: &str, up: bool) -> Result<(), WifiError> {
         return Err(e);
     }
     let flags = unsafe { ifr.ifr_ifru.ifru_flags } as i32;
-    let new_flags = if up {
-        flags | libc::IFF_UP as i32
-    } else {
-        flags & !(libc::IFF_UP as i32)
-    };
+    let new_flags = desired_link_flags(flags, up);
+    if new_flags == flags {
+        unsafe { libc::close(fd) };
+        return Ok(());
+    }
     ifr.ifr_ifru.ifru_flags = new_flags as libc::c_short;
     let rc = unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS, &ifr) };
     unsafe { libc::close(fd) };
@@ -187,11 +187,33 @@ pub(crate) fn set_link_up(name: &str, up: bool) -> Result<(), WifiError> {
     Ok(())
 }
 
+fn desired_link_flags(flags: i32, up: bool) -> i32 {
+    if up {
+        flags | libc::IFF_UP as i32
+    } else {
+        flags & !(libc::IFF_UP as i32)
+    }
+}
+
 fn io_error(what: &str) -> WifiError {
     WifiError::new(
         ErrorKind::Io,
         format!("{what}: {}", std::io::Error::last_os_error()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desired_link_flags;
+
+    #[test]
+    fn link_up_change_preserves_other_flags() {
+        let original = libc::IFF_BROADCAST as i32 | libc::IFF_MULTICAST as i32;
+        let up = desired_link_flags(original, true);
+        assert_ne!(up, original);
+        assert_eq!(desired_link_flags(up, true), up);
+        assert_eq!(desired_link_flags(up, false), original);
+    }
 }
 
 /// Create an AP-mode interface on `wiphy`.
