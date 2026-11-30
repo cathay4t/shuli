@@ -928,6 +928,7 @@ impl WifiIface {
             );
             let bss_security =
                 detect_security_with_privacy(ies, extract_privacy(bss));
+            let beacon_ies = extract_beacon_ies(bss).unwrap_or(ies);
             let (supported_rates_100kbps, basic_rates_100kbps) =
                 extract_rates(ies);
             let wmm_qos = extract_wmm(ies);
@@ -986,7 +987,7 @@ impl WifiIface {
                     mdie: bss_security.mdie,
                     hidden: beacon_is_hidden(bss),
                     beacon_interval: extract_beacon_interval(bss),
-                    dtim_period: extract_dtim_period(ies),
+                    dtim_period: extract_dtim_period(beacon_ies),
                     supported_rates_100kbps,
                     basic_rates_100kbps,
                     wmm: wmm_qos.is_some(),
@@ -1434,6 +1435,7 @@ pub(crate) fn scan_results_from_bss_list(
         };
         let bss_security =
             detect_security_with_privacy(ies, extract_privacy(bss));
+        let beacon_ies = extract_beacon_ies(bss).unwrap_or(ies);
         let (supported_rates_100kbps, basic_rates_100kbps) = extract_rates(ies);
         let wmm_qos = extract_wmm(ies);
         let info = BssInfo {
@@ -1447,7 +1449,7 @@ pub(crate) fn scan_results_from_bss_list(
             mdie: bss_security.mdie,
             hidden: beacon_has_ssid.get(&bssid) == Some(&false),
             beacon_interval: extract_beacon_interval(bss),
-            dtim_period: extract_dtim_period(ies),
+            dtim_period: extract_dtim_period(beacon_ies),
             supported_rates_100kbps,
             basic_rates_100kbps,
             wmm: wmm_qos.is_some(),

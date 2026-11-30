@@ -117,6 +117,27 @@ fn test_scan_dump_exposes_base_bss_metadata() {
 }
 
 #[test]
+fn test_scan_dump_reads_dtim_from_beacon_ies() {
+    let mut bss = bss_entry(
+        [0x02, 0x00, 0x00, 0x00, 0x00, 0x08],
+        2412,
+        -4500,
+        ssid_ie("Timed"),
+    );
+    bss.push(Nl80211BssInfo::RawInformationElements(
+        [ssid_ie("Timed"), vec![5, 4, 0, 2, 0, 0]].concat(),
+    ));
+    for info in bss.iter_mut() {
+        if let Nl80211BssInfo::RawBeaconInformationElements(ies) = info {
+            *ies = [ssid_ie("Timed"), vec![5, 4, 0, 3, 0, 0]].concat();
+        }
+    }
+
+    let results = scan_results_from_bss_list(&[bss]);
+    assert_eq!(results[0].0.dtim_period, 3);
+}
+
+#[test]
 fn test_scan_dump_skips_incomplete_bss_entries() {
     // Missing BSSID, frequency or signal: the entry is skipped instead
     // of reported with bogus values.
