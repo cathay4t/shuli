@@ -36,7 +36,9 @@ use wl_nl80211::{
 };
 
 use crate::{
-    config::{ApConfig, BssConfig, RadioConfig, SecurityMode},
+    config::{
+        ApConfig, BssConfig, IgnoreBroadcastSsid, RadioConfig, SecurityMode,
+    },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, RawEapol},
     ies, nl, wpa,
@@ -489,20 +491,12 @@ impl ApDaemon {
     ) -> Result<(), WifiError> {
         let requested =
             wl_nl80211::find_ie(&raw[24..], ies::EID_SSID).unwrap_or(&[]);
-        let wildcard = requested.is_empty();
         let mut responses = Vec::new();
         for bss in &self.bss {
             if !bss.running || if_index.is_some_and(|idx| idx != bss.if_index) {
                 continue;
             }
-            let matched = requested == bss.config.ssid.as_bytes();
-            if bss.config.hidden {
-                // Only a directed probe reveals the hidden SSID; a
-                // wildcard request must not get a response.
-                if !matched {
-                    continue;
-                }
-            } else if !wildcard && !matched {
+            if !should_answer_probe(&bss.config, requested) {
                 continue;
             }
             let body = ies::probe_resp_body(
@@ -2534,11 +2528,7 @@ async fn start_bss(
     let tail = ies::beacon_tail(&bss.config, &bss.rates);
     let response_ies =
         ies::management_ies(&bss.config, bss.channel, &bss.rates);
-    let hidden = if bss.config.hidden {
-        wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
-    } else {
-        wl_nl80211::NL80211_HIDDEN_SSID_NOT_IN_USE
-    };
+    let hidden = nl80211_hidden_ssid_mode(&bss.config);
     let mut attrs = Nl80211StartAp::new(bss.if_index)
         .frequency(bss.freq)
         .beacon_interval(bss.beacon_interval.into())
@@ -2586,6 +2576,29 @@ async fn start_bss(
         bss.freq
     );
     Ok(())
+}
+
+fn should_answer_probe(bss: &BssConfig, requested_ssid: &[u8]) -> bool {
+    let matched = requested_ssid == bss.ssid.as_bytes();
+    if bss.hidden_ssid_mode() == IgnoreBroadcastSsid::Visible {
+        requested_ssid.is_empty() || matched
+    } else {
+        matched
+    }
+}
+
+fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
+    match bss.hidden_ssid_mode() {
+        IgnoreBroadcastSsid::Visible => {
+            wl_nl80211::NL80211_HIDDEN_SSID_NOT_IN_USE
+        }
+        IgnoreBroadcastSsid::ZeroLength => {
+            wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
+        }
+        IgnoreBroadcastSsid::ZeroContents => {
+            wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
+        }
+    }
 }
 
 async fn stop_bss(
@@ -2701,8 +2714,8 @@ pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::ft_assoc_ies;
-    use crate::ies;
+    use super::{ft_assoc_ies, nl80211_hidden_ssid_mode, should_answer_probe};
+    use crate::{config::IgnoreBroadcastSsid, ies};
 
     #[test]
     fn ft_association_ies_put_rsne_before_mobility_elements() {
@@ -2727,6 +2740,30 @@ mod tests {
                 5,
                 6,
             ]
+        );
+    }
+
+    #[test]
+    fn hidden_ssid_modes_control_beacons_and_probe_responses() {
+        let mut bss = crate::config::BssConfig::new("hidden");
+        bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
+        assert_eq!(
+            nl80211_hidden_ssid_mode(&bss),
+            wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
+        );
+        assert!(!should_answer_probe(&bss, &[]));
+        assert!(!should_answer_probe(&bss, b"other"));
+        assert!(should_answer_probe(&bss, b"hidden"));
+
+        bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::Visible;
+        assert!(should_answer_probe(&bss, &[]));
+        assert!(should_answer_probe(&bss, b"hidden"));
+        assert!(!should_answer_probe(&bss, b"other"));
+
+        bss.hidden = true;
+        assert_eq!(
+            nl80211_hidden_ssid_mode(&bss),
+            wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
         );
     }
 }

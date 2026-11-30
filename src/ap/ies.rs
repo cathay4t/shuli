@@ -2,7 +2,9 @@
 
 //! Beacon/probe/association information element construction.
 
-use crate::config::{BssConfig, Cipher, Pmf, SecurityMode};
+use crate::config::{
+    BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, SecurityMode,
+};
 
 pub(crate) const EID_SSID: u8 = 0;
 pub(crate) const EID_SUPPORTED_RATES: u8 = 1;
@@ -88,12 +90,12 @@ pub(crate) fn beacon_head(
     out.extend_from_slice(&[0u8; 8]); // Timestamp
     out.extend_from_slice(&beacon_interval.to_le_bytes());
     out.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
-    let ssid = if bss.hidden {
-        &[][..]
-    } else {
-        bss.ssid.as_bytes()
+    let ssid = match bss.hidden_ssid_mode() {
+        IgnoreBroadcastSsid::Visible => bss.ssid.as_bytes().to_vec(),
+        IgnoreBroadcastSsid::ZeroLength => Vec::new(),
+        IgnoreBroadcastSsid::ZeroContents => vec![0; bss.ssid.len()],
     };
-    out.extend_from_slice(&beacon_head_ies(channel, ssid, rates));
+    out.extend_from_slice(&beacon_head_ies(channel, &ssid, rates));
     out
 }
 
@@ -425,6 +427,18 @@ mod tests {
                 0xe0,
             ]
         );
+    }
+
+    #[test]
+    fn hidden_ssid_modes_change_only_the_beacon_ssid_element() {
+        let mut bss = BssConfig::new("hidden");
+        bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroLength;
+        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES);
+        assert_eq!(&head[36..38], &[EID_SSID, 0]);
+
+        bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
+        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES);
+        assert_eq!(&head[36..44], &[EID_SSID, 6, 0, 0, 0, 0, 0, 0]);
     }
 
     fn configured_order_bss() -> BssConfig {

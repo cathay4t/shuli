@@ -208,6 +208,12 @@ pub struct BssConfig {
     /// Delivery Traffic Indication Message period.
     #[serde(default = "default_dtim_period")]
     pub dtim_period: u8,
+    /// Hostapd-compatible hidden SSID mode: 0 visible, 1 zero-length
+    /// SSID, or 2 zero-filled SSID contents.
+    #[serde(default)]
+    pub ignore_broadcast_ssid: IgnoreBroadcastSsid,
+    /// Legacy boolean hidden-SSID option. It selects mode 1 unless
+    /// `ignore_broadcast_ssid` explicitly selects a nonzero mode.
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -228,6 +234,7 @@ impl BssConfig {
             interface: None,
             bssid: None,
             dtim_period: default_dtim_period(),
+            ignore_broadcast_ssid: IgnoreBroadcastSsid::Visible,
             hidden: false,
             bss_transition: false,
             rrm_neighbor_report: false,
@@ -246,6 +253,56 @@ impl BssConfig {
     pub fn with_rrm_neighbor_report(mut self) -> Self {
         self.rrm_neighbor_report = true;
         self
+    }
+
+    /// Effective hidden-SSID mode, honoring the legacy `hidden` flag.
+    pub(crate) fn hidden_ssid_mode(&self) -> IgnoreBroadcastSsid {
+        if self.ignore_broadcast_ssid != IgnoreBroadcastSsid::Visible {
+            self.ignore_broadcast_ssid
+        } else if self.hidden {
+            IgnoreBroadcastSsid::ZeroLength
+        } else {
+            IgnoreBroadcastSsid::Visible
+        }
+    }
+}
+
+/// Hostapd-compatible `ignore_broadcast_ssid` mode.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum IgnoreBroadcastSsid {
+    /// Advertise the SSID normally (mode 0).
+    #[default]
+    Visible,
+    /// Advertise a zero-length SSID (mode 1).
+    ZeroLength,
+    /// Advertise an SSID element with the same length and zero contents
+    /// (mode 2).
+    ZeroContents,
+}
+
+impl TryFrom<u8> for IgnoreBroadcastSsid {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Visible),
+            1 => Ok(Self::ZeroLength),
+            2 => Ok(Self::ZeroContents),
+            _ => Err(format!("invalid ignore_broadcast_ssid mode {value}")),
+        }
+    }
+}
+
+impl From<IgnoreBroadcastSsid> for u8 {
+    fn from(value: IgnoreBroadcastSsid) -> Self {
+        match value {
+            IgnoreBroadcastSsid::Visible => 0,
+            IgnoreBroadcastSsid::ZeroLength => 1,
+            IgnoreBroadcastSsid::ZeroContents => 2,
+        }
     }
 }
 
@@ -552,6 +609,7 @@ mod tests {
             interface: None,
             bssid: Some([0x02, 0, 0, 0, 7, 0]),
             dtim_period: 2,
+            ignore_broadcast_ssid: IgnoreBroadcastSsid::Visible,
             hidden: false,
             bss_transition: true,
             rrm_neighbor_report: true,
@@ -657,5 +715,23 @@ mod tests {
         let (supported, basic) = radio.encoded_rate_sets().unwrap();
         assert_eq!(supported, vec![0x8c, 0x18, 0xb0]);
         assert_eq!(basic, vec![12, 48]);
+    }
+
+    #[test]
+    fn hidden_ssid_modes_accept_hostapd_numbers_and_legacy_boolean() {
+        let bss: BssConfig =
+            rmsd_yaml::from_str("ssid: hidden\nignore_broadcast_ssid: 2\n")
+                .unwrap();
+        assert_eq!(bss.hidden_ssid_mode(), IgnoreBroadcastSsid::ZeroContents);
+
+        let bss: BssConfig =
+            rmsd_yaml::from_str("ssid: legacy\nhidden: true\n").unwrap();
+        assert_eq!(bss.hidden_ssid_mode(), IgnoreBroadcastSsid::ZeroLength);
+        assert!(
+            rmsd_yaml::from_str::<BssConfig>(
+                "ssid: invalid\nignore_broadcast_ssid: 3\n"
+            )
+            .is_err()
+        );
     }
 }

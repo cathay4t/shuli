@@ -17,8 +17,9 @@ mod wpa;
 pub use self::{
     ap::{ApDaemon, run_daemon},
     config::{
-        ApConfig, BssConfig, Cipher, EapServerConfig, FtConfig, Pmf, R0khEntry,
-        R1khEntry, RadioConfig, SaePwe, SecurityConfig, SecurityMode,
+        ApConfig, BssConfig, Cipher, EapServerConfig, FtConfig,
+        IgnoreBroadcastSsid, Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe,
+        SecurityConfig, SecurityMode,
     },
     control::{ApControlClient, ApControlRequest, ApControlResponse},
 };

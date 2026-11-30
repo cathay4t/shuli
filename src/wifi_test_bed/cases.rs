@@ -170,6 +170,8 @@ impl Case {
                         || (index == 0).then_some(primary_bssid).flatten(),
                     ),
                     dtim_period: 2,
+                    ignore_broadcast_ssid:
+                        shuli_ap::IgnoreBroadcastSsid::Visible,
                     hidden: bss.hidden,
                     bss_transition: bss.bss_transition,
                     rrm_neighbor_report: bss.rrm_neighbor_report,
