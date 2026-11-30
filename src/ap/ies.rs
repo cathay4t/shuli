@@ -18,11 +18,6 @@ pub(crate) const CAPABILITY_PRIVACY: u16 = 0x0010;
 pub(crate) const CAPABILITY_SHORT_PREAMBLE: u16 = 0x0020;
 pub(crate) const CAPABILITY_SHORT_SLOT_TIME: u16 = 0x0400;
 
-/// Rates in units of 500 kbit/s, with the basic-rate bit where applicable.
-pub(crate) const SUPPORTED_RATES: [u8; 12] = [
-    0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
-];
-
 pub(crate) fn ie(element_id: u8, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 2);
     out.push(element_id);
@@ -35,24 +30,27 @@ pub(crate) fn ds_ie(channel: u32) -> Vec<u8> {
     ie(EID_DS_PARAM, &[channel as u8])
 }
 
-pub(crate) fn supported_rates_ies() -> Vec<u8> {
-    let mut out = supported_rates_ie();
-    out.extend_from_slice(&extended_supported_rates_ie());
+pub(crate) fn supported_rates_ies(rates: &[u8]) -> Vec<u8> {
+    let mut out = supported_rates_ie(rates);
+    out.extend_from_slice(&extended_supported_rates_ie(rates));
     out
 }
 
-pub(crate) fn supported_rates_ie() -> Vec<u8> {
-    ie(EID_SUPPORTED_RATES, &SUPPORTED_RATES[..8])
+pub(crate) fn supported_rates_ie(rates: &[u8]) -> Vec<u8> {
+    ie(EID_SUPPORTED_RATES, &rates[..rates.len().min(8)])
 }
 
-pub(crate) fn extended_supported_rates_ie() -> Vec<u8> {
-    ie(EID_EXT_SUPPORTED_RATES, &SUPPORTED_RATES[8..])
+pub(crate) fn extended_supported_rates_ie(rates: &[u8]) -> Vec<u8> {
+    if rates.len() <= 8 {
+        return Vec::new();
+    }
+    ie(EID_EXT_SUPPORTED_RATES, &rates[8..])
 }
 
-fn beacon_head_ies(channel: u32, ssid: &[u8]) -> Vec<u8> {
+fn beacon_head_ies(channel: u32, ssid: &[u8], rates: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
-    out.extend_from_slice(&supported_rates_ie());
+    out.extend_from_slice(&supported_rates_ie(rates));
     out.extend_from_slice(&ds_ie(channel));
     out
 }
@@ -78,6 +76,7 @@ pub(crate) fn beacon_head(
     bss: &BssConfig,
     channel: u32,
     beacon_interval: u16,
+    rates: &[u8],
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(&0x0080u16.to_le_bytes()); // Beacon
@@ -94,15 +93,15 @@ pub(crate) fn beacon_head(
     } else {
         bss.ssid.as_bytes()
     };
-    out.extend_from_slice(&beacon_head_ies(channel, ssid));
+    out.extend_from_slice(&beacon_head_ies(channel, ssid, rates));
     out
 }
 
 /// Beacon elements after the kernel-generated TIM element.
-pub(crate) fn beacon_tail(bss: &BssConfig) -> Vec<u8> {
+pub(crate) fn beacon_tail(bss: &BssConfig, rates: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&erp_ie());
-    out.extend_from_slice(&extended_supported_rates_ie());
+    out.extend_from_slice(&extended_supported_rates_ie(rates));
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
@@ -122,12 +121,13 @@ pub(crate) fn probe_resp_body(
     bss: &BssConfig,
     channel: u32,
     beacon_interval: u16,
+    rates: &[u8],
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(256);
     body.extend_from_slice(&[0u8; 8]); // Timestamp
     body.extend_from_slice(&beacon_interval.to_le_bytes());
     body.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
-    body.extend_from_slice(&management_ies(bss, channel));
+    body.extend_from_slice(&management_ies(bss, channel, rates));
     body
 }
 
@@ -238,8 +238,12 @@ pub(crate) fn ft_mdie(bss: &BssConfig) -> Vec<u8> {
 }
 
 /// IEs shared by beacon, probe response and association response frames.
-pub(crate) fn management_ies(bss: &BssConfig, channel: u32) -> Vec<u8> {
-    management_ies_for(bss, channel, bss.ssid.as_bytes())
+pub(crate) fn management_ies(
+    bss: &BssConfig,
+    channel: u32,
+    rates: &[u8],
+) -> Vec<u8> {
+    management_ies_for(bss, channel, bss.ssid.as_bytes(), rates)
 }
 
 /// Like [`management_ies`] but with an explicit SSID (an empty slice for
@@ -248,13 +252,14 @@ pub(crate) fn management_ies_for(
     bss: &BssConfig,
     channel: u32,
     ssid: &[u8],
+    rates: &[u8],
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
-    out.extend_from_slice(&supported_rates_ie());
+    out.extend_from_slice(&supported_rates_ie(rates));
     out.extend_from_slice(&ds_ie(channel));
     out.extend_from_slice(&erp_ie());
-    out.extend_from_slice(&extended_supported_rates_ie());
+    out.extend_from_slice(&extended_supported_rates_ie(rates));
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
     }
@@ -304,13 +309,14 @@ fn extended_capabilities(btm: bool) -> Vec<u8> {
 pub(crate) fn assoc_resp_body(
     capability: u16,
     aid: u16,
+    rates: &[u8],
     extra_ies: &[u8],
 ) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&capability.to_le_bytes());
     body.extend_from_slice(&0u16.to_le_bytes()); // status: success
     body.extend_from_slice(&(aid | 0xc000).to_le_bytes());
-    body.extend_from_slice(&supported_rates_ies());
+    body.extend_from_slice(&supported_rates_ies(rates));
     body.extend_from_slice(extra_ies);
     body
 }
@@ -347,6 +353,10 @@ pub(crate) fn mgmt_header(
 mod tests {
     use super::*;
 
+    const G_RATES: [u8; 12] = [
+        0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
+    ];
+
     fn ie_ids(elements: &[u8]) -> Vec<u8> {
         let mut ids = Vec::new();
         let mut pos = 0;
@@ -364,7 +374,7 @@ mod tests {
     #[test]
     fn beacon_head_stops_before_tim_and_before_tail_elements() {
         let bss = BssConfig::new("shuli-order");
-        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 250);
+        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 250, &G_RATES);
         assert_eq!(u16::from_le_bytes([head[32], head[33]]), 250);
         let ies = &head[36..];
         assert_eq!(
@@ -372,14 +382,14 @@ mod tests {
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
         );
 
-        let tail = beacon_tail(&bss);
+        let tail = beacon_tail(&bss, &G_RATES);
         assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
     }
 
     #[test]
     fn probe_response_uses_standard_element_order() {
         let bss = BssConfig::new("shuli-order");
-        let body = probe_resp_body(&bss, 1, 250);
+        let body = probe_resp_body(&bss, 1, 250, &G_RATES);
         assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
         assert_eq!(
             ie_ids(&body[12..]),
@@ -389,6 +399,30 @@ mod tests {
                 EID_DS_PARAM,
                 EID_ERP,
                 EID_EXT_SUPPORTED_RATES,
+            ]
+        );
+    }
+
+    #[test]
+    fn rate_ies_split_at_eight_and_preserve_basic_bits() {
+        let rates = [0x82, 0x84, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0xe0];
+        let ies = supported_rates_ies(&rates);
+        assert_eq!(
+            ies,
+            vec![
+                EID_SUPPORTED_RATES,
+                8,
+                0x82,
+                0x84,
+                0x0c,
+                0x12,
+                0x18,
+                0x24,
+                0x30,
+                0x48,
+                EID_EXT_SUPPORTED_RATES,
+                1,
+                0xe0,
             ]
         );
     }
@@ -409,7 +443,7 @@ mod tests {
     #[test]
     fn beacon_tail_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let tail = beacon_tail(&bss);
+        let tail = beacon_tail(&bss, &G_RATES);
         assert_eq!(
             ie_ids(&tail),
             vec![
@@ -427,7 +461,7 @@ mod tests {
     #[test]
     fn probe_response_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let body = probe_resp_body(&bss, 1, 100);
+        let body = probe_resp_body(&bss, 1, 100, &G_RATES);
         assert_eq!(
             ie_ids(&body[12..]),
             vec![
@@ -453,7 +487,7 @@ mod tests {
         security_ies
             .extend_from_slice(&ie(wl_nl80211::ELEMENT_ID_FTIE, &[0u8; 4]));
         let response_ies = association_tail(&bss, &security_ies);
-        let body = assoc_resp_body(1, 1, &response_ies);
+        let body = assoc_resp_body(1, 1, &G_RATES, &response_ies);
         assert_eq!(
             ie_ids(&body[6..]),
             vec![

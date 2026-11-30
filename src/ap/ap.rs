@@ -66,6 +66,8 @@ struct RadioRuntime {
     channel: u32,
     freq: u32,
     beacon_interval: u16,
+    rates: Vec<u8>,
+    basic_rates: Vec<u8>,
 }
 
 struct Station {
@@ -128,6 +130,8 @@ struct BssRuntime {
     freq: u32,
     channel: u32,
     beacon_interval: u16,
+    rates: Vec<u8>,
+    basic_rates: Vec<u8>,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -245,12 +249,15 @@ impl ApDaemon {
                 .clone()
                 .unwrap_or_else(|| format!("shuli_ap{radio_index}"));
             let freq = nl::channel_frequency(radio.channel, &radio.hw_mode)?;
+            let (rates, basic_rates) = radio.encoded_rate_sets()?;
             radios.push(RadioRuntime {
                 wiphy,
                 iface: iface.clone(),
                 channel: radio.channel,
                 freq,
                 beacon_interval: radio.beacon_int,
+                rates,
+                basic_rates,
             });
             prepare_bsses(
                 &mut handle,
@@ -502,6 +509,7 @@ impl ApDaemon {
                 &bss.config,
                 bss.channel,
                 bss.beacon_interval,
+                &bss.rates,
             );
             let mut frame =
                 ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
@@ -1371,6 +1379,7 @@ impl ApDaemon {
             aid,
             capability,
             listen_interval,
+            &self.bss[index].rates,
             true,
             authorized,
             mfp,
@@ -1399,6 +1408,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(&self.bss[index].config.security),
             aid,
+            &self.bss[index].rates,
             &security_ies,
         );
         let mut frame = ies::mgmt_header(resp_subtype, sta, bssid, bssid);
@@ -1579,6 +1589,7 @@ impl ApDaemon {
             aid,
             capability,
             listen_interval,
+            &self.bss[index].rates,
             true,
             true,
             true,
@@ -1608,6 +1619,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(&self.bss[index].config.security),
             aid,
+            &self.bss[index].rates,
             &response_ies,
         );
         let mut frame = ies::mgmt_header(STYPE_REASSOC_RESP, sta, bssid, bssid);
@@ -1640,7 +1652,8 @@ impl ApDaemon {
         aid: u16,
     ) -> Result<(), WifiError> {
         let bssid = self.bss[index].bssid;
-        let body = ies::assoc_resp_body(capability, aid, &[]);
+        let body =
+            ies::assoc_resp_body(capability, aid, &self.bss[index].rates, &[]);
         let mut frame = ies::mgmt_header(STYPE_REASSOC_RESP, sta, bssid, bssid);
         frame.extend_from_slice(&body);
         let if_index = self.bss[index].if_index;
@@ -2373,6 +2386,8 @@ async fn prepare_bsses(
             freq: rt.freq,
             channel: rt.channel,
             beacon_interval: rt.beacon_interval,
+            rates: rt.rates.clone(),
+            basic_rates: rt.basic_rates.clone(),
             created,
             running: false,
             next_aid: 1,
@@ -2514,9 +2529,11 @@ async fn start_bss(
         &bss.config,
         bss.channel,
         bss.beacon_interval,
+        &bss.rates,
     );
-    let tail = ies::beacon_tail(&bss.config);
-    let response_ies = ies::management_ies(&bss.config, bss.channel);
+    let tail = ies::beacon_tail(&bss.config, &bss.rates);
+    let response_ies =
+        ies::management_ies(&bss.config, bss.channel, &bss.rates);
     let hidden = if bss.config.hidden {
         wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
     } else {
@@ -2528,6 +2545,7 @@ async fn start_bss(
         .dtim_period(bss.config.dtim_period.into())
         .beacon_head(head)
         .beacon_tail(tail)
+        .basic_rates(bss.basic_rates.clone())
         .ssid(&bss.config.ssid)
         .hidden_ssid(hidden)
         .privacy(bss.config.security.mode != SecurityMode::Open)
@@ -2598,7 +2616,7 @@ async fn send_assoc_response(
     body.extend_from_slice(&status.to_le_bytes());
     body.extend_from_slice(&(aid | 0xc000).to_le_bytes());
     if status == 0 {
-        body.extend_from_slice(&ies::supported_rates_ies());
+        body.extend_from_slice(&ies::supported_rates_ies(&bss.rates));
         body.extend_from_slice(extra_ies);
     }
     let mut frame = ies::mgmt_header(resp_subtype, sta, bss.bssid, bss.bssid);

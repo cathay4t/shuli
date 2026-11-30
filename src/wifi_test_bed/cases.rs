@@ -186,6 +186,8 @@ impl Case {
                 channel,
                 hw_mode: "g".to_string(),
                 beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
                 country: None,
                 bss,
             }],

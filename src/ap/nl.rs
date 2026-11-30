@@ -365,6 +365,7 @@ pub(crate) async fn add_station(
     aid: u16,
     capability: u16,
     listen_interval: u16,
+    supported_rates: &[u8],
     authenticated: bool,
     authorized: bool,
     mfp: bool,
@@ -396,7 +397,7 @@ pub(crate) async fn add_station(
         .aid(aid)
         .listen_interval(listen_interval)
         .capability(capability)
-        .supported_rates(super::ies::SUPPORTED_RATES.to_vec())
+        .supported_rates(supported_rates.to_vec())
         .flags2(flags)
         .build();
     match drain(handle.station_add(attrs.clone()).execute().await).await {

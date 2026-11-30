@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use shuli_core::{ErrorKind, WifiError};
 
+/// Legacy rates in 100 kbit/s units, in the order used by hostapd.
+const LEGACY_RATES: [u16; 12] =
+    [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540];
+
 /// Top-level daemon configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApConfig {
@@ -36,6 +40,15 @@ pub struct RadioConfig {
     /// Beacon interval in time units (1024 microseconds).
     #[serde(default = "default_beacon_interval")]
     pub beacon_int: u16,
+    /// Supported legacy rates in 100 kbit/s units. When omitted, the
+    /// default set for `hw_mode` is used.
+    #[serde(default)]
+    pub supported_rates: Option<Vec<u16>>,
+    /// Basic legacy rates in 100 kbit/s units. They must be a subset of
+    /// `supported_rates`. When omitted, the default basic set for
+    /// `hw_mode` is used.
+    #[serde(default)]
+    pub basic_rates: Option<Vec<u16>>,
     /// Regulatory country code (optional).
     #[serde(default)]
     pub country: Option<String>,
@@ -52,9 +65,128 @@ impl Default for RadioConfig {
             channel: default_channel(),
             hw_mode: default_hw_mode(),
             beacon_int: default_beacon_interval(),
+            supported_rates: None,
+            basic_rates: None,
             country: None,
             bss: Vec::new(),
         }
+    }
+}
+
+impl RadioConfig {
+    /// Effective supported and basic rate sets in 100 kbit/s units.
+    pub(crate) fn rate_sets(&self) -> Result<(Vec<u16>, Vec<u16>), WifiError> {
+        let default_supported: &[u16] = match self.hw_mode.as_str() {
+            "a" => &LEGACY_RATES[4..],
+            "b" => &LEGACY_RATES[..4],
+            "g" => &LEGACY_RATES,
+            other => {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("unsupported hw_mode {other}"),
+                ));
+            }
+        };
+        let default_basic: &[u16] = match self.hw_mode.as_str() {
+            "a" => &[60, 120, 240],
+            "b" => &[10, 20],
+            "g" => &[10, 20, 55, 110],
+            _ => unreachable!("hw_mode validated above"),
+        };
+        let supported = normalize_rates(
+            self.supported_rates.as_deref().unwrap_or(default_supported),
+            &self.hw_mode,
+            "supported_rates",
+        )?;
+        let basic = normalize_rates(
+            self.basic_rates.as_deref().unwrap_or(default_basic),
+            &self.hw_mode,
+            "basic_rates",
+        )?;
+        if basic.iter().any(|rate| !supported.contains(rate)) {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                "basic_rates must be a subset of supported_rates",
+            ));
+        }
+        Ok((supported, basic))
+    }
+
+    /// Rate bytes for management IEs and the basic-rate nl80211 attr.
+    ///
+    /// IEEE 802.11 rate IEs use 500 kbit/s units and set bit 7 for basic
+    /// rates. `NL80211_ATTR_BSS_BASIC_RATES` uses 100 kbit/s units without
+    /// the basic bit.
+    pub(crate) fn encoded_rate_sets(
+        &self,
+    ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+        let (supported, basic) = self.rate_sets()?;
+        let supported = supported
+            .into_iter()
+            .map(|rate| {
+                let encoded = (rate / 5) as u8;
+                if basic.contains(&rate) {
+                    encoded | 0x80
+                } else {
+                    encoded
+                }
+            })
+            .collect();
+        let basic = basic.into_iter().map(|rate| (rate / 5) as u8).collect();
+        Ok((supported, basic))
+    }
+}
+
+fn normalize_rates(
+    rates: &[u16],
+    hw_mode: &str,
+    field: &str,
+) -> Result<Vec<u16>, WifiError> {
+    if rates.is_empty() {
+        return Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            format!("{field} must not be empty"),
+        ));
+    }
+    let mut seen = [false; LEGACY_RATES.len()];
+    for rate in rates {
+        let Some(index) =
+            LEGACY_RATES.iter().position(|candidate| candidate == rate)
+        else {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("invalid legacy rate {rate} in {field}"),
+            ));
+        };
+        if seen[index] {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("duplicate rate {rate} in {field}"),
+            ));
+        }
+        seen[index] = true;
+        if !rate_allowed_in_mode(*rate, hw_mode) {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!(
+                    "rate {rate} in {field} is not valid for hw_mode {hw_mode}"
+                ),
+            ));
+        }
+    }
+    Ok(LEGACY_RATES
+        .iter()
+        .copied()
+        .filter(|rate| rates.contains(rate))
+        .collect())
+}
+
+fn rate_allowed_in_mode(rate: u16, hw_mode: &str) -> bool {
+    match hw_mode {
+        "a" => !matches!(rate, 10 | 20 | 55 | 110),
+        "b" => matches!(rate, 10 | 20 | 55 | 110),
+        "g" => true,
+        _ => false,
     }
 }
 
@@ -326,6 +458,7 @@ impl ApConfig {
                     "a radio has no BSS configured",
                 ));
             }
+            radio.rate_sets()?;
             for (i, bss) in radio.bss.iter().enumerate() {
                 if bss.dtim_period == 0 {
                     return Err(WifiError::new(
@@ -441,6 +574,8 @@ mod tests {
                 channel: 1,
                 hw_mode: "g".to_string(),
                 beacon_int: 200,
+                supported_rates: None,
+                basic_rates: None,
                 country: None,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
@@ -468,6 +603,8 @@ mod tests {
                 channel: 1,
                 hw_mode: "g".to_string(),
                 beacon_int: 0,
+                supported_rates: None,
+                basic_rates: None,
                 country: None,
                 bss: vec![bss("test")],
             }],
@@ -477,5 +614,48 @@ mod tests {
         config.radios[0].beacon_int = 100;
         config.radios[0].bss[0].dtim_period = 0;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rate_sets_validate_band_and_basic_subset() {
+        let mut radio = RadioConfig {
+            phy: None,
+            interface: Some("wlan0".to_string()),
+            channel: 36,
+            hw_mode: "a".to_string(),
+            beacon_int: 100,
+            supported_rates: Some(vec![120, 240, 60]),
+            basic_rates: Some(vec![120, 240]),
+            country: None,
+            bss: vec![bss("test")],
+        };
+        let (supported, basic) = radio.rate_sets().unwrap();
+        assert_eq!(supported, vec![60, 120, 240]);
+        assert_eq!(basic, vec![120, 240]);
+
+        radio.supported_rates = Some(vec![10, 60]);
+        assert!(radio.rate_sets().is_err());
+
+        radio.supported_rates = Some(vec![60, 120]);
+        radio.basic_rates = Some(vec![240]);
+        assert!(radio.rate_sets().is_err());
+    }
+
+    #[test]
+    fn rate_set_encoding_matches_each_nl80211_interface() {
+        let radio = RadioConfig {
+            phy: None,
+            interface: Some("wlan0".to_string()),
+            channel: 36,
+            hw_mode: "a".to_string(),
+            beacon_int: 100,
+            supported_rates: Some(vec![60, 120, 240]),
+            basic_rates: Some(vec![60, 240]),
+            country: None,
+            bss: vec![bss("test")],
+        };
+        let (supported, basic) = radio.encoded_rate_sets().unwrap();
+        assert_eq!(supported, vec![0x8c, 0x18, 0xb0]);
+        assert_eq!(basic, vec![12, 48]);
     }
 }
