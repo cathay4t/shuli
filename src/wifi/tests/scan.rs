@@ -78,6 +78,31 @@ fn test_scan_dump_marks_hidden_bss() {
 }
 
 #[test]
+fn test_scan_dump_exposes_base_bss_metadata() {
+    let mut ies = ssid_ie("Base");
+    ies.extend_from_slice(&[1, 4, 0x82, 0x84, 0x0c, 0x12]);
+    ies.extend_from_slice(&[5, 4, 0, 3, 0, 0]);
+    ies.extend_from_slice(&[7, 6, b'C', b'N', b' ', 36, 1, 20]);
+    ies.extend_from_slice(&[
+        221, 24, 0x00, 0x50, 0xf2, 0x02, 0x01, 0x01, 0x81, 0x00, 0x30, 0x4a, 0,
+        0, 0x71, 0x4a, 0, 0, 0x22, 0x34, 0x5e, 0, 0x23, 0x23, 0x2f, 0,
+    ]);
+    let mut bss =
+        bss_entry([0x02, 0x00, 0x00, 0x00, 0x00, 0x06], 5180, -4500, ies);
+    bss.push(Nl80211BssInfo::BeaconInterval(250));
+
+    let results = scan_results_from_bss_list(&[bss]);
+    let info = &results[0].0;
+    assert_eq!(info.beacon_interval, 250);
+    assert_eq!(info.dtim_period, 3);
+    assert_eq!(info.supported_rates_100kbps, vec![10, 20, 60, 90]);
+    assert_eq!(info.basic_rates_100kbps, vec![10, 20]);
+    assert!(info.wmm);
+    assert!(info.wmm_uapsd);
+    assert_eq!(info.country_code, Some(*b"CN"));
+}
+
+#[test]
 fn test_scan_dump_skips_incomplete_bss_entries() {
     // Missing BSSID, frequency or signal: the entry is skipped instead
     // of reported with bogus values.

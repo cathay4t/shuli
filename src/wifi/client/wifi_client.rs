@@ -15,7 +15,7 @@ use wl_nl80211::{
 
 use super::{Nl80211EventMsg, WifiEvent, WifiEventSender, WifiIface};
 use crate::{
-    ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
+    BssInfo, ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
     ShuliNl80211Connection, WifiConfig, WifiError, WifiState,
 };
 
@@ -237,8 +237,9 @@ impl WifiClient {
         }
         type IfaceRunFuture<'a> = std::pin::Pin<
             Box<
-                dyn std::future::Future<Output = Result<WifiIfaceState, WifiError>>
-                    + Send
+                dyn std::future::Future<
+                        Output = Result<WifiIfaceState, WifiError>,
+                    > + Send
                     + 'a,
             >,
         >;
@@ -275,6 +276,13 @@ impl WifiClient {
         self.ifaces
             .get(iface_name)
             .map(|iface| iface.current_bssid())
+    }
+
+    /// Metadata for the BSS currently selected by `iface_name`.
+    pub fn current_bss_info(&self, iface_name: &str) -> Option<&BssInfo> {
+        self.ifaces
+            .get(iface_name)
+            .map(|iface| &iface.link.bss_info)
     }
 
     /// Export hints for the BSS the interface is currently working

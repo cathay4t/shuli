@@ -136,6 +136,21 @@ pub struct BssInfo {
     /// Whether the AP hides its SSID in beacons while still answering
     /// directed probe requests with the SSID.
     pub hidden: bool,
+    /// Beacon interval in time units, or zero when the scan result did
+    /// not carry it.
+    pub beacon_interval: u16,
+    /// DTIM period from the TIM element, or zero when unavailable.
+    pub dtim_period: u8,
+    /// Supported legacy rates in 100 kbit/s units.
+    pub supported_rates_100kbps: Vec<u16>,
+    /// Basic legacy rates in 100 kbit/s units.
+    pub basic_rates_100kbps: Vec<u16>,
+    /// Whether the BSS advertises a WMM Parameter element.
+    pub wmm: bool,
+    /// Whether the WMM QoS Info field advertises U-APSD.
+    pub wmm_uapsd: bool,
+    /// IEEE 802.11d Country element country code.
+    pub country_code: Option<[u8; 2]>,
     /// Whether the AP advertises the BSS Transition (802.11v)
     /// capability (Extended Capabilities bit 19).
     pub btm_support: bool,
@@ -156,6 +171,13 @@ impl Default for BssInfo {
             group_mgmt_cipher: Ieee80211CipherSuite::BipCmac128,
             mdie: None,
             hidden: false,
+            beacon_interval: 0,
+            dtim_period: 0,
+            supported_rates_100kbps: Vec::new(),
+            basic_rates_100kbps: Vec::new(),
+            wmm: false,
+            wmm_uapsd: false,
+            country_code: None,
             btm_support: false,
             rm_neighbor_report: false,
         }
@@ -906,6 +928,9 @@ impl WifiIface {
             );
             let bss_security =
                 detect_security_with_privacy(ies, extract_privacy(bss));
+            let (supported_rates_100kbps, basic_rates_100kbps) =
+                extract_rates(ies);
+            let wmm_qos = extract_wmm(ies);
             if bss_security.security != SecurityType::Unsupported
                 && !network.accepts_security(bss_security.security)
             {
@@ -960,6 +985,13 @@ impl WifiIface {
                     group_mgmt_cipher: bss_security.group_mgmt_cipher,
                     mdie: bss_security.mdie,
                     hidden: false,
+                    beacon_interval: extract_beacon_interval(bss),
+                    dtim_period: extract_dtim_period(ies),
+                    supported_rates_100kbps,
+                    basic_rates_100kbps,
+                    wmm: wmm_qos.is_some(),
+                    wmm_uapsd: wmm_qos.is_some_and(|qos| qos & 0x80 != 0),
+                    country_code: extract_country(ies),
                     btm_support: ap_supports_btm(ies),
                     rm_neighbor_report: ap_supports_rm_neighbor_report(ies),
                 },
@@ -1243,6 +1275,102 @@ fn credential_mismatch_reason(security: SecurityType) -> String {
     format!("BSS uses {security:?} but the configured credentials do not match")
 }
 
+fn extract_beacon_interval(bss: &[Nl80211BssInfo]) -> u16 {
+    bss.iter()
+        .find_map(|info| match info {
+            Nl80211BssInfo::BeaconInterval(interval) => Some(*interval),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+fn extract_dtim_period(ies: &[u8]) -> u8 {
+    let mut offset = 0usize;
+    while offset + 2 <= ies.len() {
+        let id = ies[offset];
+        let len = ies[offset + 1] as usize;
+        let body = offset + 2;
+        if body + len > ies.len() {
+            break;
+        }
+        if id == 5 && len >= 2 {
+            return ies[body + 1];
+        }
+        offset = body + len;
+    }
+    0
+}
+
+fn extract_rates(ies: &[u8]) -> (Vec<u16>, Vec<u16>) {
+    let mut supported = Vec::new();
+    let mut basic = Vec::new();
+    let mut offset = 0usize;
+    while offset + 2 <= ies.len() {
+        let id = ies[offset];
+        let len = ies[offset + 1] as usize;
+        let body = offset + 2;
+        if body + len > ies.len() {
+            break;
+        }
+        if matches!(id, 1 | 50) {
+            for encoded in &ies[body..body + len] {
+                let rate = u16::from(encoded & 0x7f) * 5;
+                if rate == 0 {
+                    continue;
+                }
+                if !supported.contains(&rate) {
+                    supported.push(rate);
+                }
+                if encoded & 0x80 != 0 && !basic.contains(&rate) {
+                    basic.push(rate);
+                }
+            }
+        }
+        offset = body + len;
+    }
+    (supported, basic)
+}
+
+fn extract_wmm(ies: &[u8]) -> Option<u8> {
+    let mut offset = 0usize;
+    while offset + 2 <= ies.len() {
+        let id = ies[offset];
+        let len = ies[offset + 1] as usize;
+        let body = offset + 2;
+        if body + len > ies.len() {
+            break;
+        }
+        let ie = &ies[body..body + len];
+        if id == 221
+            && ie.len() >= 7
+            && ie[..3] == [0x00, 0x50, 0xf2]
+            && ie[3] == 0x02
+            && ie[4] == 0x01
+        {
+            return Some(ie[6]);
+        }
+        offset = body + len;
+    }
+    None
+}
+
+fn extract_country(ies: &[u8]) -> Option<[u8; 2]> {
+    let mut offset = 0usize;
+    while offset + 2 <= ies.len() {
+        let id = ies[offset];
+        let len = ies[offset + 1] as usize;
+        let body = offset + 2;
+        if body + len > ies.len() {
+            break;
+        }
+        if id == 7 && len >= 2 {
+            return Some([ies[body], ies[body + 1]]);
+        }
+        offset = body + len;
+    }
+    None
+}
+
 /// Convert a kernel scan dump (the raw `NL80211_CMD_GET_SCAN` BSS list)
 /// into `(BssInfo, raw IE buffer)` entries, one per BSS.
 pub(crate) fn scan_results_from_bss_list(
@@ -1285,6 +1413,8 @@ pub(crate) fn scan_results_from_bss_list(
         };
         let bss_security =
             detect_security_with_privacy(ies, extract_privacy(bss));
+        let (supported_rates_100kbps, basic_rates_100kbps) = extract_rates(ies);
+        let wmm_qos = extract_wmm(ies);
         let info = BssInfo {
             bssid,
             freq_mhz,
@@ -1295,6 +1425,13 @@ pub(crate) fn scan_results_from_bss_list(
             group_mgmt_cipher: bss_security.group_mgmt_cipher,
             mdie: bss_security.mdie,
             hidden: beacon_has_ssid.get(&bssid) == Some(&false),
+            beacon_interval: extract_beacon_interval(bss),
+            dtim_period: extract_dtim_period(ies),
+            supported_rates_100kbps,
+            basic_rates_100kbps,
+            wmm: wmm_qos.is_some(),
+            wmm_uapsd: wmm_qos.is_some_and(|qos| qos & 0x80 != 0),
+            country_code: extract_country(ies),
             btm_support: ap_supports_btm(ies),
             rm_neighbor_report: ap_supports_rm_neighbor_report(ies),
         };

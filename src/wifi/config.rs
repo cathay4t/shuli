@@ -200,6 +200,13 @@ impl NetworkConfigHints {
                 _ => None,
             },
             hidden: false,
+            beacon_interval: 0,
+            dtim_period: 0,
+            supported_rates_100kbps: Vec::new(),
+            basic_rates_100kbps: Vec::new(),
+            wmm: false,
+            wmm_uapsd: false,
+            country_code: None,
             btm_support: self.btm_support.unwrap_or(false),
             rm_neighbor_report: self.rm_neighbor_report.unwrap_or(false),
         })
