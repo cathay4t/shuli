@@ -1707,6 +1707,8 @@ impl ApDaemon {
         let mut resp_mic_data = resp_rsne.clone();
         resp_mic_data.extend_from_slice(&resp_mdie);
         resp_mic_data.extend_from_slice(&resp_ftie);
+        resp_mic_data
+            .extend_from_slice(&ies::rsnxe(&self.bss[index].config));
         let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
         resp_ftie[4..20].copy_from_slice(&resp_mic);
         extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);
