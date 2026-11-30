@@ -111,6 +111,7 @@ async fn run_case(
     protocol::ensure_dir(&case_dir)?;
     let station = protocol::field_value(message, "station")
         .ok_or_else(|| "run message has no station config".to_string())?;
+    let expect_rejection = protocol::field_bool(station, "expect_rejection");
     let ssid = protocol::field_str(station, "ssid")
         .ok_or_else(|| "station config has no SSID".to_string())?;
     let sta_ip = protocol::field_str(message, "sta_ip")
@@ -193,10 +194,28 @@ async fn run_case(
                                     println!("[{case}] connected to {ssid}");
                                 }
                             }
-                            WifiState::FailedAuthentication => {
-                                data_ready = false;
-                            }
-                            WifiState::Failed => {
+                            WifiState::FailedAuthentication
+                            | WifiState::Failed => {
+                                if expect_rejection {
+                                    connection
+                                        .send(protocol::status(
+                                            case,
+                                            "connect_rejected",
+                                            Map::new(),
+                                        ))
+                                        .await
+                                        .map_err(|error| {
+                                            format!(
+                                                "failed to report expected \
+                                                 rejection: {error}"
+                                            )
+                                        })?;
+                                    client.shutdown().await;
+                                    platform::prepare_interface(
+                                        interface, true,
+                                    )?;
+                                    return Ok(());
+                                }
                                 data_ready = false;
                             }
                             _ => {
@@ -223,6 +242,29 @@ async fn run_case(
                         }
                     }
                     Err(error) => {
+                        if expect_rejection {
+                            connection
+                                .send(protocol::status(
+                                    case,
+                                    "connect_rejected",
+                                    [(
+                                        "error".to_string(),
+                                        json!(error.to_string()),
+                                    )]
+                                    .into_iter()
+                                    .collect(),
+                                ))
+                                .await
+                                .map_err(|send_error| {
+                                    format!(
+                                        "expected rejection was observed, \
+                                         but reporting it failed: {send_error}"
+                                    )
+                                })?;
+                            client.shutdown().await;
+                            platform::prepare_interface(interface, true)?;
+                            return Ok(());
+                        }
                         let mut extra = Map::new();
                         extra.insert(
                             "wifi_state".to_string(),

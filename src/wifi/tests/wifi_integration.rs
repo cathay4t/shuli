@@ -455,6 +455,19 @@ fn isolated_ap_config() -> ApConfig {
     config
 }
 
+fn acl_ap_config(accept: bool, file: &str) -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-ACL");
+    let bss = &mut config.radios[0].bss[0];
+    if accept {
+        bss.macaddr_acl = shuli_ap::MacAddrAcl::DenyUnlessAccepted;
+        bss.accept_mac_file = Some(file.into());
+    } else {
+        bss.macaddr_acl = shuli_ap::MacAddrAcl::AcceptUnlessDenied;
+        bss.deny_mac_file = Some(file.into());
+    }
+    config
+}
+
 fn base_compat_ap_config() -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-Base-Compat");
     let radio = &mut config.radios[0];
@@ -1142,6 +1155,84 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
         String::from_utf8_lossy(&station_to_station.stderr)
     );
     client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_mac_allow_list() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_mac_allow_list: test binary not running \
+             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let path = "/tmp/shuli_rs_test_accept_macs";
+    std::fs::write(path, format!("{HWSIM0_PERM_MAC}\n"))
+        .expect("write accept list");
+    let _env = WifiTestEnv::setup_ap_with_radios(
+        acl_ap_config(true, path),
+        3,
+    );
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-ACL", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20)
+        .await
+        .expect("accepted station connects");
+
+    sh_allow_fail(&format!("iw dev {TEST_NIC2} connect Test-WIFI-ACL 2412"));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let link = Command::new("iw")
+        .args(["dev", TEST_NIC2, "link"])
+        .output()
+        .expect("unlisted station link");
+    assert!(
+        !String::from_utf8_lossy(&link.stdout).contains("Connected to"),
+        "station outside the allow list connected"
+    );
+    client.shutdown().await;
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn wifi_client_ap_mac_deny_list() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_mac_deny_list: test binary not running \
+             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let path = "/tmp/shuli_rs_test_deny_macs";
+    std::fs::write(path, format!("{HWSIM2_PERM_MAC}\n"))
+        .expect("write deny list");
+    let _env =
+        WifiTestEnv::setup_ap_with_radios(acl_ap_config(false, path), 3);
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-ACL", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20)
+        .await
+        .expect("unlisted station connects");
+
+    sh_allow_fail(&format!("iw dev {TEST_NIC2} connect Test-WIFI-ACL 2412"));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let link = Command::new("iw")
+        .args(["dev", TEST_NIC2, "link"])
+        .output()
+        .expect("denied station link");
+    assert!(
+        !String::from_utf8_lossy(&link.stdout).contains("Connected to"),
+        "station in the deny list connected"
+    );
+    client.shutdown().await;
+    let _ = std::fs::remove_file(path);
 }
 
 #[tokio::test]

@@ -40,6 +40,7 @@ use wl_nl80211::{
 };
 
 use crate::{
+    acl,
     config::{
         ApConfig, BssConfig, IgnoreBroadcastSsid, RadioConfig, SecurityMode,
     },
@@ -170,6 +171,8 @@ struct BssRuntime {
     pmksa_hits: u64,
     okc_hits: u64,
     pmksa_misses: u64,
+    acl_rejections: u64,
+    acl: acl::MacAcl,
     psk_auth: Option<wpa::PskAuth>,
     psk_file: Option<wpa::PskFile>,
     eap_config: Option<EapTlsServerConfig>,
@@ -784,6 +787,24 @@ impl ApDaemon {
         let transaction = u16::from_le_bytes([raw[26], raw[27]]);
         let status = u16::from_le_bytes([raw[28], raw[29]]);
         let payload = raw[30..].to_vec();
+        if !self.bss[index].acl.allows(sta) {
+            self.bss[index].acl_rejections += 1;
+            log::warn!(
+                "{}: rejecting authentication from {}: MAC policy",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            return self
+                .send_auth_response_alg(
+                    index,
+                    sta,
+                    algorithm,
+                    transaction,
+                    1,
+                    &[],
+                )
+                .await;
+        }
         let capacity_available = association_capacity_available(
             self.bss[index].stations.len(),
             self.bss[index].stations.contains_key(&sta),
@@ -1241,6 +1262,27 @@ impl ApDaemon {
         } else {
             STYPE_ASSOC_RESP
         };
+        if !self.bss[index].acl.allows(sta) {
+            self.bss[index].acl_rejections += 1;
+            log::warn!(
+                "{}: rejecting association from {}: MAC policy",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                1,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
         let capacity_available = association_capacity_available(
             self.bss[index].stations.len(),
             self.bss[index].stations.contains_key(&sta),
@@ -2708,7 +2750,8 @@ impl ApDaemon {
                     lines.push(format!(
                         "{} ssid={} bssid={} ch={} running={} stations={} \
                          group_rekeys={} ptk_rekeys={} pmksa_entries={} \
-                         pmksa_hits={} okc_hits={} pmksa_misses={}",
+                         pmksa_hits={} okc_hits={} pmksa_misses={} \
+                         acl_rejections={}",
                         bss.iface,
                         bss.config.ssid,
                         format_mac(bss.bssid),
@@ -2721,6 +2764,7 @@ impl ApDaemon {
                         bss.pmksa_hits,
                         bss.okc_hits,
                         bss.pmksa_misses,
+                        bss.acl_rejections,
                     ));
                 }
                 ok(&lines.join("; "))
@@ -3154,6 +3198,11 @@ async fn prepare_bsses(
             )
         })?;
         let group = wpa::GroupKeys::new(&bss.security);
+        let acl = acl::MacAcl::load(
+            bss.macaddr_acl,
+            bss.accept_mac_file.as_deref(),
+            bss.deny_mac_file.as_deref(),
+        )?;
         let psk_auth = wpa::PskAuth::from_bss(bss, group.clone());
         let psk_file = bss
             .security
@@ -3206,6 +3255,8 @@ async fn prepare_bsses(
             pmksa_hits: 0,
             okc_hits: 0,
             pmksa_misses: 0,
+            acl_rejections: 0,
+            acl,
             psk_auth,
             psk_file,
             eap_config,
@@ -3403,6 +3454,21 @@ async fn start_bss(
                 format!("START_AP on {}: {}", bss.iface, e.msg),
             )
         })?;
+    if bss.acl.needs_kernel_list()
+        && let Err(e) = nl::set_mac_acl(
+            handle,
+            bss.if_index,
+            bss.acl.kernel_policy(),
+            bss.acl.kernel_macs(),
+        )
+        .await
+    {
+        log::warn!(
+            "{}: driver MAC ACL unavailable; userspace enforcement remains \
+             active: {e}",
+            bss.iface
+        );
+    }
     bss.running = true;
     bss.group_rekey_at = (bss.config.security.mode != SecurityMode::Open
         && bss.config.wpa_group_rekey > 0)

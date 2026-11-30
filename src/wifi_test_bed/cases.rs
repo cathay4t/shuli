@@ -43,6 +43,7 @@ pub(crate) struct Bss {
     pub ap_max_inactivity: u16,
     pub bridge: bool,
     pub ap_isolate: bool,
+    pub mac_acl: Option<&'static str>,
     pub wpa_group_rekey: u32,
     pub wpa_ptk_rekey: u32,
     pub bss_transition: bool,
@@ -113,12 +114,14 @@ pub(crate) struct Station {
     pub sae_password_id: Option<&'static str>,
     pub ext_key_id: bool,
     pub eap: bool,
+    pub expect_rejection: bool,
 }
 
 pub(crate) const PASS: &str = "12345678";
 pub(crate) const EAP_ID: &str = "shuli-test";
 pub(crate) const EAP_USER_FILE: &str = "eap-users";
 pub(crate) const PSK_FILE: &str = "wpa-psk-file";
+pub(crate) const MAC_FILE: &str = "mac-acl";
 const CERT_DIR: &str = "testdata/certs";
 const FT_KEY: &str =
     "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f";
@@ -223,6 +226,14 @@ impl Case {
                         .unwrap_or(bss.ap_max_inactivity),
                     bridge: None,
                     ap_isolate: bss.ap_isolate,
+                    macaddr_acl: match bss.mac_acl {
+                        Some("allow") => {
+                            shuli_ap::MacAddrAcl::DenyUnlessAccepted
+                        }
+                        _ => shuli_ap::MacAddrAcl::AcceptUnlessDenied,
+                    },
+                    accept_mac_file: None,
+                    deny_mac_file: None,
                     wpa_group_rekey: bss.wpa_group_rekey,
                     wpa_ptk_rekey: bss.wpa_ptk_rekey,
                     bss_transition: bss.bss_transition,
@@ -292,6 +303,12 @@ impl Case {
                 }),
             );
         }
+        if station.expect_rejection {
+            object.insert(
+                "expect_rejection".to_string(),
+                Value::Bool(true),
+            );
+        }
         payload
     }
 
@@ -316,6 +333,26 @@ impl Case {
         for (index, bss) in self.bsses.iter().enumerate() {
             if bss.bridge {
                 config.radios[0].bss[index].bridge = Some(bridge.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn configure_mac_acl(
+        &self,
+        config: &mut ApConfig,
+        path: &Path,
+    ) {
+        for (index, bss) in self.bsses.iter().enumerate() {
+            match bss.mac_acl {
+                Some("allow") => {
+                    config.radios[0].bss[index].accept_mac_file =
+                        Some(path.to_path_buf());
+                }
+                Some("deny") => {
+                    config.radios[0].bss[index].deny_mac_file =
+                        Some(path.to_path_buf());
+                }
+                _ => {}
             }
         }
     }
@@ -439,6 +476,8 @@ fn all_cases() -> Vec<Case> {
             "open BSS with AP isolation",
             isolate(),
         ),
+        named("acl-allow", "MAC allow-list admission", acl_allow()),
+        named("acl-deny", "MAC deny-list rejection", acl_deny()),
         named(
             "wpa2-psk-pmf-optional",
             "WPA2-Personal with optional PMF",
@@ -594,6 +633,23 @@ fn isolate() -> Case {
     case.bsses[0].ssid = "Shuli-TB-Isolate".to_string();
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].ap_isolate = true;
+    case
+}
+
+fn acl_allow() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-ACL-Allow".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].mac_acl = Some("allow");
+    case
+}
+
+fn acl_deny() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-ACL-Deny".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].mac_acl = Some("deny");
+    case.station.expect_rejection = true;
     case
 }
 
@@ -809,6 +865,7 @@ fn okc_roam() -> Case {
             sae_password_id: None,
             ext_key_id: false,
             eap: false,
+            expect_rejection: false,
         },
         expects_roam: true,
         expected_group_rekeys: 0,
@@ -881,6 +938,7 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
             sae_password_id: None,
             ext_key_id: false,
             eap: false,
+            expect_rejection: false,
         },
         expects_roam: true,
         expected_group_rekeys: 0,
@@ -897,6 +955,7 @@ struct StationSpec {
     sae_password_id: Option<&'static str>,
     ext_key_id: bool,
     eap: bool,
+    expect_rejection: bool,
 }
 
 impl StationSpec {
@@ -908,6 +967,7 @@ impl StationSpec {
             sae_password_id: None,
             ext_key_id: false,
             eap: false,
+            expect_rejection: false,
         }
     }
 
@@ -952,6 +1012,7 @@ fn single(
             sae_password_id: station.sae_password_id,
             ext_key_id: station.ext_key_id,
             eap: station.eap,
+            expect_rejection: station.expect_rejection,
         },
         expects_roam,
         expected_group_rekeys: 0,
@@ -982,6 +1043,7 @@ fn bss(
         ap_max_inactivity: 300,
         bridge: false,
         ap_isolate: false,
+        mac_acl: None,
         wpa_group_rekey: 86400,
         wpa_ptk_rekey: 0,
         bss_transition,
@@ -1107,6 +1169,8 @@ mod tests {
             "wpa2-psk",
             "open-bridge",
             "open-isolate",
+            "acl-allow",
+            "acl-deny",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",
             "wpa2-psk-file",
@@ -1124,11 +1188,6 @@ mod tests {
             "wmm",
             "group-rekey",
             "ptk-rekey",
-            "pmksa-lifetime",
-            "okc-roam",
-            "open-isolate",
-            "pmksa-lifetime",
-            "okc-roam",
             "pmksa-lifetime",
             "okc-roam",
             "hidden-zero-length",
@@ -1171,6 +1230,10 @@ mod tests {
             "wmm",
             "group-rekey",
             "ptk-rekey",
+            "pmksa-lifetime",
+            "okc-roam",
+            "acl-allow",
+            "acl-deny",
         ] {
             let case = selected(&[name.to_string()])
                 .expect("select case")
@@ -1222,6 +1285,14 @@ mod tests {
                     assert!(radio.bss.iter().all(|bss| bss.security.okc));
                 }
                 "open-isolate" => assert!(radio.bss[0].ap_isolate),
+                "acl-allow" => assert_eq!(
+                    radio.bss[0].macaddr_acl,
+                    shuli_ap::MacAddrAcl::DenyUnlessAccepted
+                ),
+                "acl-deny" => assert_eq!(
+                    radio.bss[0].macaddr_acl,
+                    shuli_ap::MacAddrAcl::AcceptUnlessDenied
+                ),
                 _ => unreachable!(),
             }
         }
@@ -1282,6 +1353,44 @@ mod tests {
             config.radios[0].bss[0].bridge.as_deref(),
             Some("br-test")
         );
+    }
+
+    #[test]
+    fn acl_cases_select_the_matching_file_and_policy() {
+        for (name, expected_policy, accept) in [
+            (
+                "acl-allow",
+                shuli_ap::MacAddrAcl::DenyUnlessAccepted,
+                true,
+            ),
+            (
+                "acl-deny",
+                shuli_ap::MacAddrAcl::AcceptUnlessDenied,
+                false,
+            ),
+        ] {
+            let case = selected(&[name.to_string()])
+                .expect("select ACL case")
+                .remove(0);
+            let mut config = case.ap_config(
+                "wlan0",
+                Some([0x02, 0, 0, 0, 1, 0]),
+                &options(),
+                Path::new("/tmp/ap.sock"),
+                Path::new("/tmp/eap-users"),
+                &eap_paths(Path::new("/repo")),
+            );
+            assert_eq!(config.radios[0].bss[0].macaddr_acl, expected_policy);
+            case.configure_mac_acl(&mut config, Path::new("/tmp/macs"));
+            assert_eq!(
+                config.radios[0].bss[0].accept_mac_file.is_some(),
+                accept
+            );
+            assert_eq!(
+                config.radios[0].bss[0].deny_mac_file.is_some(),
+                !accept
+            );
+        }
     }
 
     #[test]

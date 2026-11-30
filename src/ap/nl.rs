@@ -17,6 +17,7 @@ use wl_nl80211::{
 };
 
 const NL80211_ATTR_REG_ALPHA2: u16 = 33;
+const NL80211_ATTR_ACL_POLICY: u16 = 165;
 
 /// Drain a request stream to its ACK/response.
 pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
@@ -67,6 +68,48 @@ pub(crate) async fn set_regulatory_country(
             String::from_utf8_lossy(&country)
         ),
     ))
+}
+
+/// Program the kernel/driver station MAC ACL.
+pub(crate) async fn set_mac_acl(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    policy: u32,
+    macs: &[[u8; 6]],
+) -> Result<(), WifiError> {
+    let mut message =
+        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
+            cmd: Nl80211Command::SetMacAcl,
+            attributes: mac_acl_attrs(if_index, policy, macs),
+        }));
+    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+    let mut responses = handle.request(message).await?;
+    while let Some(response) = responses.try_next().await? {
+        if let NetlinkPayload::Error(error) = response.payload
+            && let Some(code) = error.code
+        {
+            return Err(WifiError::new(
+                ErrorKind::Nl80211,
+                format!("failed to set station MAC ACL: netlink error {code}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn mac_acl_attrs(
+    if_index: u32,
+    policy: u32,
+    macs: &[[u8; 6]],
+) -> Vec<Nl80211Attr> {
+    vec![
+        Nl80211Attr::IfIndex(if_index),
+        Nl80211Attr::MacAddrs(macs.to_vec()),
+        Nl80211Attr::Other(DefaultNla::new(
+            NL80211_ATTR_ACL_POLICY,
+            policy.to_le_bytes().to_vec(),
+        )),
+    ]
 }
 
 fn regulatory_country_attrs(country: [u8; 2]) -> Vec<Nl80211Attr> {
@@ -407,7 +450,8 @@ mod tests {
     use wl_nl80211::Nl80211Attr;
 
     use super::{
-        NL80211_ATTR_REG_ALPHA2, desired_link_flags, regulatory_country_attrs,
+        NL80211_ATTR_ACL_POLICY, NL80211_ATTR_REG_ALPHA2, desired_link_flags,
+        mac_acl_attrs, regulatory_country_attrs,
     };
 
     #[test]
@@ -427,6 +471,26 @@ mod tests {
         };
         assert_eq!(nla.kind(), NL80211_ATTR_REG_ALPHA2);
         assert_eq!(nla.value(), b"CN");
+    }
+
+    #[test]
+    fn mac_acl_uses_nested_macs_and_little_endian_policy() {
+        let macs = [[0x02, 0, 0, 0, 0, 9]];
+        let attrs = mac_acl_attrs(7, 1, &macs);
+        assert!(attrs.contains(&Nl80211Attr::IfIndex(7)));
+        assert!(attrs.contains(&Nl80211Attr::MacAddrs(macs.to_vec())));
+        let Some(Nl80211Attr::Other(policy)) =
+            attrs.iter().find(|attr| {
+                matches!(
+                    attr,
+                    Nl80211Attr::Other(nla)
+                        if nla.kind() == NL80211_ATTR_ACL_POLICY
+                )
+            })
+        else {
+            panic!("expected ACL policy attribute");
+        };
+        assert_eq!(policy.value(), &1u32.to_le_bytes());
     }
 }
 

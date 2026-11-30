@@ -260,6 +260,15 @@ pub struct BssConfig {
     /// Prevent direct station-to-station forwarding inside the BSS.
     #[serde(default)]
     pub ap_isolate: bool,
+    /// Hostapd-compatible MAC filtering policy.
+    #[serde(default)]
+    pub macaddr_acl: MacAddrAcl,
+    /// File containing one accepted station MAC address per line.
+    #[serde(default)]
+    pub accept_mac_file: Option<PathBuf>,
+    /// File containing one denied station MAC address per line.
+    #[serde(default)]
+    pub deny_mac_file: Option<PathBuf>,
     /// GTK/IGTK rekey interval in seconds. Zero disables group rekeying.
     #[serde(default = "default_wpa_group_rekey")]
     pub wpa_group_rekey: u32,
@@ -292,6 +301,9 @@ impl BssConfig {
             ap_max_inactivity: default_ap_max_inactivity(),
             bridge: None,
             ap_isolate: false,
+            macaddr_acl: MacAddrAcl::default(),
+            accept_mac_file: None,
+            deny_mac_file: None,
             wpa_group_rekey: default_wpa_group_rekey(),
             wpa_ptk_rekey: 0,
             bss_transition: false,
@@ -321,6 +333,40 @@ impl BssConfig {
             IgnoreBroadcastSsid::ZeroLength
         } else {
             IgnoreBroadcastSsid::Visible
+        }
+    }
+}
+
+/// Hostapd-compatible `macaddr_acl` policy.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum MacAddrAcl {
+    /// Accept stations unless they are in the deny list.
+    #[default]
+    AcceptUnlessDenied,
+    /// Reject stations unless they are in the accept list.
+    DenyUnlessAccepted,
+}
+
+impl TryFrom<u8> for MacAddrAcl {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::AcceptUnlessDenied),
+            1 => Ok(Self::DenyUnlessAccepted),
+            _ => Err(format!("invalid macaddr_acl mode {value}")),
+        }
+    }
+}
+
+impl From<MacAddrAcl> for u8 {
+    fn from(value: MacAddrAcl) -> Self {
+        match value {
+            MacAddrAcl::AcceptUnlessDenied => 0,
+            MacAddrAcl::DenyUnlessAccepted => 1,
         }
     }
 }
@@ -664,6 +710,20 @@ impl ApConfig {
                         format!("SSID {} has an empty bridge name", bss.ssid),
                     ));
                 }
+                for (field, path) in [
+                    ("accept_mac_file", bss.accept_mac_file.as_ref()),
+                    ("deny_mac_file", bss.deny_mac_file.as_ref()),
+                ] {
+                    if path.is_some_and(|path| path.as_os_str().is_empty()) {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} has an empty {field}",
+                                bss.ssid
+                            ),
+                        ));
+                    }
+                }
                 if let Some(path) = &bss.security.wpa_psk_file {
                     if path.as_os_str().is_empty() {
                         return Err(WifiError::new(
@@ -858,6 +918,9 @@ mod tests {
             ap_max_inactivity: 300,
             bridge: None,
             ap_isolate: false,
+            macaddr_acl: MacAddrAcl::default(),
+            accept_mac_file: None,
+            deny_mac_file: None,
             wpa_group_rekey: default_wpa_group_rekey(),
             wpa_ptk_rekey: 0,
             bss_transition: true,
@@ -1197,5 +1260,25 @@ mod tests {
         assert!(config.validate().is_ok());
         config.radios[0].bss[0].bridge = Some(String::new());
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn mac_acl_policy_and_files_deserialize() {
+        let bss: BssConfig = rmsd_yaml::from_str(
+            "ssid: filtered\n\
+             macaddr_acl: 1\n\
+             accept_mac_file: /tmp/accept\n\
+             deny_mac_file: /tmp/deny\n",
+        )
+        .unwrap();
+        assert_eq!(bss.macaddr_acl, MacAddrAcl::DenyUnlessAccepted);
+        assert_eq!(
+            bss.accept_mac_file.as_deref(),
+            Some(Path::new("/tmp/accept"))
+        );
+        assert!(rmsd_yaml::from_str::<BssConfig>(
+            "ssid: invalid\nmacaddr_acl: 2\n"
+        )
+        .is_err());
     }
 }

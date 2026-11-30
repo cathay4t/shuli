@@ -226,6 +226,25 @@ async fn run_case(
     if let Some(bridge) = bridge.as_deref() {
         case.configure_bridge(&mut config, bridge);
     }
+    if case.bsses.iter().any(|bss| bss.mac_acl.is_some()) {
+        let station_mac = station_mac.ok_or_else(|| {
+            "station did not report its MAC address for MAC ACL".to_string()
+        })?;
+        let path = case_dir.join(cases::MAC_FILE);
+        let content = format!(
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\n",
+            station_mac[0],
+            station_mac[1],
+            station_mac[2],
+            station_mac[3],
+            station_mac[4],
+            station_mac[5]
+        );
+        std::fs::write(&path, content).map_err(|error| {
+            format!("failed to write {}: {error}", path.display())
+        })?;
+        case.configure_mac_acl(&mut config, &path);
+    }
     let network_interface = bridge.as_deref().unwrap_or(interface);
     let mut daemon = ApDaemon::start(config).await.map_err(|error| {
         format!("failed to start shuli AP library: {error}")
@@ -262,6 +281,31 @@ async fn run_case(
         .map_err(|error| format!("failed to send run command: {error}"))?;
 
     let wait = Duration::from_secs(options.timeout_secs);
+    if case.station.expect_rejection {
+        let detail = wait_for_state(
+            connection,
+            case.name,
+            "connect_rejected",
+            wait,
+            &events_path,
+        )
+        .await;
+        if let Err(error) = detail {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        if let Err(error) =
+            wait_for_ap_metric(&socket, "acl_rejections", 1).await
+        {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Ok("MAC policy rejected the station".to_string());
+    }
     let data_ready =
         wait_for_state(connection, case.name, "data_ready", wait, &events_path)
             .await;

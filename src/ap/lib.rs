@@ -7,6 +7,7 @@
 //! `shuli-apctl` the control client.
 
 mod ap;
+mod acl;
 mod config;
 mod control;
 mod eapol;
@@ -20,7 +21,7 @@ pub use self::{
     config::{
         ApConfig, BssConfig, Cipher, EapServerConfig, FtConfig,
         IgnoreBroadcastSsid, Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe,
-        SecurityConfig, SecurityMode,
+        SecurityConfig, SecurityMode, MacAddrAcl,
     },
     control::{ApControlClient, ApControlRequest, ApControlResponse},
 };
