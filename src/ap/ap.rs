@@ -72,6 +72,7 @@ struct RadioRuntime {
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
     ap_uapsd_supported: bool,
+    legacy_24ghz: bool,
 }
 
 struct Station {
@@ -136,6 +137,7 @@ struct BssRuntime {
     beacon_interval: u16,
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
+    legacy_24ghz: bool,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -281,6 +283,7 @@ impl ApDaemon {
                 rates,
                 basic_rates,
                 ap_uapsd_supported,
+                legacy_24ghz: matches!(radio.hw_mode.as_str(), "b" | "g"),
             });
             prepare_bsses(
                 &mut handle,
@@ -556,6 +559,7 @@ impl ApDaemon {
                 bss.channel,
                 bss.beacon_interval,
                 &bss.rates,
+                bss.legacy_24ghz,
             );
             let mut frame =
                 ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
@@ -1501,7 +1505,10 @@ impl ApDaemon {
             return Ok(());
         }
         let body = ies::assoc_resp_body(
-            ies::capability_info(&self.bss[index].config.security),
+            ies::capability_info(
+                &self.bss[index].config.security,
+                self.bss[index].legacy_24ghz,
+            ),
             aid,
             &self.bss[index].rates,
             &security_ies,
@@ -1712,7 +1719,10 @@ impl ApDaemon {
         )
         .await?;
         let body = ies::assoc_resp_body(
-            ies::capability_info(&self.bss[index].config.security),
+            ies::capability_info(
+                &self.bss[index].config.security,
+                self.bss[index].legacy_24ghz,
+            ),
             aid,
             &self.bss[index].rates,
             &response_ies,
@@ -2524,6 +2534,7 @@ async fn prepare_bsses(
             beacon_interval: rt.beacon_interval,
             rates: rt.rates.clone(),
             basic_rates: rt.basic_rates.clone(),
+            legacy_24ghz: rt.legacy_24ghz,
             created,
             running: false,
             next_aid: 1,
@@ -2666,10 +2677,15 @@ async fn start_bss(
         bss.channel,
         bss.beacon_interval,
         &bss.rates,
+        bss.legacy_24ghz,
     );
-    let tail = ies::beacon_tail(&bss.config, &bss.rates);
-    let response_ies =
-        ies::management_ies(&bss.config, bss.channel, &bss.rates);
+    let tail = ies::beacon_tail(&bss.config, &bss.rates, bss.legacy_24ghz);
+    let response_ies = ies::management_ies(
+        &bss.config,
+        bss.channel,
+        &bss.rates,
+        bss.legacy_24ghz,
+    );
     let hidden = nl80211_hidden_ssid_mode(&bss.config);
     let mut attrs = Nl80211StartAp::new(bss.if_index)
         .frequency(bss.freq)

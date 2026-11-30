@@ -50,11 +50,18 @@ pub(crate) fn extended_supported_rates_ie(rates: &[u8]) -> Vec<u8> {
     ie(EID_EXT_SUPPORTED_RATES, &rates[8..])
 }
 
-fn beacon_head_ies(channel: u32, ssid: &[u8], rates: &[u8]) -> Vec<u8> {
+fn beacon_head_ies(
+    channel: u32,
+    ssid: &[u8],
+    rates: &[u8],
+    legacy_24ghz: bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
     out.extend_from_slice(&supported_rates_ie(rates));
-    out.extend_from_slice(&ds_ie(channel));
+    if legacy_24ghz {
+        out.extend_from_slice(&ds_ie(channel));
+    }
     out
 }
 
@@ -94,9 +101,14 @@ pub(crate) fn wmm_parameter_ie(uapsd: bool) -> Vec<u8> {
     ie(EID_VENDOR_SPECIFIC, &body)
 }
 
-pub(crate) fn capability_info(security: &crate::config::SecurityConfig) -> u16 {
-    let mut capability =
-        CAPABILITY_ESS | CAPABILITY_SHORT_PREAMBLE | CAPABILITY_SHORT_SLOT_TIME;
+pub(crate) fn capability_info(
+    security: &crate::config::SecurityConfig,
+    legacy_24ghz: bool,
+) -> u16 {
+    let mut capability = CAPABILITY_ESS;
+    if legacy_24ghz {
+        capability |= CAPABILITY_SHORT_PREAMBLE | CAPABILITY_SHORT_SLOT_TIME;
+    }
     if security.mode != SecurityMode::Open {
         capability |= CAPABILITY_PRIVACY;
     }
@@ -111,6 +123,7 @@ pub(crate) fn beacon_head(
     channel: u32,
     beacon_interval: u16,
     rates: &[u8],
+    legacy_24ghz: bool,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(&0x0080u16.to_le_bytes()); // Beacon
@@ -121,20 +134,33 @@ pub(crate) fn beacon_head(
     out.extend_from_slice(&0u16.to_le_bytes()); // Sequence control
     out.extend_from_slice(&[0u8; 8]); // Timestamp
     out.extend_from_slice(&beacon_interval.to_le_bytes());
-    out.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
+    out.extend_from_slice(
+        &capability_info(&bss.security, legacy_24ghz).to_le_bytes(),
+    );
     let ssid = match bss.hidden_ssid_mode() {
         IgnoreBroadcastSsid::Visible => bss.ssid.as_bytes().to_vec(),
         IgnoreBroadcastSsid::ZeroLength => Vec::new(),
         IgnoreBroadcastSsid::ZeroContents => vec![0; bss.ssid.len()],
     };
-    out.extend_from_slice(&beacon_head_ies(channel, &ssid, rates));
+    out.extend_from_slice(&beacon_head_ies(
+        channel,
+        &ssid,
+        rates,
+        legacy_24ghz,
+    ));
     out
 }
 
 /// Beacon elements after the kernel-generated TIM element.
-pub(crate) fn beacon_tail(bss: &BssConfig, rates: &[u8]) -> Vec<u8> {
+pub(crate) fn beacon_tail(
+    bss: &BssConfig,
+    rates: &[u8],
+    legacy_24ghz: bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&erp_ie());
+    if legacy_24ghz {
+        out.extend_from_slice(&erp_ie());
+    }
     out.extend_from_slice(&extended_supported_rates_ie(rates));
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
@@ -159,12 +185,15 @@ pub(crate) fn probe_resp_body(
     channel: u32,
     beacon_interval: u16,
     rates: &[u8],
+    legacy_24ghz: bool,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(256);
     body.extend_from_slice(&[0u8; 8]); // Timestamp
     body.extend_from_slice(&beacon_interval.to_le_bytes());
-    body.extend_from_slice(&capability_info(&bss.security).to_le_bytes());
-    body.extend_from_slice(&management_ies(bss, channel, rates));
+    body.extend_from_slice(
+        &capability_info(&bss.security, legacy_24ghz).to_le_bytes(),
+    );
+    body.extend_from_slice(&management_ies(bss, channel, rates, legacy_24ghz));
     body
 }
 
@@ -279,8 +308,9 @@ pub(crate) fn management_ies(
     bss: &BssConfig,
     channel: u32,
     rates: &[u8],
+    legacy_24ghz: bool,
 ) -> Vec<u8> {
-    management_ies_for(bss, channel, bss.ssid.as_bytes(), rates)
+    management_ies_for(bss, channel, bss.ssid.as_bytes(), rates, legacy_24ghz)
 }
 
 /// Like [`management_ies`] but with an explicit SSID (an empty slice for
@@ -290,12 +320,15 @@ pub(crate) fn management_ies_for(
     channel: u32,
     ssid: &[u8],
     rates: &[u8],
+    legacy_24ghz: bool,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
     out.extend_from_slice(&supported_rates_ie(rates));
-    out.extend_from_slice(&ds_ie(channel));
-    out.extend_from_slice(&erp_ie());
+    if legacy_24ghz {
+        out.extend_from_slice(&ds_ie(channel));
+        out.extend_from_slice(&erp_ie());
+    }
     out.extend_from_slice(&extended_supported_rates_ie(rates));
     if let Some(rsne) = rsne(bss) {
         out.extend_from_slice(&rsne);
@@ -399,6 +432,7 @@ mod tests {
     const G_RATES: [u8; 12] = [
         0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
     ];
+    const A_RATES: [u8; 8] = [0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
 
     fn ie_ids(elements: &[u8]) -> Vec<u8> {
         let mut ids = Vec::new();
@@ -417,7 +451,8 @@ mod tests {
     #[test]
     fn beacon_head_stops_before_tim_and_before_tail_elements() {
         let bss = BssConfig::new("shuli-order");
-        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 250, &G_RATES);
+        let head =
+            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 250, &G_RATES, true);
         assert_eq!(u16::from_le_bytes([head[32], head[33]]), 250);
         let ies = &head[36..];
         assert_eq!(
@@ -425,14 +460,14 @@ mod tests {
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
         );
 
-        let tail = beacon_tail(&bss, &G_RATES);
+        let tail = beacon_tail(&bss, &G_RATES, true);
         assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
     }
 
     #[test]
     fn probe_response_uses_standard_element_order() {
         let bss = BssConfig::new("shuli-order");
-        let body = probe_resp_body(&bss, 1, 250, &G_RATES);
+        let body = probe_resp_body(&bss, 1, 250, &G_RATES, true);
         assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
         assert_eq!(
             ie_ids(&body[12..]),
@@ -444,6 +479,19 @@ mod tests {
                 EID_EXT_SUPPORTED_RATES,
             ]
         );
+    }
+
+    #[test]
+    fn five_ghz_omits_two_ghz_legacy_elements_and_capabilities() {
+        let bss = BssConfig::new("shuli-5g");
+        let head =
+            beacon_head([2, 0, 0, 0, 0, 1], &bss, 36, 100, &A_RATES, false);
+        assert_eq!(ie_ids(&head[36..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
+        assert!(beacon_tail(&bss, &A_RATES, false).is_empty());
+
+        let body = probe_resp_body(&bss, 36, 100, &A_RATES, false);
+        assert_eq!(ie_ids(&body[12..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
+        assert_eq!(capability_info(&bss.security, false), CAPABILITY_ESS);
     }
 
     #[test]
@@ -474,11 +522,13 @@ mod tests {
     fn hidden_ssid_modes_change_only_the_beacon_ssid_element() {
         let mut bss = BssConfig::new("hidden");
         bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroLength;
-        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES);
+        let head =
+            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES, true);
         assert_eq!(&head[36..38], &[EID_SSID, 0]);
 
         bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
-        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES);
+        let head =
+            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES, true);
         assert_eq!(&head[36..44], &[EID_SSID, 6, 0, 0, 0, 0, 0, 0]);
     }
 
@@ -537,7 +587,7 @@ mod tests {
     #[test]
     fn beacon_tail_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let tail = beacon_tail(&bss, &G_RATES);
+        let tail = beacon_tail(&bss, &G_RATES, true);
         assert_eq!(
             ie_ids(&tail),
             vec![
@@ -556,7 +606,7 @@ mod tests {
     #[test]
     fn probe_response_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let body = probe_resp_body(&bss, 1, 100, &G_RATES);
+        let body = probe_resp_body(&bss, 1, 100, &G_RATES, true);
         assert_eq!(
             ie_ids(&body[12..]),
             vec![
