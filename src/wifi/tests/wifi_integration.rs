@@ -37,8 +37,8 @@ use netlink_packet_generic::GenlMessage;
 #[cfg(feature = "enterprise")]
 use shuli_ap::EapServerConfig;
 use shuli_ap::{
-    ApConfig, BssConfig, Cipher, FtConfig, Pmf, R0khEntry, R1khEntry,
-    RadioConfig, SaePwe, SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, Cipher, FtConfig, IgnoreBroadcastSsid, Pmf, R0khEntry,
+    R1khEntry, RadioConfig, SaePwe, SecurityConfig, SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -222,7 +222,13 @@ impl WifiTestEnv {
         let ssids: Vec<String> = config
             .radios
             .iter()
-            .flat_map(|radio| radio.bss.iter().map(|bss| bss.ssid.clone()))
+            .flat_map(|radio| {
+                radio.bss.iter().filter_map(|bss| {
+                    (bss.ignore_broadcast_ssid == IgnoreBroadcastSsid::Visible
+                        && !bss.hidden)
+                        .then(|| bss.ssid.clone())
+                })
+            })
             .collect();
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -302,7 +308,8 @@ fn write_test_certs() {
         .expect("write eap_user_file");
 }
 
-/// Path to the `shuli-apd` binary. Builds it once if it is not present.
+/// Path to the `shuli-apd` binary. Builds it once per test process so an
+/// integration test never silently runs an AP binary from an older revision.
 fn apd_bin() -> PathBuf {
     static BIN: LazyLock<PathBuf> = LazyLock::new(|| {
         if let Ok(path) = std::env::var("SHULI_APD_BIN") {
@@ -310,12 +317,6 @@ fn apd_bin() -> PathBuf {
         }
         let root =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        for profile in ["debug", "release"] {
-            let candidate = root.join(profile).join("shuli-apd");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut command = if let Ok(user) = std::env::var("SUDO_USER") {
             let mut command = Command::new("sudo");
@@ -332,7 +333,9 @@ fn apd_bin() -> PathBuf {
             .status()
             .expect("build shuli-apd");
         assert!(status.success(), "failed to build shuli-apd");
-        root.join("debug").join("shuli-apd")
+        let binary = root.join("debug").join("shuli-apd");
+        assert!(binary.exists(), "cargo did not produce shuli-apd");
+        binary
     });
     BIN.clone()
 }
@@ -419,6 +422,43 @@ fn open_ap_config(ssid: &str) -> ApConfig {
             ..Default::default()
         }],
     }
+}
+
+fn base_compat_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-Base-Compat");
+    let radio = &mut config.radios[0];
+    radio.beacon_int = 200;
+    radio.supported_rates = Some(vec![10, 20, 60, 120, 240, 540]);
+    radio.basic_rates = Some(vec![10, 20, 60]);
+    radio.country = Some("CN".to_string());
+    radio.ieee80211d = true;
+    let bss = &mut radio.bss[0];
+    bss.dtim_period = 3;
+    bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
+    bss.wmm_enabled = true;
+    config
+}
+
+fn open_5ghz_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-5GHz");
+    let radio = &mut config.radios[0];
+    radio.channel = 36;
+    radio.hw_mode = "a".to_string();
+    radio.country = Some("CN".to_string());
+    radio.ieee80211d = true;
+    config
+}
+
+fn limited_ap_config(max_num_sta: u16) -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-Limited");
+    config.radios[0].bss[0].max_num_sta = max_num_sta;
+    config
+}
+
+fn inactivity_ap_config(seconds: u16) -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-Inactivity");
+    config.radios[0].bss[0].ap_max_inactivity = seconds;
+    config
 }
 
 /// WPA2-PSK BSS configuration used by the PSK connect/roam tests.
@@ -815,6 +855,178 @@ async fn wifi_client_open_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_base_compatibility() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_base_compatibility: test binary not \
+             running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(base_compat_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    let mut network = crate::NetworkConfig::new("Test-WIFI-Base-Compat");
+    network.hidden = true;
+    config.networks.push(network);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("selected BSS metadata");
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let params = loop {
+        let params = client
+            .station_bss_parameters(TEST_NIC)
+            .await
+            .expect("query BSS parameters");
+        if params.is_some_and(|params| {
+            params.beacon_interval == 200 && params.dtim_period == 3
+        }) {
+            break params.expect("checked BSS parameters");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "kernel did not report the negotiated beacon timing: {params:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert_eq!(info.freq_mhz, 2412);
+    assert_eq!(params.beacon_interval, 200);
+    assert_eq!(params.dtim_period, 3);
+    assert_eq!(
+        info.supported_rates_100kbps,
+        vec![10, 20, 60, 120, 240, 540]
+    );
+    assert_eq!(info.basic_rates_100kbps, vec![10, 20, 60]);
+    assert!(info.wmm);
+    assert!(!info.wmm_uapsd);
+    assert_eq!(info.country_code, Some(*b"CN"));
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_open_5ghz_country() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_open_5ghz_country: test binary not \
+             running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(open_5ghz_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-5GHz", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    let info = client.current_bss_info(TEST_NIC).expect("BSS metadata");
+    assert_eq!(info.freq_mhz, 5180);
+    assert_eq!(info.country_code, Some(*b"CN"));
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_rejects_station_over_limit() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_rejects_station_over_limit: test binary \
+             not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap_with_radios(limited_ap_config(1), 3);
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-Limited", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20)
+        .await
+        .expect("first station connects");
+
+    Command::new("iw")
+        .args(["dev", TEST_NIC2, "connect", "Test-WIFI-Limited", "2412"])
+        .output()
+        .expect("second station connect");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let link = Command::new("iw")
+        .args(["dev", TEST_NIC2, "link"])
+        .output()
+        .expect("second station link status");
+    let link = String::from_utf8_lossy(&link.stdout);
+    assert!(
+        !link.contains("Connected to"),
+        "second station unexpectedly connected:\n{link}"
+    );
+    let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
+        .unwrap_or_default();
+    assert!(
+        log.contains("rejecting authentication") && log.contains("status=17"),
+        "AP log does not show a status-17 rejection:\n{log}"
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_inactivity_expires_station() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_inactivity_expires_station: test binary \
+             not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(inactivity_ap_config(2));
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-Inactivity", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20)
+        .await
+        .expect("station connects");
+
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let status = control_request(
+            std::path::Path::new("/tmp/shuli_rs_test_apd.sock"),
+            "status",
+        )
+        .expect("AP status");
+        if status.contains("stations=0") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "station did not expire: {status}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     client.shutdown().await;
 }
 
