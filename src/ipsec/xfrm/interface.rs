@@ -83,7 +83,7 @@ pub(crate) async fn delete(
 ) -> Result<(), IpsecError> {
     handle
         .link()
-        .del(interface.if_index)
+        .del_iface(interface.if_index)
         .execute()
         .await
         .map_err(|e| {

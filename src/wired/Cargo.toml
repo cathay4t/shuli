@@ -16,7 +16,7 @@ name = "shuli_wired"
 path = "lib.rs"
 
 [dependencies]
-shuli-core.workspace = true
+shuli-core = { workspace = true, features = ["eap"] }
 tokio.workspace = true
 log.workspace = true
 libc.workspace = true

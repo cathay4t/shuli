@@ -16,7 +16,7 @@ name = "shuli_ipsec"
 path = "lib.rs"
 
 [dependencies]
-shuli-core.workspace = true
+shuli-core = { workspace = true, features = ["eap"] }
 ring.workspace = true
 cbc.workspace = true
 aes.workspace = true

@@ -284,7 +284,7 @@ async fn apply_link_addresses(
         }
         let result = handle
             .address()
-            .add(interface.if_index, address.address, address.prefix_len)
+            .add_ip(interface.if_index, address.address, address.prefix_len)
             .execute()
             .await;
         if let Err(error) = result {

@@ -82,7 +82,7 @@ async fn apply_dhcpv4_lease(
     let ip = IpAddr::V4(lease.yiaddr);
     handle
         .address()
-        .add(if_index, ip, lease.prefix_length())
+        .add_ip(if_index, ip, lease.prefix_length())
         .replace()
         .execute()
         .await

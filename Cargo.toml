@@ -19,7 +19,7 @@ documentation = "https://github.com/cathay4t/shuli"
 repository = "https://github.com/cathay4t/shuli"
 
 [workspace.dependencies]
-shuli-core = { path = "src/core" }
+shuli-core = { path = "src/core", default-features = false }
 shuli-wifi = { path = "src/wifi" }
 shuli-wired = { path = "src/wired" }
 shuli-ipsec = { path = "src/ipsec" }
@@ -39,7 +39,7 @@ netlink-proto = "1.0.0-rc2"
 netlink-sys = "1.0.0-rc2"
 rtnetlink = { git = "https://github.com/rust-netlink/rtnetlink.git" }
 nl-macsec = { git = "https://github.com/rust-netlink/nl-macsec.git" }
-wl-nl80211 = { git = "https://github.com/rust-netlink/wl-nl80211.git" }
+wl-nl80211 = { path = "../netlink/wl-nl80211" }
 netlink-packet-xfrm = { git = "https://github.com/rust-netlink/netlink-packet-xfrm.git" }
 mozim = { version = "0.3.2", default-features = false, features = ["netlink"] }
 p256 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }

@@ -20,7 +20,7 @@ default = ["enterprise"]
 enterprise = ["shuli-core/eap"]
 
 [dependencies]
-shuli-core = { workspace = true, default-features = false, features = [
+shuli-core = { workspace = true, features = [
     "netlink",
     "wifi-crypto",
 ] }

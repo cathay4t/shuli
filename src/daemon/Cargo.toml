@@ -13,7 +13,7 @@ name = "shulid"
 path = "main.rs"
 
 [dependencies]
-shuli-core.workspace = true
+shuli-core = { workspace = true, features = ["eap"] }
 shuli-wifi.workspace = true
 shuli-wired.workspace = true
 shuli-ipsec.workspace = true
