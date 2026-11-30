@@ -195,6 +195,7 @@ impl Case {
                 supported_rates: None,
                 basic_rates: None,
                 country: None,
+                ieee80211d: false,
                 bss,
             }],
         }

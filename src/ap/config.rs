@@ -52,6 +52,10 @@ pub struct RadioConfig {
     /// Regulatory country code (optional).
     #[serde(default)]
     pub country: Option<String>,
+    /// Include the IEEE 802.11d Country element in beacons and probe
+    /// responses. Requires `country`.
+    #[serde(default)]
+    pub ieee80211d: bool,
     /// BSSes served by this radio.
     #[serde(default)]
     pub bss: Vec<BssConfig>,
@@ -68,12 +72,31 @@ impl Default for RadioConfig {
             supported_rates: None,
             basic_rates: None,
             country: None,
+            ieee80211d: false,
             bss: Vec::new(),
         }
     }
 }
 
 impl RadioConfig {
+    /// Normalized two-letter regulatory country code.
+    pub(crate) fn country_code(&self) -> Result<Option<[u8; 2]>, WifiError> {
+        let Some(country) = self.country.as_deref() else {
+            return Ok(None);
+        };
+        let bytes = country.as_bytes();
+        if bytes.len() != 2 || !bytes.iter().all(u8::is_ascii_alphabetic) {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!("invalid country code {country:?}"),
+            ));
+        }
+        Ok(Some([
+            bytes[0].to_ascii_uppercase(),
+            bytes[1].to_ascii_uppercase(),
+        ]))
+    }
+
     /// Effective supported and basic rate sets in 100 kbit/s units.
     pub(crate) fn rate_sets(&self) -> Result<(Vec<u16>, Vec<u16>), WifiError> {
         let default_supported: &[u16] = match self.hw_mode.as_str() {
@@ -513,13 +536,14 @@ impl ApConfig {
         })
     }
 
-    fn validate(&self) -> Result<(), WifiError> {
+    pub(crate) fn validate(&self) -> Result<(), WifiError> {
         if self.radios.is_empty() {
             return Err(WifiError::new(
                 ErrorKind::InvalidConfig,
                 "no radios configured",
             ));
         }
+        let mut regulatory_country = None;
         for radio in &self.radios {
             if radio.beacon_int == 0 {
                 return Err(WifiError::new(
@@ -534,6 +558,25 @@ impl ApConfig {
                 ));
             }
             radio.rate_sets()?;
+            let country = radio.country_code()?;
+            if country.is_some_and(|country| {
+                regulatory_country
+                    .is_some_and(|configured| configured != country)
+            }) {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "all radios must use the same regulatory country",
+                ));
+            }
+            if country.is_some() {
+                regulatory_country = country;
+            }
+            if radio.ieee80211d && country.is_none() {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "ieee80211d requires country",
+                ));
+            }
             for (i, bss) in radio.bss.iter().enumerate() {
                 if bss.dtim_period == 0 {
                     return Err(WifiError::new(
@@ -683,6 +726,7 @@ mod tests {
                 supported_rates: None,
                 basic_rates: None,
                 country: None,
+                ieee80211d: false,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
         };
@@ -712,6 +756,7 @@ mod tests {
                 supported_rates: None,
                 basic_rates: None,
                 country: None,
+                ieee80211d: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -733,6 +778,7 @@ mod tests {
             supported_rates: Some(vec![120, 240, 60]),
             basic_rates: Some(vec![120, 240]),
             country: None,
+            ieee80211d: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.rate_sets().unwrap();
@@ -758,6 +804,7 @@ mod tests {
             supported_rates: Some(vec![60, 120, 240]),
             basic_rates: Some(vec![60, 240]),
             country: None,
+            ieee80211d: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.encoded_rate_sets().unwrap();
@@ -796,6 +843,7 @@ mod tests {
                 supported_rates: None,
                 basic_rates: None,
                 country: None,
+                ieee80211d: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -818,6 +866,7 @@ mod tests {
                 supported_rates: None,
                 basic_rates: None,
                 country: None,
+                ieee80211d: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -827,5 +876,31 @@ mod tests {
         assert!(config.validate().is_err());
         config.radios[0].bss[0].max_num_sta = 2007;
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn regulatory_country_is_validated_and_consistent() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 36,
+                hw_mode: "a".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: Some("cn".to_string()),
+                ieee80211d: true,
+                bss: vec![bss("test")],
+            }],
+        };
+        assert_eq!(config.radios[0].country_code().unwrap(), Some(*b"CN"));
+        assert!(config.validate().is_ok());
+
+        config.radios[0].country = Some("C1".to_string());
+        assert!(config.validate().is_err());
+        config.radios[0].country = None;
+        assert!(config.validate().is_err());
     }
 }

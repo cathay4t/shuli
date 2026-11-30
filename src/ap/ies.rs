@@ -9,6 +9,7 @@ use crate::config::{
 pub(crate) const EID_SSID: u8 = 0;
 pub(crate) const EID_SUPPORTED_RATES: u8 = 1;
 pub(crate) const EID_DS_PARAM: u8 = 3;
+pub(crate) const EID_COUNTRY: u8 = 7;
 pub(crate) const EID_ERP: u8 = 42;
 pub(crate) const EID_RM_ENABLED_CAPAB: u8 = 70;
 pub(crate) const EID_RSN: u8 = 48;
@@ -31,6 +32,21 @@ pub(crate) fn ie(element_id: u8, body: &[u8]) -> Vec<u8> {
 
 pub(crate) fn ds_ie(channel: u32) -> Vec<u8> {
     ie(EID_DS_PARAM, &[channel as u8])
+}
+
+/// Country element with a single-channel subband triplet.
+pub(crate) fn country_ie(country: [u8; 2], channel: u32) -> Vec<u8> {
+    ie(
+        EID_COUNTRY,
+        &[
+            country[0],
+            country[1],
+            b' ',
+            channel as u8,
+            1,
+            20, // Conservatively cap the advertised EIRP at 20 dBm.
+        ],
+    )
 }
 
 pub(crate) fn supported_rates_ies(rates: &[u8]) -> Vec<u8> {
@@ -154,10 +170,15 @@ pub(crate) fn beacon_head(
 /// Beacon elements after the kernel-generated TIM element.
 pub(crate) fn beacon_tail(
     bss: &BssConfig,
+    channel: u32,
     rates: &[u8],
     legacy_24ghz: bool,
+    country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
+    if let Some(country) = country {
+        out.extend_from_slice(&country_ie(country, channel));
+    }
     if legacy_24ghz {
         out.extend_from_slice(&erp_ie());
     }
@@ -186,6 +207,7 @@ pub(crate) fn probe_resp_body(
     beacon_interval: u16,
     rates: &[u8],
     legacy_24ghz: bool,
+    country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(256);
     body.extend_from_slice(&[0u8; 8]); // Timestamp
@@ -193,7 +215,13 @@ pub(crate) fn probe_resp_body(
     body.extend_from_slice(
         &capability_info(&bss.security, legacy_24ghz).to_le_bytes(),
     );
-    body.extend_from_slice(&management_ies(bss, channel, rates, legacy_24ghz));
+    body.extend_from_slice(&management_ies(
+        bss,
+        channel,
+        rates,
+        legacy_24ghz,
+        country,
+    ));
     body
 }
 
@@ -309,8 +337,16 @@ pub(crate) fn management_ies(
     channel: u32,
     rates: &[u8],
     legacy_24ghz: bool,
+    country: Option<[u8; 2]>,
 ) -> Vec<u8> {
-    management_ies_for(bss, channel, bss.ssid.as_bytes(), rates, legacy_24ghz)
+    management_ies_for(
+        bss,
+        channel,
+        bss.ssid.as_bytes(),
+        rates,
+        legacy_24ghz,
+        country,
+    )
 }
 
 /// Like [`management_ies`] but with an explicit SSID (an empty slice for
@@ -321,12 +357,18 @@ pub(crate) fn management_ies_for(
     ssid: &[u8],
     rates: &[u8],
     legacy_24ghz: bool,
+    country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
     out.extend_from_slice(&supported_rates_ie(rates));
     if legacy_24ghz {
         out.extend_from_slice(&ds_ie(channel));
+    }
+    if let Some(country) = country {
+        out.extend_from_slice(&country_ie(country, channel));
+    }
+    if legacy_24ghz {
         out.extend_from_slice(&erp_ie());
     }
     out.extend_from_slice(&extended_supported_rates_ie(rates));
@@ -460,14 +502,14 @@ mod tests {
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
         );
 
-        let tail = beacon_tail(&bss, &G_RATES, true);
+        let tail = beacon_tail(&bss, 1, &G_RATES, true, None);
         assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
     }
 
     #[test]
     fn probe_response_uses_standard_element_order() {
         let bss = BssConfig::new("shuli-order");
-        let body = probe_resp_body(&bss, 1, 250, &G_RATES, true);
+        let body = probe_resp_body(&bss, 1, 250, &G_RATES, true, None);
         assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
         assert_eq!(
             ie_ids(&body[12..]),
@@ -487,11 +529,27 @@ mod tests {
         let head =
             beacon_head([2, 0, 0, 0, 0, 1], &bss, 36, 100, &A_RATES, false);
         assert_eq!(ie_ids(&head[36..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
-        assert!(beacon_tail(&bss, &A_RATES, false).is_empty());
+        assert!(beacon_tail(&bss, 36, &A_RATES, false, None).is_empty());
 
-        let body = probe_resp_body(&bss, 36, 100, &A_RATES, false);
+        let body = probe_resp_body(&bss, 36, 100, &A_RATES, false, None);
         assert_eq!(ie_ids(&body[12..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
         assert_eq!(capability_info(&bss.security, false), CAPABILITY_ESS);
+    }
+
+    #[test]
+    fn country_element_uses_the_operating_channel_triplet() {
+        assert_eq!(
+            country_ie(*b"CN", 36),
+            vec![EID_COUNTRY, 6, b'C', b'N', b' ', 36, 1, 20]
+        );
+
+        let bss = BssConfig::new("shuli-5g");
+        let body =
+            probe_resp_body(&bss, 36, 100, &A_RATES, false, Some(*b"CN"));
+        assert_eq!(
+            ie_ids(&body[12..]),
+            vec![EID_SSID, EID_SUPPORTED_RATES, EID_COUNTRY]
+        );
     }
 
     #[test]
@@ -587,7 +645,7 @@ mod tests {
     #[test]
     fn beacon_tail_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let tail = beacon_tail(&bss, &G_RATES, true);
+        let tail = beacon_tail(&bss, 1, &G_RATES, true, None);
         assert_eq!(
             ie_ids(&tail),
             vec![
@@ -606,7 +664,7 @@ mod tests {
     #[test]
     fn probe_response_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let body = probe_resp_body(&bss, 1, 100, &G_RATES, true);
+        let body = probe_resp_body(&bss, 1, 100, &G_RATES, true, None);
         assert_eq!(
             ie_ids(&body[12..]),
             vec![

@@ -5,6 +5,9 @@
 use std::ffi::CString;
 
 use futures_util::{TryStream, TryStreamExt};
+use netlink_packet_core::{
+    DefaultNla, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload,
+};
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
@@ -12,6 +15,8 @@ use wl_nl80211::{
     Nl80211Features, Nl80211Handle, Nl80211InterfaceType, Nl80211Message,
     Nl80211NewInterface, Nl80211RegisterFrame,
 };
+
+const NL80211_ATTR_REG_ALPHA2: u16 = 33;
 
 /// Drain a request stream to its ACK/response.
 pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
@@ -22,6 +27,41 @@ where
     let mut stream = stream;
     while stream.try_next().await?.is_some() {}
     Ok(())
+}
+
+/// Ask cfg80211 to apply a two-letter regulatory country.
+pub(crate) async fn set_regulatory_country(
+    handle: &mut Nl80211Handle,
+    country: [u8; 2],
+) -> Result<(), WifiError> {
+    let mut message =
+        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
+            cmd: Nl80211Command::ReqSetReg,
+            attributes: regulatory_country_attrs(country),
+        }));
+    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+    let mut responses = handle.request(message).await?;
+    while let Some(response) = responses.try_next().await? {
+        if let NetlinkPayload::Error(error) = response.payload
+            && let Some(code) = error.code
+        {
+            return Err(WifiError::new(
+                ErrorKind::Nl80211,
+                format!(
+                    "failed to set regulatory country {}: netlink error {code}",
+                    String::from_utf8_lossy(&country)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn regulatory_country_attrs(country: [u8; 2]) -> Vec<Nl80211Attr> {
+    vec![Nl80211Attr::Other(DefaultNla::new(
+        NL80211_ATTR_REG_ALPHA2,
+        country.to_vec(),
+    ))]
 }
 
 /// Resolve a wiphy name (`phyN`) to its wiphy index.
@@ -265,7 +305,12 @@ fn io_error(what: &str) -> WifiError {
 
 #[cfg(test)]
 mod tests {
-    use super::desired_link_flags;
+    use netlink_packet_core::Nla;
+    use wl_nl80211::Nl80211Attr;
+
+    use super::{
+        NL80211_ATTR_REG_ALPHA2, desired_link_flags, regulatory_country_attrs,
+    };
 
     #[test]
     fn link_up_change_preserves_other_flags() {
@@ -274,6 +319,16 @@ mod tests {
         assert_ne!(up, original);
         assert_eq!(desired_link_flags(up, true), up);
         assert_eq!(desired_link_flags(up, false), original);
+    }
+
+    #[test]
+    fn regulatory_country_uses_alpha2_attribute() {
+        let attrs = regulatory_country_attrs(*b"CN");
+        let Nl80211Attr::Other(nla) = &attrs[0] else {
+            panic!("expected raw REG_ALPHA2 attribute");
+        };
+        assert_eq!(nla.kind(), NL80211_ATTR_REG_ALPHA2);
+        assert_eq!(nla.value(), b"CN");
     }
 }
 

@@ -73,6 +73,7 @@ struct RadioRuntime {
     basic_rates: Vec<u8>,
     ap_uapsd_supported: bool,
     legacy_24ghz: bool,
+    country: Option<[u8; 2]>,
 }
 
 struct Station {
@@ -138,6 +139,7 @@ struct BssRuntime {
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
     legacy_24ghz: bool,
+    country: Option<[u8; 2]>,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -203,6 +205,7 @@ type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
 impl ApDaemon {
     /// Create the daemon, create/configure its BSSes and start beaconing.
     pub async fn start(config: ApConfig) -> Result<Self, WifiError> {
+        config.validate()?;
         let (conn, mut handle, event_rx) = wl_nl80211::new_connection()
             .map_err(|e| {
                 WifiError::new(
@@ -230,6 +233,15 @@ impl ApDaemon {
                 )
             })?;
         tokio::spawn(mgmt_conn);
+
+        let regulatory_country = config
+            .radios
+            .iter()
+            .find_map(|radio| radio.country_code().transpose())
+            .transpose()?;
+        if let Some(country) = regulatory_country {
+            nl::set_regulatory_country(&mut handle, country).await?;
+        }
 
         let (eapol_tx, eapol_rx) = mpsc::unbounded_channel();
         let mut radios = Vec::new();
@@ -284,6 +296,11 @@ impl ApDaemon {
                 basic_rates,
                 ap_uapsd_supported,
                 legacy_24ghz: matches!(radio.hw_mode.as_str(), "b" | "g"),
+                country: if radio.ieee80211d {
+                    radio.country_code()?
+                } else {
+                    None
+                },
             });
             prepare_bsses(
                 &mut handle,
@@ -560,6 +577,7 @@ impl ApDaemon {
                 bss.beacon_interval,
                 &bss.rates,
                 bss.legacy_24ghz,
+                bss.country,
             );
             let mut frame =
                 ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
@@ -2535,6 +2553,7 @@ async fn prepare_bsses(
             rates: rt.rates.clone(),
             basic_rates: rt.basic_rates.clone(),
             legacy_24ghz: rt.legacy_24ghz,
+            country: rt.country,
             created,
             running: false,
             next_aid: 1,
@@ -2679,12 +2698,19 @@ async fn start_bss(
         &bss.rates,
         bss.legacy_24ghz,
     );
-    let tail = ies::beacon_tail(&bss.config, &bss.rates, bss.legacy_24ghz);
+    let tail = ies::beacon_tail(
+        &bss.config,
+        bss.channel,
+        &bss.rates,
+        bss.legacy_24ghz,
+        bss.country,
+    );
     let response_ies = ies::management_ies(
         &bss.config,
         bss.channel,
         &bss.rates,
         bss.legacy_24ghz,
+        bss.country,
     );
     let hidden = nl80211_hidden_ssid_mode(&bss.config);
     let mut attrs = Nl80211StartAp::new(bss.if_index)
