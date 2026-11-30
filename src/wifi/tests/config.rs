@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(feature = "enterprise")]
+use crate::EapConfig;
 use crate::{
-    EapConfig, Ieee80211CipherSuite, SecurityType,
+    Ieee80211CipherSuite, SecurityType,
     config::{KnownBss, NetworkConfig, NetworkConfigHints, WifiConfig},
 };
 
@@ -257,6 +259,7 @@ fn security_type_serde_uses_stable_names() {
 }
 
 #[test]
+#[cfg(feature = "enterprise")]
 fn eap_config_defaults_to_none_and_can_be_set() {
     let mut network = NetworkConfig::new("Enterprise-WIFI");
     assert!(network.eap.is_none(), "EAP credentials must be opt-in");
@@ -334,12 +337,22 @@ fn network_accepts_only_matching_security() {
         assert!(!psk.accepts_security(security), "{security:?}");
     }
 
-    let mut ent = NetworkConfig::new("ENT");
-    ent.set_eap(crate::EapConfig::default());
-    assert!(ent.accepts_security(SecurityType::Wpa2Ent));
-    assert!(ent.accepts_security(SecurityType::Wpa2EntSha256));
-    assert!(!ent.accepts_security(SecurityType::Wpa2Psk));
-    assert!(!ent.accepts_security(SecurityType::Open));
+    #[cfg(feature = "enterprise")]
+    {
+        let mut ent = NetworkConfig::new("ENT");
+        ent.set_eap(crate::EapConfig::default());
+        assert!(ent.accepts_security(SecurityType::Wpa2Ent));
+        assert!(ent.accepts_security(SecurityType::Wpa2EntSha256));
+        assert!(!ent.accepts_security(SecurityType::Wpa2Psk));
+        assert!(!ent.accepts_security(SecurityType::Open));
+    }
+
+    #[cfg(not(feature = "enterprise"))]
+    {
+        let ent = NetworkConfig::new("ENT");
+        assert!(!ent.accepts_security(SecurityType::Wpa2Ent));
+        assert!(!ent.accepts_security(SecurityType::Wpa2EntSha256));
+    }
 
     let open = NetworkConfig::new("OPEN");
     assert!(open.accepts_security(SecurityType::Open));

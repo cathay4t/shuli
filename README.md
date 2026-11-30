@@ -52,6 +52,11 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
 * `shulid` - the client daemon.
 * `tools/` - developer/debugging tools.
 
+WPA2/WPA3-Enterprise support is enabled by default through the
+`shuli-wifi` crate's `enterprise` Cargo feature. Build with
+`--no-default-features` to omit the EAP/EAP-TLS supplicant and its TLS
+dependency.
+
 ## Using the daemon for simple WiFi configuration
 
 Full configuration examples are stored in

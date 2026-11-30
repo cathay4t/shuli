@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use netlink_packet_core::{NetlinkPayload, Nla};
+#[cfg(feature = "enterprise")]
 use shuli_core::eapol::EapolEapFrame;
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211AkmSuite, Ieee80211AuthFrame,
@@ -14,16 +15,17 @@ use wl_nl80211::{
 
 use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
-    AuthMethod, EapAction, EapPacket, ErrorKind, FastReconnect,
-    FourWayCompletion, Ieee80211ReasonCode, Ieee80211StatusCode, MicAlg,
-    MlmeMode,
+    AuthMethod, ErrorKind, FastReconnect, FourWayCompletion,
+    Ieee80211ReasonCode, Ieee80211StatusCode, MicAlg, MlmeMode,
     Nl80211Authenticate, Nl80211Event, Nl80211EventMsg, Nl80211Key,
     Nl80211KeyDefaultType, Nl80211RekeyOffload, OweAuth,
     RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, SecurityType, WifiError, WifiEvent,
-    association_result_applies,
-    WifiIface, WifiState, fatal_disconnect_error, fmt_transition_disable,
-    is_fatal_disconnect_reason, owe, wowlan_wakeup_requires_reconnect,
+    WifiIface, WifiState, association_result_applies, fatal_disconnect_error,
+    fmt_transition_disable, is_fatal_disconnect_reason, owe,
+    wowlan_wakeup_requires_reconnect,
 };
+#[cfg(feature = "enterprise")]
+use super::{EapAction, EapPacket};
 use crate::{
     ETH_ALEN, auth::is_temporary_reject_status,
     crypto::handshake4::FourWayState, nl80211::extract_rsn_from_ies,
@@ -892,8 +894,16 @@ impl WifiIface {
             }
 
             Nl80211Event::ControlPortFrame(frame) => match frame {
+                #[cfg(feature = "enterprise")]
                 Ieee80211EapolFrame::Eap(eap) => {
                     self.handle_eap_frame(&eap.payload).await;
+                }
+                #[cfg(not(feature = "enterprise"))]
+                Ieee80211EapolFrame::Eap(_) => {
+                    log::debug!(
+                        "ignoring EAPOL-EAP frame without the enterprise \
+                         feature"
+                    );
                 }
                 Ieee80211EapolFrame::Key(key) => {
                     self.handle_control_port_frame(&key.raw).await;
@@ -1873,8 +1883,16 @@ impl WifiIface {
     pub(crate) async fn handle_control_port_frame(&mut self, frame: &[u8]) {
         // 802.1X EAP frames (EAPOL type 0) arrive on the
         // same control port as EAPOL-Key frames.
+        #[cfg(feature = "enterprise")]
         if let Some(eap) = EapolEapFrame::parse(frame) {
             self.handle_eap_frame(&eap.payload).await;
+            return;
+        }
+        #[cfg(not(feature = "enterprise"))]
+        if frame.get(1) == Some(&0u8) {
+            log::debug!(
+                "ignoring EAPOL-EAP frame without the enterprise feature"
+            );
             return;
         }
 
@@ -2418,6 +2436,7 @@ impl WifiIface {
 
     /// feed an EAP packet into the 802.1X peer state
     /// machine and act on its output (response / Success / Failure).
+    #[cfg(feature = "enterprise")]
     pub(crate) async fn handle_eap_frame(&mut self, eap_pdu: &[u8]) {
         let Some(packet) = EapPacket::parse(eap_pdu) else {
             log::warn!("unparseable EAP packet ({} bytes)", eap_pdu.len());

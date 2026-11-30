@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! WiFi (WPA) authentication library.
+//!
+//! WPA2/WPA3-Enterprise authentication is enabled by the default
+//! `enterprise` Cargo feature. Disable default features and omit
+//! `enterprise` to build without the EAP/EAP-TLS supplicant and its TLS
+//! dependency.
 
 mod auth;
 mod client;
@@ -14,7 +19,10 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-pub use shuli_core::{EapConfig, ErrorKind, WifiError};
+#[cfg(feature = "enterprise")]
+pub use shuli_core::EapConfig;
+pub use shuli_core::{ErrorKind, WifiError};
+#[cfg(feature = "enterprise")]
 pub(crate) use shuli_core::{eap, eap_tls};
 pub(crate) use wl_nl80211::ETH_ALEN;
 pub use wl_nl80211::Ieee80211CipherSuite;

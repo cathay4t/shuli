@@ -2,15 +2,19 @@
 
 use wl_nl80211::Nl80211WowlanTriggersSupport;
 
+#[cfg(feature = "enterprise")]
+use super::EapPeer;
 use super::{
-    AuthMethod, ControlPort, EapPeer, FourWayState, OweAuth, PmksaCache,
-    PmksaEntry, SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS,
-    WifiEventReceiver, WifiEventSender,
+    AuthMethod, ControlPort, FourWayState, OweAuth, PmksaCache, PmksaEntry,
+    SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS, WifiEventReceiver,
+    WifiEventSender,
 };
 use crate::{
-    BssInfo, ETH_ALEN, EapConfig, NetworkConfig, ShuliNl80211Connection,
-    WifiConfig, WifiError, eap_tls::EapTlsConfig,
+    BssInfo, ETH_ALEN, NetworkConfig, ShuliNl80211Connection, WifiConfig,
+    WifiError,
 };
+#[cfg(feature = "enterprise")]
+use crate::{EapConfig, eap_tls::EapTlsConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -166,7 +170,16 @@ pub(crate) fn pmksa_stale_ssids(
         let still_valid = new.iter().any(|candidate| {
             candidate.ssid == network.ssid
                 && candidate.password == network.password
-                && candidate.eap == network.eap
+                && {
+                    #[cfg(feature = "enterprise")]
+                    {
+                        candidate.eap == network.eap
+                    }
+                    #[cfg(not(feature = "enterprise"))]
+                    {
+                        true
+                    }
+                }
                 && candidate.sae_password_id == network.sae_password_id
         });
         if !still_valid && !stale.iter().any(|ssid| ssid == &network.ssid) {
@@ -469,6 +482,7 @@ pub(crate) struct AuthSession {
     pub(crate) psk_pmk: Option<[u8; 32]>,
     /// EAP peer state machine for 802.1X networks
     /// (WPA2-Enterprise / later wired 802.1X).
+    #[cfg(feature = "enterprise")]
     pub(crate) eap_peer: Option<EapPeer>,
     /// PMK derived from the EAP MSK after EAP-Success (enterprise).
     pub(crate) eap_pmk: Option<[u8; 32]>,
@@ -752,6 +766,7 @@ pub(crate) struct WifiIface {
     /// and rebuilding the rustls client configuration on every
     /// authentication attempt is expensive; the parsed result is reused
     /// until the configured EAP settings change.
+    #[cfg(feature = "enterprise")]
     pub(crate) eap_tls_config: Option<(EapConfig, EapTlsConfig)>,
     /// Absolute deadline of the wait currently in flight, tagged with the
     /// state and duration that armed it.
@@ -817,7 +832,9 @@ mod tests {
         WaitDeadline, WifiState, bssid_ignore_timeout_secs, connection_is_live,
         network_update_action, pmksa_stale_ssids, resume_action,
     };
-    use crate::{BssInfo, EapConfig, NetworkConfig};
+    #[cfg(feature = "enterprise")]
+    use crate::EapConfig;
+    use crate::{BssInfo, NetworkConfig};
 
     #[test]
     fn reset_for_update_clears_the_ptk_rekey_marker() {
@@ -1133,19 +1150,6 @@ mod tests {
             vec!["A".to_string()]
         );
 
-        let mut old_eap_config = EapConfig::default();
-        old_eap_config.identity = "old".to_string();
-        let mut eap_old = network("E");
-        eap_old.set_eap(old_eap_config);
-        let mut new_eap_config = EapConfig::default();
-        new_eap_config.identity = "new".to_string();
-        let mut eap_new = eap_old.clone();
-        eap_new.set_eap(new_eap_config);
-        assert_eq!(
-            pmksa_stale_ssids(&[eap_old], &[eap_new]),
-            vec!["E".to_string()]
-        );
-
         let mut sae = network("S");
         sae.set_password("secret");
         sae.set_sae_password_id(Some("old-id"));
@@ -1160,6 +1164,23 @@ mod tests {
             pmksa_stale_ssids(&[old], &[]),
             vec!["A".to_string()],
             "removing a network drops its cache"
+        );
+    }
+
+    #[cfg(feature = "enterprise")]
+    #[test]
+    fn pmksa_cache_drops_entries_on_eap_credential_change() {
+        let mut old_eap_config = EapConfig::default();
+        old_eap_config.identity = "old".to_string();
+        let mut eap_old = network("E");
+        eap_old.set_eap(old_eap_config);
+        let mut new_eap_config = EapConfig::default();
+        new_eap_config.identity = "new".to_string();
+        let mut eap_new = eap_old.clone();
+        eap_new.set_eap(new_eap_config);
+        assert_eq!(
+            pmksa_stale_ssids(&[eap_old], &[eap_new]),
+            vec!["E".to_string()]
         );
     }
 

@@ -9,12 +9,16 @@
 //! passphrase) and EAP/802.1X plug in here without touching the client flow.
 
 use crate::{
-    ETH_ALEN, EapConfig, ErrorKind, WifiError, WifiIface,
+    ETH_ALEN, ErrorKind, WifiError, WifiIface,
     client::{ControlPortMode, MlmeMode},
     crypto::sae::SaeAuth,
+    scan::SecurityType,
+};
+#[cfg(feature = "enterprise")]
+use crate::{
+    EapConfig,
     eap::EapPeer,
     eap_tls::{EapTlsConfig, EapTlsMethod},
-    scan::SecurityType,
 };
 
 /// What the client should do after processing an authentication frame.
@@ -42,8 +46,8 @@ pub(crate) enum AuthAction {
 }
 
 /// The pre-association authentication method in use.
-/// TODO(WPA2/EAP): add `Psk` (derive PMK from passphrase, skip the SAE
-/// exchange) and `Eap` (802.1X) variants here.
+/// Enterprise EAP runs after association and does not need a
+/// pre-association [`AuthMethod`].
 pub(crate) enum AuthMethod {
     Sae(SaeAuth),
 }
@@ -279,6 +283,7 @@ impl WifiIface {
     /// [`EapConfig`], so an identity, path or server-name change rebuilds
     /// it; a change to the *content* of an unchanged certificate file is
     /// picked up on the next client start or network update.
+    #[cfg(feature = "enterprise")]
     fn eap_tls_method(
         &mut self,
         eap_cfg: &EapConfig,
@@ -330,7 +335,10 @@ impl WifiIface {
         self.auth.sae_confirm_sent = false;
         self.auth.sae_confirm_auth_data.clear();
         self.auth.sae_hnp_attempted = false;
-        self.auth.eap_peer = None;
+        #[cfg(feature = "enterprise")]
+        {
+            self.auth.eap_peer = None;
+        }
         self.auth.eap_pmk = None;
         // Do not clear `pending_connect_failures`: a duplicate CONNECT
         // failure of the previous association response may still be in
@@ -338,26 +346,30 @@ impl WifiIface {
         // already started.
         self.link.assoc_wpa_ie.clear();
 
-        // WPA2-Enterprise runs EAP over the control port
-        // after association.  Prepare the EAP peer + EAP-TLS method
-        // now, so the first EAP-Request/Identity finds it ready.
-        if matches!(
-            self.link.bss_info.security,
-            SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256
-        ) {
-            let eap_cfg = self.link.network.eap.clone().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
-                    format!(
-                        "{:?} network requires EAP credentials",
-                        self.link.bss_info.security
-                    ),
-                )
-            })?;
-            let method = self.eap_tls_method(&eap_cfg)?;
-            let mut peer = EapPeer::new(eap_cfg.identity.clone());
-            peer.set_method(Box::new(method));
-            self.auth.eap_peer = Some(peer);
+        #[cfg(feature = "enterprise")]
+        {
+            // WPA-Enterprise runs EAP over the control port after
+            // association. Prepare the peer now so the first
+            // EAP-Request/Identity finds it ready.
+            if matches!(
+                self.link.bss_info.security,
+                SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256
+            ) {
+                let eap_cfg =
+                    self.link.network.eap.clone().ok_or_else(|| {
+                        WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "{:?} network requires EAP credentials",
+                                self.link.bss_info.security
+                            ),
+                        )
+                    })?;
+                let method = self.eap_tls_method(&eap_cfg)?;
+                let mut peer = EapPeer::new(eap_cfg.identity.clone());
+                peer.set_method(Box::new(method));
+                self.auth.eap_peer = Some(peer);
+            }
         }
 
         // a cached PMKSA for the selected BSS replaces the full

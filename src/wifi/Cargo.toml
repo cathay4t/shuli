@@ -15,8 +15,15 @@ autotests = false
 name = "shuli_wifi"
 path = "lib.rs"
 
+[features]
+default = ["enterprise"]
+enterprise = ["shuli-core/eap"]
+
 [dependencies]
-shuli-core = { workspace = true, features = ["netlink", "wifi-crypto"] }
+shuli-core = { workspace = true, default-features = false, features = [
+    "netlink",
+    "wifi-crypto",
+] }
 wl-nl80211.workspace = true
 tokio.workspace = true
 log.workspace = true

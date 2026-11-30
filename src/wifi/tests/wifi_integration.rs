@@ -34,9 +34,11 @@ use std::{
 use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
+#[cfg(feature = "enterprise")]
+use shuli_ap::EapServerConfig;
 use shuli_ap::{
-    ApConfig, BssConfig, Cipher, EapServerConfig, FtConfig, Pmf, R0khEntry,
-    R1khEntry, RadioConfig, SaePwe, SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, Cipher, FtConfig, Pmf, R0khEntry, R1khEntry,
+    RadioConfig, SaePwe, SecurityConfig, SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -279,6 +281,7 @@ impl Drop for WifiTestEnv {
 /// WPA2-Personal with SHA-256 algorithms (AKM 6).
 /// Copy the self-signed test certificates to /tmp and write the EAP
 /// user file for the AP's internal EAP-TLS server.
+#[cfg(feature = "enterprise")]
 fn write_test_certs() {
     let cert_dir = "/tmp/shuli_rs_test_certs";
     std::fs::create_dir_all(cert_dir).expect("create cert dir");
@@ -487,6 +490,7 @@ fn sha256_psk_ap_config() -> ApConfig {
 
 /// One-BSS AP config with the given security settings.
 /// EAP server credentials shared by the Enterprise test APs.
+#[cfg(feature = "enterprise")]
 fn eap_server_config() -> EapServerConfig {
     let cert_dir = "/tmp/shuli_rs_test_certs";
     EapServerConfig {
@@ -497,6 +501,7 @@ fn eap_server_config() -> EapServerConfig {
     }
 }
 
+#[cfg(feature = "enterprise")]
 fn wpa2_eap_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-EAP",
@@ -509,6 +514,7 @@ fn wpa2_eap_ap_config() -> ApConfig {
     )
 }
 
+#[cfg(feature = "enterprise")]
 fn wpa3_eap_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-EAP3",
@@ -1924,6 +1930,7 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
 /// WPA2-Enterprise (802.1X / EAP-TLS, AKM 1) full flow:
 /// open-system auth, association, EAP identity + TLS over the control
 /// port, MSK -> PMK, 4-way handshake, and the encrypted data path.
+#[cfg(feature = "enterprise")]
 #[tokio::test]
 async fn wifi_client_wpa2_eap_connect() {
     init_logger();
@@ -2018,6 +2025,7 @@ async fn wifi_client_wpa2_eap_connect() {
 /// mandatory PMF.  EAP-TLS + 4-way must complete, the IGTK must be
 /// installed (an SA Query is answered by the kernel and the
 /// connection survives), and traffic must flow.
+#[cfg(feature = "enterprise")]
 #[tokio::test]
 async fn wifi_client_wpa3_eap_connect() {
     init_logger();
@@ -4537,6 +4545,7 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
 
 /// Forced FullMAC CONNECT + WPA2-Enterprise: EAP-TLS and the 4-way
 /// handshake both run in userspace over the raw PAE socket.
+#[cfg(feature = "enterprise")]
 #[tokio::test]
 async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
     init_logger();
@@ -4576,6 +4585,7 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
 }
 
 /// Forced FullMAC + WPA3-Enterprise baseline (AKM 5, mandatory PMF).
+#[cfg(feature = "enterprise")]
 #[tokio::test]
 async fn wifi_client_fullmac_wpa3_eap_connect() {
     init_logger();

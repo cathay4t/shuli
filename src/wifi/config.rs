@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "enterprise")]
 use shuli_core::EapConfig;
 use wl_nl80211::{ETH_ALEN, Ieee80211CipherSuite};
 
@@ -338,6 +339,7 @@ pub struct NetworkConfig {
     pub hidden: bool,
     /// EAP credentials for 802.1X networks (WPA-Enterprise / wired
     /// 802.1X). `None` for PSK/SAE/open networks.
+    #[cfg(feature = "enterprise")]
     pub eap: Option<EapConfig>,
     /// SAE PWE derivation mode (WPA3-Personal only). Defaults to
     /// [`SaePwe::Auto`]: hash-to-element first, hunting-and-pecking
@@ -372,6 +374,7 @@ impl NetworkConfig {
             switch_ssid_lower_than_dbm: DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
             wowlan: false,
             hidden: false,
+            #[cfg(feature = "enterprise")]
             eap: None,
             sae_pwe: SaePwe::Auto,
             sae_password_id: None,
@@ -429,6 +432,7 @@ impl NetworkConfig {
     }
 
     /// Attach EAP credentials to this network (802.1X).
+    #[cfg(feature = "enterprise")]
     pub fn set_eap(&mut self, eap: EapConfig) -> &mut Self {
         self.eap = Some(eap);
         self
@@ -477,7 +481,14 @@ impl NetworkConfig {
         match security {
             SecurityType::Unsupported => false,
             SecurityType::Open | SecurityType::Owe => {
-                self.password.is_none() && self.eap.is_none()
+                #[cfg(feature = "enterprise")]
+                {
+                    self.password.is_none() && self.eap.is_none()
+                }
+                #[cfg(not(feature = "enterprise"))]
+                {
+                    self.password.is_none()
+                }
             }
             SecurityType::Wpa2Psk
             | SecurityType::Wpa2PskSha256
@@ -486,11 +497,21 @@ impl NetworkConfig {
             | SecurityType::FtPsk
             | SecurityType::FtSae
             | SecurityType::FtSaeExtKey => {
-                self.password.is_some() && self.eap.is_none()
+                #[cfg(feature = "enterprise")]
+                {
+                    self.password.is_some() && self.eap.is_none()
+                }
+                #[cfg(not(feature = "enterprise"))]
+                {
+                    self.password.is_some()
+                }
             }
+            #[cfg(feature = "enterprise")]
             SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256 => {
                 self.eap.is_some() && self.password.is_none()
             }
+            #[cfg(not(feature = "enterprise"))]
+            SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256 => false,
         }
     }
 

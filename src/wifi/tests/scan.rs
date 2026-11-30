@@ -383,13 +383,17 @@ fn scan_selection_rejects_bss_with_mismatched_credentials() {
         best_scan_candidate_filtered(&[(psk, secured)], |_| true).is_some()
     );
 
-    let eap = BssInfo {
-        security: SecurityType::Wpa2Ent,
-        ..open.clone()
-    };
-    let mut enterprise = NetworkConfig::new("Corp");
-    enterprise.set_eap(crate::EapConfig::default());
-    assert!(
-        best_scan_candidate_filtered(&[(eap, enterprise)], |_| true).is_some()
-    );
+    #[cfg(feature = "enterprise")]
+    {
+        let eap = BssInfo {
+            security: SecurityType::Wpa2Ent,
+            ..open.clone()
+        };
+        let mut enterprise = NetworkConfig::new("Corp");
+        enterprise.set_eap(crate::EapConfig::default());
+        assert!(
+            best_scan_candidate_filtered(&[(eap, enterprise)], |_| true)
+                .is_some()
+        );
+    }
 }

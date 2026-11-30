@@ -284,6 +284,7 @@ impl WifiIface {
             bssid_ignore: BssidIgnoreList::default(),
             pmksa_cache: PmksaCache::default(),
             last_error: None,
+            #[cfg(feature = "enterprise")]
             eap_tls_config: None,
             wait_deadline: Default::default(),
         };

@@ -909,10 +909,7 @@ impl WifiIface {
             if bss_security.security != SecurityType::Unsupported
                 && !network.accepts_security(bss_security.security)
             {
-                let reason = format!(
-                    "BSS uses {:?} but the configured credentials do not match",
-                    bss_security.security
-                );
+                let reason = credential_mismatch_reason(bss_security.security);
                 log::info!(
                     "BSS {bssid:02x?} (ssid={bss_ssid}): {reason}; skipping"
                 );
@@ -1230,6 +1227,20 @@ fn security_from_rsne(body: &[u8]) -> (SecurityType, Option<String>) {
     } else {
         (best, None)
     }
+}
+
+fn credential_mismatch_reason(security: SecurityType) -> String {
+    #[cfg(not(feature = "enterprise"))]
+    if matches!(
+        security,
+        SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256
+    ) {
+        return format!(
+            "BSS uses {security:?}, but shuli-wifi was built without the \
+             `enterprise` feature"
+        );
+    }
+    format!("BSS uses {security:?} but the configured credentials do not match")
 }
 
 /// Convert a kernel scan dump (the raw `NL80211_CMD_GET_SCAN` BSS list)

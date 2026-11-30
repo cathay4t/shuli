@@ -4,11 +4,17 @@
 //! machine, EAP-TLS, and the common EAPOL-EAP frame codec used by both
 //! the WiFi and wired crates.
 
+#[cfg(feature = "eap")]
 mod config;
+#[cfg(feature = "eap")]
 pub mod eap;
+#[cfg(feature = "eap")]
 pub mod eap_server;
+#[cfg(feature = "eap")]
 pub mod eap_tls;
+#[cfg(feature = "eap")]
 pub mod eap_tls_server;
+#[cfg(feature = "eap")]
 pub mod eapol;
 mod error;
 #[cfg(feature = "wifi-crypto")]
@@ -18,6 +24,8 @@ pub mod wifi_crypto;
 #[cfg(test)]
 mod tests;
 
+pub use self::error::{ErrorKind, WifiError};
+#[cfg(feature = "eap")]
 pub use self::{
     config::EapConfig,
     eap_server::{
@@ -26,7 +34,6 @@ pub use self::{
     },
     eap_tls::{EapTlsConfig, EapTlsMethod},
     eap_tls_server::{EapTlsServer, EapTlsServerConfig},
-    error::{ErrorKind, WifiError},
 };
 
 /// Alias for callers that prefer a transport-neutral error name.

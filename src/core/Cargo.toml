@@ -16,7 +16,7 @@ path = "lib.rs"
 
 [dependencies]
 log.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, optional = true }
 wl-nl80211 = { workspace = true, optional = true }
 netlink-packet-core = { workspace = true, optional = true }
 p256 = { workspace = true, optional = true }
@@ -32,7 +32,8 @@ aes-kw = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 
 [features]
-default = []
+default = ["eap"]
+eap = ["dep:rustls"]
 netlink = ["dep:wl-nl80211", "dep:netlink-packet-core"]
 wifi-crypto = [
     "dep:p256",

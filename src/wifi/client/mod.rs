@@ -20,6 +20,8 @@ use wl_nl80211::{
     Nl80211WowlanTriggersSupport,
 };
 
+#[cfg(feature = "enterprise")]
+use crate::eap::{EapAction, EapPacket, EapPeer};
 use crate::{
     ErrorKind, NetworkConfig, ShuliNl80211Connection, WifiError,
     auth::{AuthAction, AuthMethod},
@@ -29,7 +31,6 @@ use crate::{
         kdf,
         owe::{self, OweAuth},
     },
-    eap::{EapAction, EapPacket, EapPeer},
     pmksa::{PmksaCache, PmksaEntry},
     scan::{SecurityType, best_retry_candidate, format_ssids},
 };
