@@ -6,7 +6,7 @@ use std::ffi::CString;
 
 use futures_util::{TryStream, TryStreamExt};
 use netlink_packet_core::{
-    DefaultNla, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload,
+    DefaultNla, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Nla,
 };
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
@@ -54,7 +54,19 @@ pub(crate) async fn set_regulatory_country(
             ));
         }
     }
-    Ok(())
+    for _ in 0..40 {
+        if get_regulatory_country(handle).await? == Some(country) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err(WifiError::new(
+        ErrorKind::Nl80211,
+        format!(
+            "regulatory country {} did not become active",
+            String::from_utf8_lossy(&country)
+        ),
+    ))
 }
 
 fn regulatory_country_attrs(country: [u8; 2]) -> Vec<Nl80211Attr> {
@@ -62,6 +74,37 @@ fn regulatory_country_attrs(country: [u8; 2]) -> Vec<Nl80211Attr> {
         NL80211_ATTR_REG_ALPHA2,
         country.to_vec(),
     ))]
+}
+
+async fn get_regulatory_country(
+    handle: &mut Nl80211Handle,
+) -> Result<Option<[u8; 2]>, WifiError> {
+    let mut message =
+        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
+            cmd: Nl80211Command::GetReg,
+            attributes: Vec::new(),
+        }));
+    message.header.flags = NLM_F_REQUEST;
+    let mut responses = handle.request(message).await?;
+    while let Some(response) = responses.try_next().await? {
+        let NetlinkPayload::InnerMessage(genl) = response.payload else {
+            continue;
+        };
+        let message = genl.payload;
+        if message.cmd != Nl80211Command::GetReg {
+            continue;
+        }
+        for attr in &message.attributes {
+            let Nl80211Attr::Other(nla) = attr else {
+                continue;
+            };
+            let value = nla.value();
+            if nla.kind() == NL80211_ATTR_REG_ALPHA2 && value.len() >= 2 {
+                return Ok(Some([value[0], value[1]]));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Resolve a wiphy name (`phyN`) to its wiphy index.
