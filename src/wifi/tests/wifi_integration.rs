@@ -449,6 +449,12 @@ fn bridge_ap_config() -> ApConfig {
     config
 }
 
+fn isolated_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-ISOLATE");
+    config.radios[0].bss[0].ap_isolate = true;
+    config
+}
+
 fn base_compat_ap_config() -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-Base-Compat");
     let radio = &mut config.radios[0];
@@ -1090,6 +1096,51 @@ async fn wifi_client_ap_bridge_attachment() {
         "AP interface is not attached to the bridge:\n{output}"
     );
     ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_isolation_blocks_station_to_station_\
+             traffic: test binary not running as root (`.cargo/config.toml` \
+             runs tests via `sudo`, so plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap_with_radios(isolated_ap_config(), 3);
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-ISOLATE", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    sh_ok(&format!(
+        "iw dev {TEST_NIC2} connect Test-WIFI-ISOLATE 2412"
+    ));
+    sh_ok(&format!(
+        "ip addr add 192.0.2.101/24 dev {TEST_NIC2}"
+    ));
+    sh_ok(&format!(
+        "ping -I {TEST_NIC2} -c 1 -W 2 192.0.2.1"
+    ));
+    sh_ok(&format!("ip addr add 192.0.2.100/24 dev {TEST_NIC}"));
+    let station_to_station = Command::new("ping")
+        .args(["-I", TEST_NIC, "-c", "3", "-W", "1", "192.0.2.101"])
+        .output()
+        .expect("station-to-station ping");
+    sh_allow_fail(&format!("ip addr del 192.0.2.100/24 dev {TEST_NIC}"));
+    sh_allow_fail(&format!(
+        "ip addr del 192.0.2.101/24 dev {TEST_NIC2}"
+    ));
+    assert!(
+        !station_to_station.status.success(),
+        "AP isolation forwarded station-to-station traffic:\n{}{}",
+        String::from_utf8_lossy(&station_to_station.stdout),
+        String::from_utf8_lossy(&station_to_station.stderr)
+    );
     client.shutdown().await;
 }
 

@@ -49,6 +49,7 @@ use crate::{
 };
 
 const AID_MAX: u16 = 2007;
+const NL80211_ATTR_AP_ISOLATE: u16 = 96;
 
 const FRAME_TYPE_MGMT: u16 = 0x0000;
 const STYPE_ASSOC_REQ: u16 = 0x0000;
@@ -3384,6 +3385,9 @@ async fn start_bss(
             )])
             .cipher_group(cipher_suite(bss.config.security.group_cipher));
     }
+    if let Some(attr) = ap_isolate_attr(bss.config.ap_isolate) {
+        attrs = attrs.replace(attr);
+    }
     let attrs = attrs.build();
     log::debug!(
         "starting AP on {} (ifindex {}, freq {})",
@@ -3478,6 +3482,15 @@ fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
             wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
         }
     }
+}
+
+fn ap_isolate_attr(enabled: bool) -> Option<Nl80211Attr> {
+    enabled.then(|| {
+        Nl80211Attr::Other(netlink_packet_core::DefaultNla::new(
+            NL80211_ATTR_AP_ISOLATE,
+            vec![1],
+        ))
+    })
 }
 
 async fn stop_bss(
@@ -3594,7 +3607,10 @@ pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
 
 #[cfg(test)]
 mod tests {
+    use netlink_packet_core::Nla;
+
     use super::{
+        NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
         association_capacity_available, deleted_station_attrs, ft_assoc_ies,
         inactivity_timeout, nl80211_hidden_ssid_mode, should_answer_probe,
         station_inactive_time,
@@ -3702,5 +3718,17 @@ mod tests {
 
         message.cmd = wl_nl80211::Nl80211Command::GetStation;
         assert_eq!(station_inactive_time(&message), None);
+    }
+
+    #[test]
+    fn ap_isolation_uses_the_nl80211_u8_attribute() {
+        let Some(wl_nl80211::Nl80211Attr::Other(attr)) =
+            ap_isolate_attr(true)
+        else {
+            panic!("expected AP isolation attribute");
+        };
+        assert_eq!(attr.kind(), NL80211_ATTR_AP_ISOLATE);
+        assert_eq!(attr.value(), &[1]);
+        assert!(ap_isolate_attr(false).is_none());
     }
 }

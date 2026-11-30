@@ -42,6 +42,7 @@ pub(crate) struct Bss {
     pub max_num_sta: u16,
     pub ap_max_inactivity: u16,
     pub bridge: bool,
+    pub ap_isolate: bool,
     pub wpa_group_rekey: u32,
     pub wpa_ptk_rekey: u32,
     pub bss_transition: bool,
@@ -221,6 +222,7 @@ impl Case {
                         .ap_max_inactivity
                         .unwrap_or(bss.ap_max_inactivity),
                     bridge: None,
+                    ap_isolate: bss.ap_isolate,
                     wpa_group_rekey: bss.wpa_group_rekey,
                     wpa_ptk_rekey: bss.wpa_ptk_rekey,
                     bss_transition: bss.bss_transition,
@@ -433,6 +435,11 @@ fn all_cases() -> Vec<Case> {
         ),
         named("open-bridge", "open BSS attached to a bridge", bridge()),
         named(
+            "open-isolate",
+            "open BSS with AP isolation",
+            isolate(),
+        ),
+        named(
             "wpa2-psk-pmf-optional",
             "WPA2-Personal with optional PMF",
             psk("Wpa2Psk", "optional", false),
@@ -579,6 +586,14 @@ fn bridge() -> Case {
     case.bsses[0].ssid = "Shuli-TB-Bridge".to_string();
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].bridge = true;
+    case
+}
+
+fn isolate() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-Isolate".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].ap_isolate = true;
     case
 }
 
@@ -966,6 +981,7 @@ fn bss(
         max_num_sta: 2007,
         ap_max_inactivity: 300,
         bridge: false,
+        ap_isolate: false,
         wpa_group_rekey: 86400,
         wpa_ptk_rekey: 0,
         bss_transition,
@@ -1090,6 +1106,7 @@ mod tests {
             "open",
             "wpa2-psk",
             "open-bridge",
+            "open-isolate",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",
             "wpa2-psk-file",
@@ -1109,6 +1126,7 @@ mod tests {
             "ptk-rekey",
             "pmksa-lifetime",
             "okc-roam",
+            "open-isolate",
             "pmksa-lifetime",
             "okc-roam",
             "pmksa-lifetime",
@@ -1203,6 +1221,7 @@ mod tests {
                     assert_eq!(radio.bss.len(), 2);
                     assert!(radio.bss.iter().all(|bss| bss.security.okc));
                 }
+                "open-isolate" => assert!(radio.bss[0].ap_isolate),
                 _ => unreachable!(),
             }
         }

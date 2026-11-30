@@ -257,6 +257,9 @@ pub struct BssConfig {
     /// Linux bridge master to which the AP interface is attached.
     #[serde(default)]
     pub bridge: Option<String>,
+    /// Prevent direct station-to-station forwarding inside the BSS.
+    #[serde(default)]
+    pub ap_isolate: bool,
     /// GTK/IGTK rekey interval in seconds. Zero disables group rekeying.
     #[serde(default = "default_wpa_group_rekey")]
     pub wpa_group_rekey: u32,
@@ -288,6 +291,7 @@ impl BssConfig {
             max_num_sta: default_max_num_sta(),
             ap_max_inactivity: default_ap_max_inactivity(),
             bridge: None,
+            ap_isolate: false,
             wpa_group_rekey: default_wpa_group_rekey(),
             wpa_ptk_rekey: 0,
             bss_transition: false,
@@ -853,6 +857,7 @@ mod tests {
             max_num_sta: 2007,
             ap_max_inactivity: 300,
             bridge: None,
+            ap_isolate: false,
             wpa_group_rekey: default_wpa_group_rekey(),
             wpa_ptk_rekey: 0,
             bss_transition: true,
