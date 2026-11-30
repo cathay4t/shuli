@@ -227,6 +227,9 @@ pub struct BssConfig {
     /// AID-space limit are 2007.
     #[serde(default = "default_max_num_sta")]
     pub max_num_sta: u16,
+    /// Inactivity timeout in seconds. Zero disables the kernel timer.
+    #[serde(default = "default_ap_max_inactivity")]
+    pub ap_max_inactivity: u16,
     #[serde(default)]
     pub bss_transition: bool,
     #[serde(default)]
@@ -250,6 +253,7 @@ impl BssConfig {
             wmm_enabled: false,
             wmm_uapsd: false,
             max_num_sta: default_max_num_sta(),
+            ap_max_inactivity: default_ap_max_inactivity(),
             bss_transition: false,
             rrm_neighbor_report: false,
             nas_identifier: None,
@@ -591,6 +595,10 @@ fn default_max_num_sta() -> u16 {
     2007
 }
 
+fn default_ap_max_inactivity() -> u16 {
+    300
+}
+
 fn serialize_opt_mac<S>(
     mac: &Option<[u8; 6]>,
     serializer: S,
@@ -650,6 +658,7 @@ mod tests {
             wmm_enabled: false,
             wmm_uapsd: false,
             max_num_sta: 2007,
+            ap_max_inactivity: 300,
             bss_transition: true,
             rrm_neighbor_report: true,
             nas_identifier: None,

@@ -9,8 +9,8 @@ use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
     Nl80211Attr, Nl80211AttrsBuilder, Nl80211Command, Nl80211Error,
-    Nl80211Handle, Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
-    Nl80211RegisterFrame,
+    Nl80211Features, Nl80211Handle, Nl80211InterfaceType, Nl80211Message,
+    Nl80211NewInterface, Nl80211RegisterFrame,
 };
 
 /// Drain a request stream to its ACK/response.
@@ -121,6 +121,39 @@ pub(crate) async fn wiphy_supports_ap_uapsd(
     Err(WifiError::new(
         ErrorKind::InterfaceNotFound,
         format!("wiphy {wiphy} disappeared while reading U-APSD support"),
+    ))
+}
+
+/// Whether `wiphy` advertises the kernel station inactivity timer.
+pub(crate) async fn wiphy_supports_inactivity_timer(
+    handle: &mut Nl80211Handle,
+    wiphy: u32,
+) -> Result<bool, WifiError> {
+    let mut dump = handle.wireless_physic().get().execute().await;
+    while let Some(msg) = dump.try_next().await? {
+        if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
+            continue;
+        }
+        let attrs = &msg.payload.attributes;
+        let index = attrs.iter().find_map(|attr| match attr {
+            Nl80211Attr::Wiphy(index) => Some(*index),
+            _ => None,
+        });
+        if index == Some(wiphy) {
+            return Ok(attrs.iter().any(|attr| {
+                matches!(
+                    attr,
+                    Nl80211Attr::Features(features)
+                        if features.contains(Nl80211Features::InactivityTimer)
+                )
+            }));
+        }
+    }
+    Err(WifiError::new(
+        ErrorKind::InterfaceNotFound,
+        format!(
+            "wiphy {wiphy} disappeared while reading inactivity-timer support"
+        ),
     ))
 }
 

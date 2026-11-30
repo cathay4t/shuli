@@ -253,6 +253,19 @@ impl ApDaemon {
             log::debug!("resolved wiphy {wiphy}");
             let ap_uapsd_supported =
                 nl::wiphy_supports_ap_uapsd(&mut handle, wiphy).await?;
+            let inactivity_timer_supported =
+                nl::wiphy_supports_inactivity_timer(&mut handle, wiphy).await?;
+            if !inactivity_timer_supported
+                && radio.bss.iter().any(|bss| bss.ap_max_inactivity > 0)
+            {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!(
+                        "wiphy {wiphy} has no inactivity-timer support; set \
+                         ap_max_inactivity to zero or use another radio"
+                    ),
+                ));
+            }
             let iface = radio
                 .interface
                 .clone()
@@ -2671,6 +2684,9 @@ async fn start_bss(
         .auth_type(Nl80211AuthType::OpenSystem)
         .ie_probe_resp(response_ies.clone())
         .ie_assoc_resp(response_ies);
+    if let Some(timeout) = inactivity_timeout(&bss.config) {
+        attrs = attrs.inactivity_timeout(timeout);
+    }
     if bss.config.security.mode != SecurityMode::Open {
         attrs = attrs
             .control_port(netlink_packet_core::EthernetProtocol::Pae)
@@ -2722,6 +2738,10 @@ fn association_capacity_available(
     max_num_sta: u16,
 ) -> bool {
     station_already_associated || station_count < usize::from(max_num_sta)
+}
+
+fn inactivity_timeout(bss: &BssConfig) -> Option<u16> {
+    (bss.ap_max_inactivity > 0).then_some(bss.ap_max_inactivity)
 }
 
 fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
@@ -2853,7 +2873,7 @@ pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
 mod tests {
     use super::{
         association_capacity_available, deleted_station_attrs, ft_assoc_ies,
-        nl80211_hidden_ssid_mode, should_answer_probe,
+        inactivity_timeout, nl80211_hidden_ssid_mode, should_answer_probe,
     };
     use crate::{config::IgnoreBroadcastSsid, ies};
 
@@ -2912,6 +2932,15 @@ mod tests {
         assert!(association_capacity_available(1, false, 2));
         assert!(!association_capacity_available(2, false, 2));
         assert!(association_capacity_available(2, true, 2));
+    }
+
+    #[test]
+    fn zero_inactivity_timeout_disables_the_kernel_timer() {
+        let mut bss = crate::config::BssConfig::new("inactivity");
+        bss.ap_max_inactivity = 0;
+        assert_eq!(inactivity_timeout(&bss), None);
+        bss.ap_max_inactivity = 5;
+        assert_eq!(inactivity_timeout(&bss), Some(5));
     }
 
     #[test]
