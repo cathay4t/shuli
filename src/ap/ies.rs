@@ -14,6 +14,7 @@ pub(crate) const EID_RM_ENABLED_CAPAB: u8 = 70;
 pub(crate) const EID_RSN: u8 = 48;
 pub(crate) const EID_EXT_SUPPORTED_RATES: u8 = 50;
 pub(crate) const EID_EXT_CAPAB: u8 = 127;
+pub(crate) const EID_VENDOR_SPECIFIC: u8 = 221;
 
 pub(crate) const CAPABILITY_ESS: u16 = 0x0001;
 pub(crate) const CAPABILITY_PRIVACY: u16 = 0x0010;
@@ -60,6 +61,37 @@ fn beacon_head_ies(channel: u32, ssid: &[u8], rates: &[u8]) -> Vec<u8> {
 pub(crate) fn erp_ie() -> Vec<u8> {
     // Non-ERP present is not set; this is a plain 802.11g BSS.
     ie(EID_ERP, &[0x00])
+}
+
+/// Wi-Fi Alliance WMM Parameter element.
+pub(crate) fn wmm_parameter_ie(uapsd: bool) -> Vec<u8> {
+    let body = vec![
+        0x00,
+        0x50,
+        0xf2,                            // Wi-Fi Alliance OUI
+        0x02,                            // WMM OUI type
+        0x01,                            // WMM Parameter element subtype
+        0x01,                            // WMM version
+        if uapsd { 0x81 } else { 0x01 }, // QoS info, parameter set 1
+        0x00,                            // reserved
+        0x30,
+        0x4a,
+        0x00,
+        0x00, // Best Effort
+        0x71,
+        0x4a,
+        0x00,
+        0x00, // Background
+        0x22,
+        0x34,
+        0x5e,
+        0x00, // Video
+        0x23,
+        0x23,
+        0x2f,
+        0x00, // Voice
+    ];
+    ie(EID_VENDOR_SPECIFIC, &body)
 }
 
 pub(crate) fn capability_info(security: &crate::config::SecurityConfig) -> u16 {
@@ -115,6 +147,9 @@ pub(crate) fn beacon_tail(bss: &BssConfig, rates: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&extended_capabilities(true));
     }
     out.extend_from_slice(&rsnxe(bss));
+    if bss.wmm_enabled {
+        out.extend_from_slice(&wmm_parameter_ie(bss.wmm_uapsd));
+    }
     out
 }
 
@@ -274,6 +309,9 @@ pub(crate) fn management_ies_for(
         out.extend_from_slice(&extended_capabilities(true));
     }
     out.extend_from_slice(&rsnxe(bss));
+    if bss.wmm_enabled {
+        out.extend_from_slice(&wmm_parameter_ie(bss.wmm_uapsd));
+    }
     out
 }
 
@@ -293,6 +331,9 @@ pub(crate) fn association_tail(
         out.extend_from_slice(&extended_capabilities(true));
     }
     out.extend_from_slice(&rsnxe(bss));
+    if bss.wmm_enabled {
+        out.extend_from_slice(&wmm_parameter_ie(bss.wmm_uapsd));
+    }
     out
 }
 
@@ -441,8 +482,47 @@ mod tests {
         assert_eq!(&head[36..44], &[EID_SSID, 6, 0, 0, 0, 0, 0, 0]);
     }
 
+    #[test]
+    fn wmm_parameter_element_encodes_default_ac_parameters_and_uapsd() {
+        let plain = wmm_parameter_ie(false);
+        assert_eq!(
+            plain,
+            vec![
+                EID_VENDOR_SPECIFIC,
+                24,
+                0x00,
+                0x50,
+                0xf2,
+                0x02,
+                0x01,
+                0x01,
+                0x01,
+                0x00,
+                0x30,
+                0x4a,
+                0x00,
+                0x00,
+                0x71,
+                0x4a,
+                0x00,
+                0x00,
+                0x22,
+                0x34,
+                0x5e,
+                0x00,
+                0x23,
+                0x23,
+                0x2f,
+                0x00,
+            ]
+        );
+        assert_eq!(wmm_parameter_ie(true)[8], 0x81);
+    }
+
     fn configured_order_bss() -> BssConfig {
         let mut bss = BssConfig::new("shuli-order");
+        bss.wmm_enabled = true;
+        bss.wmm_uapsd = true;
         bss.bss_transition = true;
         bss.rrm_neighbor_report = true;
         bss.security.mode = SecurityMode::FtSae;
@@ -468,6 +548,7 @@ mod tests {
                 wl_nl80211::ELEMENT_ID_MDIE,
                 EID_EXT_CAPAB,
                 wl_nl80211::ELEMENT_ID_RSN_EXT,
+                EID_VENDOR_SPECIFIC,
             ]
         );
     }
@@ -489,6 +570,7 @@ mod tests {
                 wl_nl80211::ELEMENT_ID_MDIE,
                 EID_EXT_CAPAB,
                 wl_nl80211::ELEMENT_ID_RSN_EXT,
+                EID_VENDOR_SPECIFIC,
             ]
         );
     }
@@ -513,6 +595,7 @@ mod tests {
                 wl_nl80211::ELEMENT_ID_FTIE,
                 EID_EXT_CAPAB,
                 wl_nl80211::ELEMENT_ID_RSN_EXT,
+                EID_VENDOR_SPECIFIC,
             ]
         );
     }

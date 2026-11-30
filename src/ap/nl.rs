@@ -97,6 +97,33 @@ pub(crate) async fn resolve_radio_wiphy(
     ))
 }
 
+/// Whether `wiphy` advertises AP-side U-APSD support.
+pub(crate) async fn wiphy_supports_ap_uapsd(
+    handle: &mut Nl80211Handle,
+    wiphy: u32,
+) -> Result<bool, WifiError> {
+    let mut dump = handle.wireless_physic().get().execute().await;
+    while let Some(msg) = dump.try_next().await? {
+        if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
+            continue;
+        }
+        let attrs = &msg.payload.attributes;
+        let index = attrs.iter().find_map(|attr| match attr {
+            Nl80211Attr::Wiphy(index) => Some(*index),
+            _ => None,
+        });
+        if index == Some(wiphy) {
+            return Ok(attrs
+                .iter()
+                .any(|attr| matches!(attr, Nl80211Attr::SupportApUapsd)));
+        }
+    }
+    Err(WifiError::new(
+        ErrorKind::InterfaceNotFound,
+        format!("wiphy {wiphy} disappeared while reading U-APSD support"),
+    ))
+}
+
 /// Whether a network interface with `name` exists.
 pub(crate) fn interface_exists(name: &str) -> bool {
     let Ok(name) = CString::new(name) else {

@@ -70,6 +70,7 @@ struct RadioRuntime {
     beacon_interval: u16,
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
+    ap_uapsd_supported: bool,
 }
 
 struct Station {
@@ -246,6 +247,8 @@ impl ApDaemon {
                 )
             })?;
             log::debug!("resolved wiphy {wiphy}");
+            let ap_uapsd_supported =
+                nl::wiphy_supports_ap_uapsd(&mut handle, wiphy).await?;
             let iface = radio
                 .interface
                 .clone()
@@ -260,6 +263,7 @@ impl ApDaemon {
                 beacon_interval: radio.beacon_int,
                 rates,
                 basic_rates,
+                ap_uapsd_supported,
             });
             prepare_bsses(
                 &mut handle,
@@ -2365,6 +2369,16 @@ async fn prepare_bsses(
         let group = wpa::GroupKeys::new(&bss.security);
         let psk_auth = wpa::PskAuth::from_bss(bss, group.clone());
         let eap_config = build_eap_config(bss)?;
+        let mut runtime_config = bss.clone();
+        if runtime_config.wmm_uapsd && !rt.ap_uapsd_supported {
+            log::warn!(
+                "{} requests WMM U-APSD, but wiphy {} does not advertise AP \
+                 U-APSD support; advertising WMM without U-APSD",
+                runtime_config.ssid,
+                rt.wiphy
+            );
+            runtime_config.wmm_uapsd = false;
+        }
         let eapol = if bss.security.mode != SecurityMode::Open {
             let socket = RawEapol::open(if_index)?;
             socket.spawn_reader(eapol_tx.clone());
@@ -2373,7 +2387,7 @@ async fn prepare_bsses(
             None
         };
         bsses.push(BssRuntime {
-            config: bss.clone(),
+            config: runtime_config,
             iface,
             if_index,
             bssid,

@@ -216,6 +216,13 @@ pub struct BssConfig {
     /// `ignore_broadcast_ssid` explicitly selects a nonzero mode.
     #[serde(default)]
     pub hidden: bool,
+    /// Advertise Wi-Fi Multimedia (WMM) QoS capabilities.
+    #[serde(default)]
+    pub wmm_enabled: bool,
+    /// Advertise U-APSD support in the WMM QoS Information field. This
+    /// requires `wmm_enabled` and wiphy support.
+    #[serde(default)]
+    pub wmm_uapsd: bool,
     #[serde(default)]
     pub bss_transition: bool,
     #[serde(default)]
@@ -236,6 +243,8 @@ impl BssConfig {
             dtim_period: default_dtim_period(),
             ignore_broadcast_ssid: IgnoreBroadcastSsid::Visible,
             hidden: false,
+            wmm_enabled: false,
+            wmm_uapsd: false,
             bss_transition: false,
             rrm_neighbor_report: false,
             nas_identifier: None,
@@ -523,6 +532,15 @@ impl ApConfig {
                         format!("SSID {} has dtim_period zero", bss.ssid),
                     ));
                 }
+                if bss.wmm_uapsd && !bss.wmm_enabled {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} enables wmm_uapsd without wmm_enabled",
+                            bss.ssid
+                        ),
+                    ));
+                }
                 if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -611,6 +629,8 @@ mod tests {
             dtim_period: 2,
             ignore_broadcast_ssid: IgnoreBroadcastSsid::Visible,
             hidden: false,
+            wmm_enabled: false,
+            wmm_uapsd: false,
             bss_transition: true,
             rrm_neighbor_report: true,
             nas_identifier: None,
@@ -733,5 +753,27 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn uapsd_requires_wmm() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].wmm_uapsd = true;
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].wmm_enabled = true;
+        assert!(config.validate().is_ok());
     }
 }
