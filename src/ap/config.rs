@@ -223,6 +223,10 @@ pub struct BssConfig {
     /// requires `wmm_enabled` and wiphy support.
     #[serde(default)]
     pub wmm_uapsd: bool,
+    /// Maximum number of associated stations. Hostapd's default and the
+    /// AID-space limit are 2007.
+    #[serde(default = "default_max_num_sta")]
+    pub max_num_sta: u16,
     #[serde(default)]
     pub bss_transition: bool,
     #[serde(default)]
@@ -245,6 +249,7 @@ impl BssConfig {
             hidden: false,
             wmm_enabled: false,
             wmm_uapsd: false,
+            max_num_sta: default_max_num_sta(),
             bss_transition: false,
             rrm_neighbor_report: false,
             nas_identifier: None,
@@ -541,6 +546,15 @@ impl ApConfig {
                         ),
                     ));
                 }
+                if !(1..=2007).contains(&bss.max_num_sta) {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} has max_num_sta {} outside 1..=2007",
+                            bss.ssid, bss.max_num_sta
+                        ),
+                    ));
+                }
                 if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -571,6 +585,10 @@ fn default_beacon_interval() -> u16 {
 
 fn default_dtim_period() -> u8 {
     2
+}
+
+fn default_max_num_sta() -> u16 {
+    2007
 }
 
 fn serialize_opt_mac<S>(
@@ -631,6 +649,7 @@ mod tests {
             hidden: false,
             wmm_enabled: false,
             wmm_uapsd: false,
+            max_num_sta: 2007,
             bss_transition: true,
             rrm_neighbor_report: true,
             nas_identifier: None,
@@ -774,6 +793,30 @@ mod tests {
         config.radios[0].bss[0].wmm_uapsd = true;
         assert!(config.validate().is_err());
         config.radios[0].bss[0].wmm_enabled = true;
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn station_limit_must_fit_the_aid_space() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].max_num_sta = 0;
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].max_num_sta = 2008;
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].max_num_sta = 2007;
         assert!(config.validate().is_ok());
     }
 }

@@ -175,6 +175,7 @@ impl Case {
                     hidden: bss.hidden,
                     wmm_enabled: false,
                     wmm_uapsd: false,
+                    max_num_sta: 2007,
                     bss_transition: bss.bss_transition,
                     rrm_neighbor_report: bss.rrm_neighbor_report,
                     nas_identifier: bss.nas_identifier.clone(),

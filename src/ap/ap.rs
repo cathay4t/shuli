@@ -32,7 +32,7 @@ use tokio::{
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211Command, Nl80211Event, Nl80211Handle, Nl80211Message,
-    Nl80211StartAp, Nl80211StopAp, Nl80211WpaVersions,
+    Nl80211MulticastGroup, Nl80211StartAp, Nl80211StopAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -61,6 +61,7 @@ const STYPE_ACTION: u16 = 0x00d0;
 const WLAN_AUTH_OPEN: u16 = 0;
 const WLAN_AUTH_FT: u16 = 2;
 const WLAN_AUTH_SAE: u16 = 3;
+const WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA: u16 = 17;
 
 struct RadioRuntime {
     wiphy: u32,
@@ -217,7 +218,10 @@ impl ApDaemon {
         // real drivers drop frame delivery because the registration still
         // carries port ID 0.
         let (mgmt_conn, mut mgmt_handle, mgmt_rx) =
-            wl_nl80211::new_multicast_connection(&[]).map_err(|e| {
+            wl_nl80211::new_multicast_connection(&[
+                Nl80211MulticastGroup::Mlme,
+            ])
+            .map_err(|e| {
                 WifiError::new(
                     ErrorKind::Nl80211,
                     format!("failed to open nl80211 management socket: {e}"),
@@ -330,6 +334,9 @@ impl ApDaemon {
                         ));
                     };
                     let if_index = frame_ifindex(&msg);
+                    if let Some((if_index, mac)) = deleted_station(&msg) {
+                        self.handle_station_delete(if_index, mac);
+                    }
                     log::trace!("received nl80211 event: {msg:?}");
                     if let Some(event) = Nl80211Event::parse(msg) {
                         // A malformed or rejected frame must only drop the
@@ -355,6 +362,9 @@ impl ApDaemon {
                         ));
                     };
                     let if_index = frame_ifindex(&msg);
+                    if let Some((if_index, mac)) = deleted_station(&msg) {
+                        self.handle_station_delete(if_index, mac);
+                    }
                     log::trace!("received management nl80211 event: {msg:?}");
                     if let Some(event) = Nl80211Event::parse(msg) {
                         if let Err(e) =
@@ -433,6 +443,31 @@ impl ApDaemon {
                 self.handle_frame(&raw, if_index).await
             }
             _ => Ok(()),
+        }
+    }
+
+    fn handle_station_delete(&mut self, if_index: Option<u32>, mac: [u8; 6]) {
+        let Some(index) = if_index
+            .and_then(|if_index| {
+                self.bss.iter().position(|bss| bss.if_index == if_index)
+            })
+            .or_else(|| {
+                self.bss
+                    .iter()
+                    .position(|bss| bss.stations.contains_key(&mac))
+            })
+        else {
+            return;
+        };
+        let removed = self.bss[index].stations.remove(&mac).is_some();
+        self.bss[index].sae_sessions.remove(&mac);
+        self.bss[index].sa_queries.remove(&mac);
+        if removed {
+            log::info!(
+                "{}: kernel removed station {}",
+                self.bss[index].iface,
+                format_mac(mac)
+            );
         }
     }
 
@@ -659,6 +694,29 @@ impl ApDaemon {
         let transaction = u16::from_le_bytes([raw[26], raw[27]]);
         let status = u16::from_le_bytes([raw[28], raw[29]]);
         let payload = raw[30..].to_vec();
+        let capacity_available = association_capacity_available(
+            self.bss[index].stations.len(),
+            self.bss[index].stations.contains_key(&sta),
+            self.bss[index].config.max_num_sta,
+        );
+        if !capacity_available {
+            log::warn!(
+                "{}: rejecting authentication from {}: {} stations",
+                self.bss[index].iface,
+                format_mac(sta),
+                self.bss[index].stations.len()
+            );
+            return self
+                .send_auth_response_alg(
+                    index,
+                    sta,
+                    algorithm,
+                    transaction,
+                    WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
+                    &[],
+                )
+                .await;
+        }
         log::debug!(
             "auth from {}: alg={algorithm} txn={transaction} status={status} \
              raw_len={} payload_len={}",
@@ -1077,6 +1135,32 @@ impl ApDaemon {
         } else {
             STYPE_ASSOC_RESP
         };
+        let capacity_available = association_capacity_available(
+            self.bss[index].stations.len(),
+            self.bss[index].stations.contains_key(&sta),
+            self.bss[index].config.max_num_sta,
+        );
+        if !capacity_available {
+            log::warn!(
+                "{}: rejecting association from {}: {} stations",
+                self.bss[index].iface,
+                format_mac(sta),
+                self.bss[index].stations.len()
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
         let aid = self.bss[index].aid();
         // A new (re)association supersedes any SA Query in flight.
         self.bss[index].sa_queries.remove(&sta);
@@ -2092,6 +2176,37 @@ fn frame_ifindex(msg: &NetlinkMessage<RawGenlMessage>) -> Option<u32> {
     })
 }
 
+/// Interface index and station MAC from a kernel `DEL_STATION`
+/// notification. The typed event layer intentionally leaves this command
+/// opaque, while the AP uses it to release an inactive station's slot.
+fn deleted_station(
+    msg: &NetlinkMessage<RawGenlMessage>,
+) -> Option<(Option<u32>, [u8; 6])> {
+    let NetlinkPayload::InnerMessage(raw) = &msg.payload else {
+        return None;
+    };
+    let genl = raw.parse_into_genlmsg::<Nl80211Message>().ok()?;
+    deleted_station_attrs(&genl.payload)
+}
+
+fn deleted_station_attrs(
+    message: &Nl80211Message,
+) -> Option<(Option<u32>, [u8; 6])> {
+    if message.cmd != Nl80211Command::DelStation {
+        return None;
+    }
+    let attrs = &message.attributes;
+    let mac = attrs.iter().find_map(|attr| match attr {
+        Nl80211Attr::Mac(mac) => Some(*mac),
+        _ => None,
+    })?;
+    let if_index = attrs.iter().find_map(|attr| match attr {
+        Nl80211Attr::IfIndex(if_index) => Some(*if_index),
+        _ => None,
+    });
+    Some((if_index, mac))
+}
+
 fn shutdown_signal(kind: SignalKind, name: &str) -> Option<Signal> {
     match tokio::signal::unix::signal(kind) {
         Ok(signal) => Some(signal),
@@ -2601,6 +2716,14 @@ fn should_answer_probe(bss: &BssConfig, requested_ssid: &[u8]) -> bool {
     }
 }
 
+fn association_capacity_available(
+    station_count: usize,
+    station_already_associated: bool,
+    max_num_sta: u16,
+) -> bool {
+    station_already_associated || station_count < usize::from(max_num_sta)
+}
+
 fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
     match bss.hidden_ssid_mode() {
         IgnoreBroadcastSsid::Visible => {
@@ -2728,7 +2851,10 @@ pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ft_assoc_ies, nl80211_hidden_ssid_mode, should_answer_probe};
+    use super::{
+        association_capacity_available, deleted_station_attrs, ft_assoc_ies,
+        nl80211_hidden_ssid_mode, should_answer_probe,
+    };
     use crate::{config::IgnoreBroadcastSsid, ies};
 
     #[test]
@@ -2779,5 +2905,31 @@ mod tests {
             nl80211_hidden_ssid_mode(&bss),
             wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
         );
+    }
+
+    #[test]
+    fn station_capacity_allows_existing_station_reassociation() {
+        assert!(association_capacity_available(1, false, 2));
+        assert!(!association_capacity_available(2, false, 2));
+        assert!(association_capacity_available(2, true, 2));
+    }
+
+    #[test]
+    fn kernel_station_delete_reports_ifindex_and_mac() {
+        let mac = [0x02, 0, 0, 0, 0, 9];
+        let message = wl_nl80211::Nl80211Message {
+            cmd: wl_nl80211::Nl80211Command::DelStation,
+            attributes: vec![
+                wl_nl80211::Nl80211Attr::IfIndex(7),
+                wl_nl80211::Nl80211Attr::Mac(mac),
+            ],
+        };
+        assert_eq!(deleted_station_attrs(&message), Some((Some(7), mac)));
+
+        let wrong = wl_nl80211::Nl80211Message {
+            cmd: wl_nl80211::Nl80211Command::NewStation,
+            attributes: message.attributes,
+        };
+        assert_eq!(deleted_station_attrs(&wrong), None);
     }
 }
