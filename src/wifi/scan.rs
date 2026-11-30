@@ -984,7 +984,7 @@ impl WifiIface {
                     ap_rsnxe: bss_security.ap_rsnxe,
                     group_mgmt_cipher: bss_security.group_mgmt_cipher,
                     mdie: bss_security.mdie,
-                    hidden: false,
+                    hidden: beacon_is_hidden(bss),
                     beacon_interval: extract_beacon_interval(bss),
                     dtim_period: extract_dtim_period(ies),
                     supported_rates_100kbps,
@@ -1284,6 +1284,25 @@ fn extract_beacon_interval(bss: &[Nl80211BssInfo]) -> u16 {
         .unwrap_or(0)
 }
 
+fn extract_beacon_ies(bss: &[Nl80211BssInfo]) -> Option<&[u8]> {
+    bss.iter().find_map(|info| match info {
+        Nl80211BssInfo::RawBeaconInformationElements(ies) => {
+            Some(ies.as_slice())
+        }
+        _ => None,
+    })
+}
+
+fn beacon_is_hidden(bss: &[Nl80211BssInfo]) -> bool {
+    extract_beacon_ies(bss)
+        .and_then(extract_ssid_from_ies)
+        .is_some_and(|ssid| ssid_element_is_hidden(&ssid))
+}
+
+fn ssid_element_is_hidden(ssid: &str) -> bool {
+    ssid.bytes().all(|byte| byte == 0)
+}
+
 fn extract_dtim_period(ies: &[u8]) -> u8 {
     let mut offset = 0usize;
     while offset + 2 <= ies.len() {
@@ -1387,8 +1406,10 @@ pub(crate) fn scan_results_from_bss_list(
         for info in bss {
             if let Nl80211BssInfo::RawBeaconInformationElements(ies) = info {
                 let ssid = extract_ssid_from_ies(ies);
-                beacon_has_ssid
-                    .insert(bssid, ssid.is_some_and(|s| !s.is_empty()));
+                beacon_has_ssid.insert(
+                    bssid,
+                    ssid.is_some_and(|ssid| !ssid_element_is_hidden(&ssid)),
+                );
             }
         }
     }

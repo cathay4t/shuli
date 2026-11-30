@@ -75,6 +75,20 @@ fn test_scan_dump_marks_hidden_bss() {
     let results = scan_results_from_bss_list(&[bss]);
     assert_eq!(results.len(), 1);
     assert!(results[0].0.hidden);
+
+    let mut zero_contents = bss_entry(
+        [0x02, 0x00, 0x00, 0x00, 0x00, 0x07],
+        5180,
+        -6000,
+        ssid_ie("Hidden"),
+    );
+    for info in zero_contents.iter_mut() {
+        if let Nl80211BssInfo::RawBeaconInformationElements(ies) = info {
+            *ies = vec![0, 6, 0, 0, 0, 0, 0, 0];
+        }
+    }
+    let results = scan_results_from_bss_list(&[zero_contents]);
+    assert!(results[0].0.hidden);
 }
 
 #[test]
