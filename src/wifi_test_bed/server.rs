@@ -225,6 +225,12 @@ async fn run_case(
         return Err(format!("WiFi data path failed: {error}"));
     }
 
+    if let Err(error) = wait_for_rekey_counts(&socket, case).await {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(error);
+    }
+
     let roam_detail = if case.expects_roam {
         match run_btm_roam(
             connection,
@@ -251,8 +257,61 @@ async fn run_case(
     let _ = repo;
     Ok(match roam_detail {
         Some(detail) => format!("connected, pinged {STA_IP}, {detail}"),
+        None if case.expected_group_rekeys > 0 => {
+            format!("connected, pinged {STA_IP}, group rekey completed")
+        }
+        None if case.expected_ptk_rekeys > 0 => {
+            format!("connected, pinged {STA_IP}, PTK rekey completed")
+        }
         None => format!("connected and pinged {STA_IP}"),
     })
+}
+
+async fn wait_for_rekey_counts(
+    socket: &Path,
+    case: &Case,
+) -> Result<(), String> {
+    if case.expected_group_rekeys == 0 && case.expected_ptk_rekeys == 0 {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let mut client = ApControlClient::connect(socket)
+            .await
+            .map_err(|error| {
+                format!("failed to connect AP control: {error}")
+            })?;
+        let response = client
+            .request(&ApControlRequest::Status)
+            .await
+            .map_err(|error| format!("failed to read AP status: {error}"))?;
+        let group = status_counter(&response.message, "group_rekeys");
+        let ptk = status_counter(&response.message, "ptk_rekeys");
+        if group >= case.expected_group_rekeys
+            && ptk >= case.expected_ptk_rekeys
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "rekey did not complete: wanted group>={}, ptk>={}, \
+                 status={}",
+                case.expected_group_rekeys,
+                case.expected_ptk_rekeys,
+                response.message
+            ));
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn status_counter(status: &str, name: &str) -> u64 {
+    status
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix(name))
+        .and_then(|value| value.strip_prefix('='))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }
 
 async fn wait_for_state(

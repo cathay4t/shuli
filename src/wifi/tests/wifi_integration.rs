@@ -506,6 +506,20 @@ fn base_psk_ap_config() -> ApConfig {
     )
 }
 
+fn rekey_ap_config(group_rekey: u32, ptk_rekey: u32) -> ApConfig {
+    let mut config = psk_ap_config(
+        "Test-WIFI-Rekey",
+        "12345678",
+        SecurityMode::Wpa2Psk,
+        Pmf::Optional,
+        false,
+        false,
+    );
+    config.radios[0].bss[0].wpa_group_rekey = group_rekey;
+    config.radios[0].bss[0].wpa_ptk_rekey = ptk_rekey;
+    config
+}
+
 fn pmf_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK",
@@ -762,6 +776,53 @@ async fn run_until_connected_recording_scan(
         crate::ErrorKind::ConnectFailed,
         "did not reach connected state",
     ))
+}
+
+async fn run_until_rekey_count(
+    client: &mut WifiClient,
+    counter: &str,
+    minimum: u64,
+) {
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let status = control_request(
+            std::path::Path::new("/tmp/shuli_rs_test_apd.sock"),
+            "status",
+        )
+        .expect("AP status");
+        let count = status
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix(counter))
+            .and_then(|value| value.strip_prefix('='))
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        if count >= minimum {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{counter} did not reach {minimum}: {status}"
+        );
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            client.run(),
+        )
+        .await
+        {
+            Ok(Ok(WifiIfaceState {
+                state:
+                    WifiState::ConnectedWithoutOffloadRekey
+                    | WifiState::ConnectedWithOffloadRekey,
+                ..
+            })) => {}
+            Ok(Ok(state)) => {
+                panic!("connection changed during rekey: {state:?}")
+            }
+            Ok(Err(e)) => panic!("client error during rekey: {e}"),
+            Err(_) => {}
+        }
+    }
 }
 
 /// Drive the client until the first host scan is reported as in flight.
@@ -1905,6 +1966,56 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     client.shutdown().await;
+}
+
+async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
+    let _env = WifiTestEnv::setup_ap(rekey_ap_config(group_rekey, ptk_rekey));
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-Rekey", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    run_until_rekey_count(&mut client, counter, 1).await;
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+/// The AP rotates GTK/IGTK on its timer, sends Group Message 1, validates
+/// Message 2, and keeps the encrypted data path alive.
+#[tokio::test]
+async fn wifi_client_wpa2_group_rekey() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_wpa2_group_rekey: test binary not running \
+             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    exercise_wpa2_rekey(2, 0, "group_rekeys").await;
+}
+
+/// The AP starts a fresh 4-way handshake on its PTK timer and keeps the
+/// live link authorized after installing the replacement PTK.
+#[tokio::test]
+async fn wifi_client_wpa2_ptk_rekey() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_wpa2_ptk_rekey: test binary not running as \
+             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    exercise_wpa2_rekey(0, 2, "ptk_rekeys").await;
 }
 
 /// WPA2-PSK (AKM 00-0F-AC:2) full 4-way handshake against shuli-apd

@@ -24,6 +24,8 @@ pub(crate) struct Case {
     pub bsses: Vec<Bss>,
     pub station: Station,
     pub expects_roam: bool,
+    pub expected_group_rekeys: u64,
+    pub expected_ptk_rekeys: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +39,8 @@ pub(crate) struct Bss {
     pub wmm_uapsd: bool,
     pub max_num_sta: u16,
     pub ap_max_inactivity: u16,
+    pub wpa_group_rekey: u32,
+    pub wpa_ptk_rekey: u32,
     pub bss_transition: bool,
     pub rrm_neighbor_report: bool,
     pub nas_identifier: Option<String>,
@@ -206,6 +210,8 @@ impl Case {
                     ap_max_inactivity: options
                         .ap_max_inactivity
                         .unwrap_or(bss.ap_max_inactivity),
+                    wpa_group_rekey: bss.wpa_group_rekey,
+                    wpa_ptk_rekey: bss.wpa_ptk_rekey,
                     bss_transition: bss.bss_transition,
                     rrm_neighbor_report: bss.rrm_neighbor_report,
                     nas_identifier: bss.nas_identifier.clone(),
@@ -473,6 +479,12 @@ fn all_cases() -> Vec<Case> {
         ),
         named("wmm", "WMM parameter advertisement", wmm_case()),
         named(
+            "group-rekey",
+            "GTK and IGTK group-key rekey",
+            group_rekey(),
+        ),
+        named("ptk-rekey", "per-station PTK rekey", ptk_rekey()),
+        named(
             "open-5ghz",
             "open 5 GHz BSS with regulatory country",
             open_5ghz(),
@@ -638,6 +650,25 @@ fn wmm_case() -> Case {
     case
 }
 
+fn group_rekey() -> Case {
+    let mut case = psk("Wpa2Psk", "optional", false);
+    case.bsses[0].ssid = "Shuli-TB-Group-Rekey".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].wpa_group_rekey = 2;
+    case.expected_group_rekeys = 1;
+    case
+}
+
+fn ptk_rekey() -> Case {
+    let mut case = psk("Wpa2Psk", "optional", false);
+    case.bsses[0].ssid = "Shuli-TB-PTK-Rekey".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].wpa_group_rekey = 0;
+    case.bsses[0].wpa_ptk_rekey = 2;
+    case.expected_ptk_rekeys = 1;
+    case
+}
+
 fn open_5ghz() -> Case {
     let mut case = open();
     case.channel = 36;
@@ -703,6 +734,8 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
             eap: false,
         },
         expects_roam: true,
+        expected_group_rekeys: 0,
+        expected_ptk_rekeys: 0,
     }
 }
 
@@ -770,6 +803,8 @@ fn single(
             eap: station.eap,
         },
         expects_roam,
+        expected_group_rekeys: 0,
+        expected_ptk_rekeys: 0,
     }
 }
 
@@ -792,6 +827,8 @@ fn bss(
         wmm_uapsd: false,
         max_num_sta: 2007,
         ap_max_inactivity: 300,
+        wpa_group_rekey: 86400,
+        wpa_ptk_rekey: 0,
         bss_transition,
         rrm_neighbor_report,
         nas_identifier: nas_identifier.map(str::to_string),
@@ -927,6 +964,8 @@ mod tests {
             "beacon-dtim",
             "custom-rates",
             "wmm",
+            "group-rekey",
+            "ptk-rekey",
             "hidden-zero-length",
             "hidden-zero-contents",
         ] {
@@ -960,7 +999,14 @@ mod tests {
     fn base_cases_build_hostapd_compatibility_settings() {
         let paths = eap_paths(Path::new("/repo"));
         let options = options();
-        for name in ["open-5ghz", "beacon-dtim", "custom-rates", "wmm"] {
+        for name in [
+            "open-5ghz",
+            "beacon-dtim",
+            "custom-rates",
+            "wmm",
+            "group-rekey",
+            "ptk-rekey",
+        ] {
             let case = selected(&[name.to_string()])
                 .expect("select case")
                 .remove(0);
@@ -992,6 +1038,14 @@ mod tests {
                     assert_eq!(radio.basic_rates, Some(vec![10, 20, 60]));
                 }
                 "wmm" => assert!(radio.bss[0].wmm_enabled),
+                "group-rekey" => {
+                    assert_eq!(radio.bss[0].wpa_group_rekey, 2);
+                    assert_eq!(radio.bss[0].wpa_ptk_rekey, 0);
+                }
+                "ptk-rekey" => {
+                    assert_eq!(radio.bss[0].wpa_group_rekey, 0);
+                    assert_eq!(radio.bss[0].wpa_ptk_rekey, 2);
+                }
                 _ => unreachable!(),
             }
         }

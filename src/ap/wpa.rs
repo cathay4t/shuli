@@ -64,6 +64,19 @@ impl GroupKeys {
             igtk_index: 4,
         }
     }
+
+    /// Generate replacement keys while alternating key indices so stations
+    /// can keep receiving with the previous key until they install the new
+    /// one.
+    pub(crate) fn rotate(
+        &self,
+        security: &crate::config::SecurityConfig,
+    ) -> Self {
+        let mut next = Self::new(security);
+        next.gtk_index = if self.gtk_index == 1 { 2 } else { 1 };
+        next.igtk_index = if self.igtk_index == 4 { 5 } else { 4 };
+        next
+    }
 }
 
 /// Per-BSS PSK authentication parameters.
@@ -196,10 +209,18 @@ impl StaHandshake {
         bssid: [u8; 6],
         sta: [u8; 6],
     ) -> Result<Self, WifiError> {
+        Self::new_with_replay(auth, bssid, sta, 1)
+    }
+
+    pub(crate) fn new_with_replay(
+        auth: &PskAuth,
+        bssid: [u8; 6],
+        sta: [u8; 6],
+        replay: u64,
+    ) -> Result<Self, WifiError> {
         let _ = (bssid, sta);
         let mut anonce = [0u8; 32];
         getrandom::fill(&mut anonce).expect("RNG");
-        let replay = 1u64;
         let msg1 = Ieee80211EapolKeyFrame::build(
             KEY_INFO_PAIRWISE | KEY_INFO_ACK | auth.desc_version,
             0,
@@ -355,6 +376,109 @@ fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
         plain.push(0xdd);
     }
     plain
+}
+
+fn group_key_data(auth: &PskAuth) -> Vec<u8> {
+    let mut plain = gtk_kde(&auth.group.gtk, auth.group.gtk_index);
+    if auth.mfp {
+        plain.extend_from_slice(&igtk_kde(
+            &auth.group.igtk,
+            auth.group.igtk_index,
+        ));
+    }
+    while plain.len() % 8 != 0 {
+        plain.push(0xdd);
+    }
+    plain
+}
+
+fn ptk_parts(ptk: &[u8]) -> Result<([u8; KCK_LEN], [u8; KEK_LEN]), WifiError> {
+    if ptk.len() < KCK_LEN + KEK_LEN {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            "installed PTK is too short",
+        ));
+    }
+    let mut kck = [0u8; KCK_LEN];
+    kck.copy_from_slice(&ptk[..KCK_LEN]);
+    let mut kek = [0u8; KEK_LEN];
+    kek.copy_from_slice(&ptk[KCK_LEN..KCK_LEN + KEK_LEN]);
+    Ok((kck, kek))
+}
+
+/// Build Group Key Handshake Message 1 with a rotated GTK/IGTK.
+pub(crate) fn build_group_msg1(
+    auth: &PskAuth,
+    ptk: &[u8],
+    replay: u64,
+) -> Result<Vec<u8>, WifiError> {
+    let (kck, kek) = ptk_parts(ptk)?;
+    let key_data = aes_key_wrap(&kek, &group_key_data(auth))?;
+    let key_info = KEY_INFO_ACK
+        | KEY_INFO_MIC
+        | KEY_INFO_SECURE
+        | KEY_INFO_ENCRYPTED_DATA
+        | auth.desc_version;
+    let mut msg1 = Ieee80211EapolKeyFrame::build(
+        key_info,
+        0,
+        replay,
+        &[0u8; 32],
+        &[0u8; 16],
+        &[0u8; 8],
+        &[0u8; 8],
+        &[0u8; 16],
+        &key_data,
+    );
+    let mic = compute_mic(
+        auth.mic_alg,
+        &kck,
+        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&msg1),
+    )?;
+    Ieee80211EapolKeyFrame::set_mic(&mut msg1, &mic);
+    Ok(msg1)
+}
+
+/// Verify a station's Group Key Handshake Message 2.
+pub(crate) fn process_group_msg2(
+    auth: &PskAuth,
+    ptk: &[u8],
+    replay: u64,
+    frame: &Ieee80211EapolKeyFrame,
+) -> Result<(), WifiError> {
+    if frame.is_pairwise()
+        || !frame.has_mic()
+        || !frame.is_secure()
+        || frame.has_ack()
+        || frame.is_encrypted_data()
+    {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            "Group Message 2 has invalid key info",
+        ));
+    }
+    if frame.replay_counter != replay {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            format!(
+                "Group Message 2 replay counter {} does not match {replay}",
+                frame.replay_counter
+            ),
+        ));
+    }
+    let (kck, _) = ptk_parts(ptk)?;
+    let expected = compute_mic(
+        auth.mic_alg,
+        &kck,
+        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&frame.raw),
+    )?;
+    if !bool::from(expected.ct_eq(&frame.key_mic)) {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            "Group Message 2 MIC mismatch",
+        ));
+    }
+    Ok(())
 }
 
 /// Process Message 2 and return Message 3 (MIC applied).
@@ -515,4 +639,79 @@ pub(crate) fn is_msg4(frame: &Ieee80211EapolKeyFrame) -> bool {
         && frame.has_mic()
         && !frame.has_ack()
         && frame.is_secure()
+}
+
+pub(crate) fn is_group_msg2(frame: &Ieee80211EapolKeyFrame) -> bool {
+    !frame.is_pairwise()
+        && frame.has_mic()
+        && !frame.has_ack()
+        && frame.is_secure()
+        && !frame.is_encrypted_data()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shuli_core::wifi_crypto::handshake4::aes_key_unwrap;
+    use wl_nl80211::parse_key_data_kdes;
+
+    use crate::config::{BssConfig, SecurityConfig};
+
+    fn setup() -> (PskAuth, Vec<u8>) {
+        let mut bss = BssConfig::new("Test-GTK-Rekey");
+        bss.security = SecurityConfig {
+            mode: SecurityMode::Wpa2PskSha256,
+            passphrase: Some("12345678".to_string()),
+            pmf: crate::config::Pmf::Optional,
+            ..Default::default()
+        };
+        let mut group = GroupKeys::new(&bss.security);
+        group.gtk = vec![0x11; 16];
+        group.gtk_index = 1;
+        group.igtk = vec![0x22; 16];
+        group.igtk_index = 4;
+        let auth = PskAuth::from_bss(&bss, group).unwrap();
+        let mut ptk = vec![0u8; PTK_LEN];
+        ptk[..KCK_LEN].fill(0x33);
+        ptk[KCK_LEN..KCK_LEN + KEK_LEN].fill(0x44);
+        ptk[KCK_LEN + KEK_LEN..].fill(0x55);
+        (auth, ptk)
+    }
+
+    #[test]
+    fn group_rekey_encrypts_rotated_keys_and_validates_message_2() {
+        let (mut auth, ptk) = setup();
+        auth.group = auth.group.rotate(&SecurityConfig {
+            group_mgmt_cipher: Cipher::BipCmac128,
+            ..Default::default()
+        });
+        let msg1 = build_group_msg1(&auth, &ptk, 7).unwrap();
+        let parsed = Ieee80211EapolKeyFrame::parse(&msg1).unwrap();
+        assert!(!parsed.is_pairwise());
+        assert!(parsed.has_ack());
+        assert!(parsed.has_mic());
+        assert!(parsed.is_secure());
+        assert!(parsed.is_encrypted_data());
+        assert_eq!(parsed.replay_counter, 7);
+
+        let mut kek = [0u8; KEK_LEN];
+        kek.copy_from_slice(&ptk[KCK_LEN..KCK_LEN + KEK_LEN]);
+        let plain = aes_key_unwrap(&kek, &parsed.key_data).unwrap();
+        let kdes = parse_key_data_kdes(&plain);
+        assert_eq!(kdes.gtk, Some((2, auth.group.gtk.clone())));
+        assert_eq!(kdes.igtk.as_ref().map(|key| key.key_index), Some(5));
+
+        let mut msg2 =
+            Ieee80211EapolKeyFrame::build_group_message_2(7, &[0u8; 8], 3);
+        let (kck, _) = ptk_parts(&ptk).unwrap();
+        let mic = compute_mic(
+            auth.mic_alg,
+            &kck,
+            &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&msg2),
+        )
+        .unwrap();
+        Ieee80211EapolKeyFrame::set_mic(&mut msg2, &mic);
+        let parsed = Ieee80211EapolKeyFrame::parse(&msg2).unwrap();
+        process_group_msg2(&auth, &ptk, 7, &parsed).unwrap();
+    }
 }

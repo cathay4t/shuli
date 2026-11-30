@@ -254,6 +254,12 @@ pub struct BssConfig {
     /// Inactivity timeout in seconds. Zero disables the kernel timer.
     #[serde(default = "default_ap_max_inactivity")]
     pub ap_max_inactivity: u16,
+    /// GTK/IGTK rekey interval in seconds. Zero disables group rekeying.
+    #[serde(default = "default_wpa_group_rekey")]
+    pub wpa_group_rekey: u32,
+    /// PTK rekey interval in seconds. Zero disables PTK rekeying.
+    #[serde(default)]
+    pub wpa_ptk_rekey: u32,
     #[serde(default)]
     pub bss_transition: bool,
     #[serde(default)]
@@ -278,6 +284,8 @@ impl BssConfig {
             wmm_uapsd: false,
             max_num_sta: default_max_num_sta(),
             ap_max_inactivity: default_ap_max_inactivity(),
+            wpa_group_rekey: default_wpa_group_rekey(),
+            wpa_ptk_rekey: 0,
             bss_transition: false,
             rrm_neighbor_report: false,
             nas_identifier: None,
@@ -711,6 +719,10 @@ fn default_ap_max_inactivity() -> u16 {
     300
 }
 
+fn default_wpa_group_rekey() -> u32 {
+    86400
+}
+
 fn default_sae_groups() -> Vec<u16> {
     SUPPORTED_SAE_GROUPS.to_vec()
 }
@@ -775,6 +787,8 @@ mod tests {
             wmm_uapsd: false,
             max_num_sta: 2007,
             ap_max_inactivity: 300,
+            wpa_group_rekey: default_wpa_group_rekey(),
+            wpa_ptk_rekey: 0,
             bss_transition: true,
             rrm_neighbor_report: true,
             nas_identifier: None,

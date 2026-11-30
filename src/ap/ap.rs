@@ -86,6 +86,23 @@ struct Station {
     wpa: Option<wpa::StaHandshake>,
     auth: Option<wpa::PskAuth>,
     eap: Option<EapServer>,
+    ptk: Option<Vec<u8>>,
+    eapol_replay: u64,
+    ptk_rekey: Option<PtkRekeyPending>,
+    group_rekey: Option<GroupRekeyPending>,
+}
+
+struct PtkRekeyPending {
+    deadline: tokio::time::Instant,
+    attempts: u8,
+    awaiting_msg4: bool,
+}
+
+struct GroupRekeyPending {
+    replay: u64,
+    message: Vec<u8>,
+    deadline: tokio::time::Instant,
+    attempts: u8,
 }
 
 struct FtSession {
@@ -156,6 +173,9 @@ struct BssRuntime {
     ft_sessions: HashMap<[u8; 6], FtSession>,
     /// GTK/IGTK shared by every station of this BSS.
     group: wpa::GroupKeys,
+    group_rekey_at: Option<tokio::time::Instant>,
+    group_rekeys: u64,
+    ptk_rekeys: u64,
     psk_auth: Option<wpa::PskAuth>,
     eap_config: Option<EapTlsServerConfig>,
     eapol: Option<RawEapol>,
@@ -427,6 +447,7 @@ impl ApDaemon {
                 }
                 _ = sa_tick.tick() => {
                     self.expire_sa_queries().await;
+                    self.run_rekey_timers().await;
                 }
                 _ = inactivity_tick.tick() => {
                     self.expire_inactive_stations().await;
@@ -1597,6 +1618,10 @@ impl ApDaemon {
                 wpa: wpa_state,
                 auth: station_auth,
                 eap: eap_server,
+                ptk: None,
+                eapol_replay: 0,
+                ptk_rekey: None,
+                group_rekey: None,
             },
         );
         let identity = self.bss[index]
@@ -1629,6 +1654,12 @@ impl ApDaemon {
         assoc_ies: &[u8],
         session: FtSession,
     ) -> Result<(), WifiError> {
+        let previous_replay = self
+            .bss
+            .iter()
+            .find_map(|bss| bss.stations.get(&sta))
+            .map(|station| station.eapol_replay)
+            .unwrap_or(2);
         let bssid = self.bss[index].bssid;
         let Some(rsne_pos) =
             wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_RSN)
@@ -1801,10 +1832,15 @@ impl ApDaemon {
             Station {
                 aid,
                 wpa: None,
-                auth: None,
+                auth: Some(auth),
                 eap: None,
+                ptk: Some(ptk.to_vec()),
+                eapol_replay: previous_replay,
+                ptk_rekey: None,
+                group_rekey: None,
             },
         );
+        self.schedule_ptk_rekey(index, sta);
         log::info!(
             "{}: station {} FT-reassociated (AID {})",
             self.bss[index].iface,
@@ -1863,11 +1899,12 @@ impl ApDaemon {
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         if wpa::is_msg2(&key) {
-            let (msg3, tk, keys_installed) = {
+            let (msg3, tk, ptk, keys_installed, replay, rekeying) = {
                 let Some(station) = self.bss[index].stations.get_mut(&sta)
                 else {
                     return Ok(());
                 };
+                let rekeying = station.ptk_rekey.is_some();
                 let Some(state) = station.wpa.as_mut() else {
                     return Ok(());
                 };
@@ -1882,7 +1919,14 @@ impl ApDaemon {
                             return Ok(());
                         }
                     };
-                (msg3, state.tk(), state.keys_installed)
+                (
+                    msg3,
+                    state.tk(),
+                    state.ptk.clone(),
+                    state.keys_installed,
+                    state.replay,
+                    rekeying,
+                )
             };
             // Send Message 3 before installing the PTK: installing the
             // pairwise key first would make mac80211 encrypt the EAPOL
@@ -1893,8 +1937,10 @@ impl ApDaemon {
             }
             if !keys_installed {
                 if let Some(tk) = tk {
-                    nl::install_ptk(&mut self.handle, if_index, sta, &tk)
-                        .await?;
+                    if !rekeying {
+                        nl::install_ptk(&mut self.handle, if_index, sta, &tk)
+                            .await?;
+                    }
                     nl::install_gtk(
                         &mut self.handle,
                         if_index,
@@ -1926,12 +1972,29 @@ impl ApDaemon {
                 }
                 if let Some(station) = self.bss[index].stations.get_mut(&sta)
                     && let Some(state) = station.wpa.as_mut()
+                    && !rekeying
                 {
                     state.keys_installed = true;
                 }
             }
+            if let Some(station) = self.bss[index].stations.get_mut(&sta) {
+                station.ptk = ptk;
+                station.eapol_replay = replay;
+                if let Some(pending) = station.ptk_rekey.as_mut()
+                    && !pending.awaiting_msg4
+                {
+                    pending.awaiting_msg4 = true;
+                    pending.deadline = tokio::time::Instant::now()
+                        + std::time::Duration::from_secs(2);
+                }
+            }
         } else if wpa::is_msg4(&key) {
-            let authorized = {
+            log::info!(
+                "{}: station {} sent 4-way Message 4",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            let (authorized, rekeyed, tk) = {
                 let Some(station) = self.bss[index].stations.get_mut(&sta)
                 else {
                     return Ok(());
@@ -1939,8 +2002,16 @@ impl ApDaemon {
                 let Some(state) = station.wpa.as_mut() else {
                     return Ok(());
                 };
+                let tk = state.tk();
                 match wpa::process_msg4(&auth, state, &key) {
-                    Ok(authorized) => authorized,
+                    Ok(authorized) => (
+                        authorized,
+                        station
+                            .ptk_rekey
+                            .as_ref()
+                            .is_some_and(|pending| pending.awaiting_msg4),
+                        tk,
+                    ),
                     Err(e) => {
                         log::warn!(
                             "4-way Message 4 from {} rejected: {e}",
@@ -1951,6 +2022,16 @@ impl ApDaemon {
                 }
             };
             if authorized {
+                if rekeyed && let Some(tk) = tk {
+                    nl::install_ptk(&mut self.handle, if_index, sta, &tk)
+                        .await?;
+                    if let Some(station) =
+                        self.bss[index].stations.get_mut(&sta)
+                        && let Some(state) = station.wpa.as_mut()
+                    {
+                        state.keys_installed = true;
+                    }
+                }
                 nl::set_station_authorized(&mut self.handle, if_index, sta)
                     .await?;
                 log::info!(
@@ -1958,7 +2039,52 @@ impl ApDaemon {
                     self.bss[index].iface,
                     format_mac(sta)
                 );
+                if rekeyed {
+                    self.bss[index].ptk_rekeys += 1;
+                    if let Some(station) =
+                        self.bss[index].stations.get_mut(&sta)
+                    {
+                        station.ptk_rekey = None;
+                    }
+                    log::info!(
+                        "{}: station {} completed PTK rekey",
+                        self.bss[index].iface,
+                        format_mac(sta)
+                    );
+                }
+                self.schedule_ptk_rekey(index, sta);
             }
+        } else if wpa::is_group_msg2(&key) {
+            let Some((ptk, replay)) =
+                self.bss[index].stations.get(&sta).and_then(|station| {
+                    station.group_rekey.as_ref().and_then(|pending| {
+                        station
+                            .ptk
+                            .as_ref()
+                            .map(|ptk| (ptk.clone(), pending.replay))
+                    })
+                })
+            else {
+                return Ok(());
+            };
+            if let Err(e) =
+                wpa::process_group_msg2(&auth, &ptk, replay, &key)
+            {
+                log::warn!(
+                    "Group Message 2 from {} rejected: {e}",
+                    format_mac(sta)
+                );
+                return Ok(());
+            }
+            if let Some(station) = self.bss[index].stations.get_mut(&sta) {
+                station.group_rekey = None;
+            }
+            self.bss[index].group_rekeys += 1;
+            log::info!(
+                "{}: station {} completed group-key rekey",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
         }
         Ok(())
     }
@@ -2124,6 +2250,286 @@ impl ApDaemon {
         }
     }
 
+    fn schedule_ptk_rekey(&mut self, index: usize, mac: [u8; 6]) {
+        let seconds = self.bss[index].config.wpa_ptk_rekey;
+        if seconds == 0 {
+            return;
+        }
+        let iface = self.bss[index].iface.clone();
+        if let Some(station) = self.bss[index].stations.get_mut(&mac)
+            && station.auth.is_some()
+            && station.ptk.is_some()
+        {
+            log::info!(
+                "{}: scheduling PTK rekey for {} in {seconds}s",
+                iface,
+                format_mac(mac)
+            );
+            station.ptk_rekey = Some(PtkRekeyPending {
+                deadline: tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(seconds.into()),
+                attempts: 0,
+                awaiting_msg4: false,
+            });
+        }
+    }
+
+    async fn run_rekey_timers(&mut self) {
+        let now = tokio::time::Instant::now();
+        let group_due: Vec<usize> = self
+            .bss
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bss)| {
+                (bss.running
+                    && bss
+                        .group_rekey_at
+                        .is_some_and(|deadline| deadline <= now)
+                    && !bss
+                        .stations
+                        .values()
+                        .any(|station| station.ptk_rekey.is_some()))
+                .then_some(index)
+            })
+            .collect();
+        for index in group_due {
+            if let Err(e) = self.start_group_rekey(index).await {
+                log::warn!(
+                    "{}: failed to start group-key rekey: {e}",
+                    self.bss[index].iface
+                );
+                self.bss[index].group_rekey_at = Some(
+                    tokio::time::Instant::now()
+                        + std::time::Duration::from_secs(5),
+                );
+            }
+        }
+
+        let ptk_due: Vec<(usize, [u8; 6])> = self
+            .bss
+            .iter()
+            .enumerate()
+            .flat_map(|(index, bss)| {
+                bss.stations.iter().filter_map(move |(mac, station)| {
+                    station
+                        .ptk_rekey
+                        .as_ref()
+                        .is_some_and(|pending| {
+                            !pending.awaiting_msg4 && pending.deadline <= now
+                        })
+                        .then_some((index, *mac))
+                })
+            })
+            .collect();
+        for (index, mac) in ptk_due {
+            self.retry_ptk_rekey(index, mac).await;
+        }
+
+        let group_retries: Vec<(usize, [u8; 6])> = self
+            .bss
+            .iter()
+            .enumerate()
+            .flat_map(|(index, bss)| {
+                bss.stations.iter().filter_map(move |(mac, station)| {
+                    station
+                        .group_rekey
+                        .as_ref()
+                        .is_some_and(|pending| pending.deadline <= now)
+                        .then_some((index, *mac))
+                })
+            })
+            .collect();
+        for (index, mac) in group_retries {
+            self.retry_group_rekey(index, mac).await;
+        }
+    }
+
+    async fn start_group_rekey(&mut self, index: usize) -> Result<(), WifiError> {
+        let security = self.bss[index].config.security.clone();
+        let next = self.bss[index].group.rotate(&security);
+        let if_index = self.bss[index].if_index;
+        nl::install_gtk(&mut self.handle, if_index, &next.gtk, next.gtk_index)
+            .await?;
+        let mfp = security.pmf == crate::config::Pmf::Required
+            || self.bss[index]
+                .stations
+                .values()
+                .any(|station| station.auth.as_ref().is_some_and(|a| a.mfp));
+        if mfp {
+            nl::install_igtk(
+                &mut self.handle,
+                if_index,
+                &next.igtk,
+                next.igtk_index,
+                match security.group_mgmt_cipher {
+                    crate::config::Cipher::BipGmac256 => {
+                        wl_nl80211::Ieee80211CipherSuite::BipGmac256
+                    }
+                    _ => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
+                },
+            )
+            .await?;
+        }
+        self.bss[index].group = next.clone();
+        self.bss[index].group_rekey_at = if security.mode == SecurityMode::Open {
+            None
+        } else if self.bss[index].config.wpa_group_rekey == 0 {
+            None
+        } else {
+            Some(
+                tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(
+                        self.bss[index].config.wpa_group_rekey.into(),
+                    ),
+            )
+        };
+
+        let now = tokio::time::Instant::now();
+        let mut messages = Vec::new();
+        let iface = self.bss[index].iface.clone();
+        for (mac, station) in &mut self.bss[index].stations {
+            let Some(auth) = station.auth.as_mut() else {
+                continue;
+            };
+            let Some(ptk) = station.ptk.as_ref() else {
+                continue;
+            };
+            auth.group = next.clone();
+            station.eapol_replay = station.eapol_replay.saturating_add(1).max(3);
+            match wpa::build_group_msg1(auth, ptk, station.eapol_replay) {
+                Ok(message) => {
+                    station.group_rekey = Some(GroupRekeyPending {
+                        replay: station.eapol_replay,
+                        message: message.clone(),
+                        deadline: now
+                            + std::time::Duration::from_secs(2),
+                        attempts: 1,
+                    });
+                    messages.push((*mac, message));
+                }
+                Err(e) => log::warn!(
+                    "{}: failed to build group rekey for {}: {e}",
+                    iface,
+                    format_mac(*mac)
+                ),
+            }
+        }
+        for (mac, message) in messages {
+            if let Some(socket) = &self.bss[index].eapol {
+                socket.send(mac, &message)?;
+            }
+        }
+        log::info!(
+            "{}: started group-key rekey (GTK {}, IGTK {})",
+            self.bss[index].iface,
+            next.gtk_index,
+            next.igtk_index
+        );
+        Ok(())
+    }
+
+    async fn retry_group_rekey(&mut self, index: usize, mac: [u8; 6]) {
+        let mut timeout = false;
+        let mut message = None;
+        if let Some(station) = self.bss[index].stations.get_mut(&mac)
+            && let Some(pending) = station.group_rekey.as_mut()
+        {
+            if pending.attempts >= 4 {
+                timeout = true;
+            } else {
+                pending.attempts += 1;
+                pending.deadline = tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(2);
+                message = Some(pending.message.clone());
+            }
+        }
+        if timeout {
+            log::warn!(
+                "{}: group-key rekey timed out for {}",
+                self.bss[index].iface,
+                format_mac(mac)
+            );
+            let _ = self.disassociate(mac, 14).await;
+        } else if let Some(message) = message
+            && let Some(socket) = &self.bss[index].eapol
+        {
+            if let Err(e) = socket.send(mac, &message) {
+                log::warn!(
+                    "{}: failed to retransmit group rekey to {}: {e}",
+                    self.bss[index].iface,
+                    format_mac(mac)
+                );
+            }
+        }
+    }
+
+    async fn retry_ptk_rekey(&mut self, index: usize, mac: [u8; 6]) {
+        let mut timeout = false;
+        let mut message = None;
+        let bssid = self.bss[index].bssid;
+        let iface = self.bss[index].iface.clone();
+        if let Some(station) = self.bss[index].stations.get_mut(&mac)
+            && let Some(pending) = station.ptk_rekey.as_mut()
+        {
+            if pending.awaiting_msg4 || pending.attempts >= 4 {
+                timeout = true;
+            } else if pending.attempts == 0 {
+                if let Some(auth) = station.auth.clone() {
+                    let replay = station.eapol_replay.saturating_add(1);
+                    match wpa::StaHandshake::new_with_replay(
+                        &auth, bssid, mac, replay,
+                    ) {
+                        Ok(handshake) => {
+                            log::info!(
+                                "{}: starting PTK rekey for {} (replay {replay})",
+                                iface,
+                                format_mac(mac)
+                            );
+                            message = Some(handshake.msg1.clone());
+                            station.wpa = Some(handshake);
+                            pending.attempts = 1;
+                            pending.deadline = tokio::time::Instant::now()
+                                + std::time::Duration::from_secs(2);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "{}: failed to start PTK rekey for {}: {e}",
+                                iface,
+                                format_mac(mac)
+                            );
+                            timeout = true;
+                        }
+                    }
+                } else {
+                    timeout = true;
+                }
+            } else if let Some(handshake) = station.wpa.as_mut() {
+                pending.attempts += 1;
+                pending.deadline = tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(2);
+                message = Some(handshake.msg1.clone());
+            }
+        }
+        if timeout {
+            log::warn!(
+                "{}: PTK rekey timed out for {}",
+                self.bss[index].iface,
+                format_mac(mac)
+            );
+            let _ = self.disassociate(mac, 15).await;
+        } else if let Some(message) = message
+            && let Some(socket) = &self.bss[index].eapol
+        {
+            if let Err(e) = socket.send(mac, &message) {
+                log::warn!(
+                    "{}: failed to retransmit PTK rekey to {}: {e}",
+                    self.bss[index].iface,
+                    format_mac(mac)
+                );
+            }
+        }
+    }
+
     async fn expire_inactive_stations(&mut self) {
         let targets: Vec<(usize, u16)> = self
             .bss
@@ -2208,13 +2614,16 @@ impl ApDaemon {
                 let mut lines = Vec::new();
                 for bss in &self.bss {
                     lines.push(format!(
-                        "{} ssid={} bssid={} ch={} running={} stations={}",
+                        "{} ssid={} bssid={} ch={} running={} stations={} \
+                         group_rekeys={} ptk_rekeys={}",
                         bss.iface,
                         bss.config.ssid,
                         format_mac(bss.bssid),
                         bss.channel,
                         bss.running,
-                        bss.stations.len()
+                        bss.stations.len(),
+                        bss.group_rekeys,
+                        bss.ptk_rekeys,
                     ));
                 }
                 ok(&lines.join("; "))
@@ -2686,6 +3095,9 @@ async fn prepare_bsses(
             sae_pmk: HashMap::new(),
             ft_sessions: HashMap::new(),
             group,
+            group_rekey_at: None,
+            group_rekeys: 0,
+            ptk_rekeys: 0,
             psk_auth,
             eap_config,
             eapol,
@@ -2880,6 +3292,14 @@ async fn start_bss(
             )
         })?;
     bss.running = true;
+    bss.group_rekey_at = (bss.config.security.mode != SecurityMode::Open
+        && bss.config.wpa_group_rekey > 0)
+        .then(|| {
+            tokio::time::Instant::now()
+                + std::time::Duration::from_secs(
+                    bss.config.wpa_group_rekey.into(),
+                )
+        });
     log::info!(
         "started BSS {} SSID {} BSSID {} on {} MHz (beacon {} TU, DTIM {})",
         bss.iface,
@@ -2959,6 +3379,7 @@ async fn stop_bss(
     let attrs = Nl80211StopAp::new(bss.if_index).build();
     nl::drain(handle.stop_ap(attrs).execute().await).await?;
     bss.running = false;
+    bss.group_rekey_at = None;
     bss.stations.clear();
     bss.sa_queries.clear();
     log::info!("stopped BSS {}", bss.iface);
