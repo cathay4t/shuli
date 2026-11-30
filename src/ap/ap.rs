@@ -77,7 +77,7 @@ struct RadioRuntime {
     basic_rates: Vec<u8>,
     ap_uapsd_supported: bool,
     inactivity_timer_supported: bool,
-    legacy_24ghz: bool,
+    legacy_band: ies::LegacyBand,
     country: Option<[u8; 2]>,
 }
 
@@ -144,7 +144,7 @@ struct BssRuntime {
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
     inactivity_timer_supported: bool,
-    legacy_24ghz: bool,
+    legacy_band: ies::LegacyBand,
     country: Option<[u8; 2]>,
     created: bool,
     running: bool,
@@ -299,7 +299,7 @@ impl ApDaemon {
                 basic_rates,
                 ap_uapsd_supported,
                 inactivity_timer_supported,
-                legacy_24ghz: matches!(radio.hw_mode.as_str(), "b" | "g"),
+                legacy_band: ies::LegacyBand::from_hw_mode(&radio.hw_mode),
                 country: if radio.ieee80211d {
                     radio.country_code()?
                 } else {
@@ -585,7 +585,7 @@ impl ApDaemon {
                 bss.channel,
                 bss.beacon_interval,
                 &bss.rates,
-                bss.legacy_24ghz,
+                bss.legacy_band,
                 bss.country,
             );
             let mut frame =
@@ -1536,7 +1536,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(
                 &self.bss[index].config.security,
-                self.bss[index].legacy_24ghz,
+                self.bss[index].legacy_band,
             ),
             aid,
             &self.bss[index].rates,
@@ -1750,7 +1750,7 @@ impl ApDaemon {
         let body = ies::assoc_resp_body(
             ies::capability_info(
                 &self.bss[index].config.security,
-                self.bss[index].legacy_24ghz,
+                self.bss[index].legacy_band,
             ),
             aid,
             &self.bss[index].rates,
@@ -2639,7 +2639,7 @@ async fn prepare_bsses(
             rates: rt.rates.clone(),
             basic_rates: rt.basic_rates.clone(),
             inactivity_timer_supported: rt.inactivity_timer_supported,
-            legacy_24ghz: rt.legacy_24ghz,
+            legacy_band: rt.legacy_band,
             country: rt.country,
             created,
             running: false,
@@ -2783,20 +2783,20 @@ async fn start_bss(
         bss.channel,
         bss.beacon_interval,
         &bss.rates,
-        bss.legacy_24ghz,
+        bss.legacy_band,
     );
     let tail = ies::beacon_tail(
         &bss.config,
         bss.channel,
         &bss.rates,
-        bss.legacy_24ghz,
+        bss.legacy_band,
         bss.country,
     );
     let response_ies = ies::management_ies(
         &bss.config,
         bss.channel,
         &bss.rates,
-        bss.legacy_24ghz,
+        bss.legacy_band,
         bss.country,
     );
     let hidden = nl80211_hidden_ssid_mode(&bss.config);

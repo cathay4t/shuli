@@ -22,6 +22,31 @@ pub(crate) const CAPABILITY_PRIVACY: u16 = 0x0010;
 pub(crate) const CAPABILITY_SHORT_PREAMBLE: u16 = 0x0020;
 pub(crate) const CAPABILITY_SHORT_SLOT_TIME: u16 = 0x0400;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LegacyBand {
+    is_24ghz: bool,
+    uses_erp: bool,
+}
+
+impl LegacyBand {
+    pub(crate) fn from_hw_mode(hw_mode: &str) -> Self {
+        match hw_mode {
+            "b" => Self {
+                is_24ghz: true,
+                uses_erp: false,
+            },
+            "g" => Self {
+                is_24ghz: true,
+                uses_erp: true,
+            },
+            _ => Self {
+                is_24ghz: false,
+                uses_erp: false,
+            },
+        }
+    }
+}
+
 pub(crate) fn ie(element_id: u8, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 2);
     out.push(element_id);
@@ -70,12 +95,12 @@ fn beacon_head_ies(
     channel: u32,
     ssid: &[u8],
     rates: &[u8],
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
     out.extend_from_slice(&supported_rates_ie(rates));
-    if legacy_24ghz {
+    if legacy_band.is_24ghz {
         out.extend_from_slice(&ds_ie(channel));
     }
     out
@@ -119,11 +144,14 @@ pub(crate) fn wmm_parameter_ie(uapsd: bool) -> Vec<u8> {
 
 pub(crate) fn capability_info(
     security: &crate::config::SecurityConfig,
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
 ) -> u16 {
     let mut capability = CAPABILITY_ESS;
-    if legacy_24ghz {
-        capability |= CAPABILITY_SHORT_PREAMBLE | CAPABILITY_SHORT_SLOT_TIME;
+    if legacy_band.is_24ghz {
+        capability |= CAPABILITY_SHORT_PREAMBLE;
+    }
+    if legacy_band.uses_erp {
+        capability |= CAPABILITY_SHORT_SLOT_TIME;
     }
     if security.mode != SecurityMode::Open {
         capability |= CAPABILITY_PRIVACY;
@@ -139,7 +167,7 @@ pub(crate) fn beacon_head(
     channel: u32,
     beacon_interval: u16,
     rates: &[u8],
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(&0x0080u16.to_le_bytes()); // Beacon
@@ -151,19 +179,14 @@ pub(crate) fn beacon_head(
     out.extend_from_slice(&[0u8; 8]); // Timestamp
     out.extend_from_slice(&beacon_interval.to_le_bytes());
     out.extend_from_slice(
-        &capability_info(&bss.security, legacy_24ghz).to_le_bytes(),
+        &capability_info(&bss.security, legacy_band).to_le_bytes(),
     );
     let ssid = match bss.hidden_ssid_mode() {
         IgnoreBroadcastSsid::Visible => bss.ssid.as_bytes().to_vec(),
         IgnoreBroadcastSsid::ZeroLength => Vec::new(),
         IgnoreBroadcastSsid::ZeroContents => vec![0; bss.ssid.len()],
     };
-    out.extend_from_slice(&beacon_head_ies(
-        channel,
-        &ssid,
-        rates,
-        legacy_24ghz,
-    ));
+    out.extend_from_slice(&beacon_head_ies(channel, &ssid, rates, legacy_band));
     out
 }
 
@@ -172,14 +195,14 @@ pub(crate) fn beacon_tail(
     bss: &BssConfig,
     channel: u32,
     rates: &[u8],
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(country) = country {
         out.extend_from_slice(&country_ie(country, channel));
     }
-    if legacy_24ghz {
+    if legacy_band.uses_erp {
         out.extend_from_slice(&erp_ie());
     }
     out.extend_from_slice(&extended_supported_rates_ie(rates));
@@ -206,20 +229,20 @@ pub(crate) fn probe_resp_body(
     channel: u32,
     beacon_interval: u16,
     rates: &[u8],
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(256);
     body.extend_from_slice(&[0u8; 8]); // Timestamp
     body.extend_from_slice(&beacon_interval.to_le_bytes());
     body.extend_from_slice(
-        &capability_info(&bss.security, legacy_24ghz).to_le_bytes(),
+        &capability_info(&bss.security, legacy_band).to_le_bytes(),
     );
     body.extend_from_slice(&management_ies(
         bss,
         channel,
         rates,
-        legacy_24ghz,
+        legacy_band,
         country,
     ));
     body
@@ -336,7 +359,7 @@ pub(crate) fn management_ies(
     bss: &BssConfig,
     channel: u32,
     rates: &[u8],
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     management_ies_for(
@@ -344,7 +367,7 @@ pub(crate) fn management_ies(
         channel,
         bss.ssid.as_bytes(),
         rates,
-        legacy_24ghz,
+        legacy_band,
         country,
     )
 }
@@ -356,19 +379,19 @@ pub(crate) fn management_ies_for(
     channel: u32,
     ssid: &[u8],
     rates: &[u8],
-    legacy_24ghz: bool,
+    legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
     out.extend_from_slice(&supported_rates_ie(rates));
-    if legacy_24ghz {
+    if legacy_band.is_24ghz {
         out.extend_from_slice(&ds_ie(channel));
     }
     if let Some(country) = country {
         out.extend_from_slice(&country_ie(country, channel));
     }
-    if legacy_24ghz {
+    if legacy_band.uses_erp {
         out.extend_from_slice(&erp_ie());
     }
     out.extend_from_slice(&extended_supported_rates_ie(rates));
@@ -493,8 +516,14 @@ mod tests {
     #[test]
     fn beacon_head_stops_before_tim_and_before_tail_elements() {
         let bss = BssConfig::new("shuli-order");
-        let head =
-            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 250, &G_RATES, true);
+        let head = beacon_head(
+            [2, 0, 0, 0, 0, 1],
+            &bss,
+            1,
+            250,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+        );
         assert_eq!(u16::from_le_bytes([head[32], head[33]]), 250);
         let ies = &head[36..];
         assert_eq!(
@@ -502,14 +531,22 @@ mod tests {
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
         );
 
-        let tail = beacon_tail(&bss, 1, &G_RATES, true, None);
+        let tail =
+            beacon_tail(&bss, 1, &G_RATES, LegacyBand::from_hw_mode("g"), None);
         assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
     }
 
     #[test]
     fn probe_response_uses_standard_element_order() {
         let bss = BssConfig::new("shuli-order");
-        let body = probe_resp_body(&bss, 1, 250, &G_RATES, true, None);
+        let body = probe_resp_body(
+            &bss,
+            1,
+            250,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+            None,
+        );
         assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
         assert_eq!(
             ie_ids(&body[12..]),
@@ -526,14 +563,63 @@ mod tests {
     #[test]
     fn five_ghz_omits_two_ghz_legacy_elements_and_capabilities() {
         let bss = BssConfig::new("shuli-5g");
-        let head =
-            beacon_head([2, 0, 0, 0, 0, 1], &bss, 36, 100, &A_RATES, false);
+        let head = beacon_head(
+            [2, 0, 0, 0, 0, 1],
+            &bss,
+            36,
+            100,
+            &A_RATES,
+            LegacyBand::from_hw_mode("a"),
+        );
         assert_eq!(ie_ids(&head[36..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
-        assert!(beacon_tail(&bss, 36, &A_RATES, false, None).is_empty());
+        assert!(
+            beacon_tail(
+                &bss,
+                36,
+                &A_RATES,
+                LegacyBand::from_hw_mode("a"),
+                None
+            )
+            .is_empty()
+        );
 
-        let body = probe_resp_body(&bss, 36, 100, &A_RATES, false, None);
+        let body = probe_resp_body(
+            &bss,
+            36,
+            100,
+            &A_RATES,
+            LegacyBand::from_hw_mode("a"),
+            None,
+        );
         assert_eq!(ie_ids(&body[12..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
-        assert_eq!(capability_info(&bss.security, false), CAPABILITY_ESS);
+        assert_eq!(
+            capability_info(&bss.security, LegacyBand::from_hw_mode("a")),
+            CAPABILITY_ESS
+        );
+    }
+
+    #[test]
+    fn eleven_b_omits_erp_and_short_slot_signaling() {
+        let bss = BssConfig::new("shuli-11b");
+        let band = LegacyBand::from_hw_mode("b");
+        let b_rates = [0x82, 0x84, 0x8b, 0x96];
+        let head =
+            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &b_rates, band);
+        assert_eq!(
+            ie_ids(&head[36..]),
+            vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
+        );
+        assert!(beacon_tail(&bss, 1, &b_rates, band, None).is_empty());
+
+        let body = probe_resp_body(&bss, 1, 100, &b_rates, band, None);
+        assert_eq!(
+            ie_ids(&body[12..]),
+            vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
+        );
+        assert_eq!(
+            capability_info(&bss.security, band),
+            CAPABILITY_ESS | CAPABILITY_SHORT_PREAMBLE
+        );
     }
 
     #[test]
@@ -544,8 +630,14 @@ mod tests {
         );
 
         let bss = BssConfig::new("shuli-5g");
-        let body =
-            probe_resp_body(&bss, 36, 100, &A_RATES, false, Some(*b"CN"));
+        let body = probe_resp_body(
+            &bss,
+            36,
+            100,
+            &A_RATES,
+            LegacyBand::from_hw_mode("a"),
+            Some(*b"CN"),
+        );
         assert_eq!(
             ie_ids(&body[12..]),
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_COUNTRY]
@@ -580,13 +672,25 @@ mod tests {
     fn hidden_ssid_modes_change_only_the_beacon_ssid_element() {
         let mut bss = BssConfig::new("hidden");
         bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroLength;
-        let head =
-            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES, true);
+        let head = beacon_head(
+            [2, 0, 0, 0, 0, 1],
+            &bss,
+            1,
+            100,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+        );
         assert_eq!(&head[36..38], &[EID_SSID, 0]);
 
         bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
-        let head =
-            beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &G_RATES, true);
+        let head = beacon_head(
+            [2, 0, 0, 0, 0, 1],
+            &bss,
+            1,
+            100,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+        );
         assert_eq!(&head[36..44], &[EID_SSID, 6, 0, 0, 0, 0, 0, 0]);
     }
 
@@ -645,7 +749,8 @@ mod tests {
     #[test]
     fn beacon_tail_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let tail = beacon_tail(&bss, 1, &G_RATES, true, None);
+        let tail =
+            beacon_tail(&bss, 1, &G_RATES, LegacyBand::from_hw_mode("g"), None);
         assert_eq!(
             ie_ids(&tail),
             vec![
@@ -664,7 +769,14 @@ mod tests {
     #[test]
     fn probe_response_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let body = probe_resp_body(&bss, 1, 100, &G_RATES, true, None);
+        let body = probe_resp_body(
+            &bss,
+            1,
+            100,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+            None,
+        );
         assert_eq!(
             ie_ids(&body[12..]),
             vec![
