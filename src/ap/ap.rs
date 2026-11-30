@@ -2,10 +2,13 @@
 
 //! AP daemon runtime: BSS lifecycle, userspace MLME and the control socket.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use futures_channel::mpsc::UnboundedReceiver;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use shuli_core::{
@@ -32,7 +35,8 @@ use tokio::{
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211Command, Nl80211Event, Nl80211Handle, Nl80211Message,
-    Nl80211MulticastGroup, Nl80211StartAp, Nl80211StopAp, Nl80211WpaVersions,
+    Nl80211MulticastGroup, Nl80211StartAp, Nl80211StationInfo, Nl80211StopAp,
+    Nl80211WpaVersions,
 };
 
 use crate::{
@@ -72,6 +76,7 @@ struct RadioRuntime {
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
     ap_uapsd_supported: bool,
+    inactivity_timer_supported: bool,
     legacy_24ghz: bool,
     country: Option<[u8; 2]>,
 }
@@ -138,6 +143,7 @@ struct BssRuntime {
     beacon_interval: u16,
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
+    inactivity_timer_supported: bool,
     legacy_24ghz: bool,
     country: Option<[u8; 2]>,
     created: bool,
@@ -272,13 +278,10 @@ impl ApDaemon {
             if !inactivity_timer_supported
                 && radio.bss.iter().any(|bss| bss.ap_max_inactivity > 0)
             {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
-                    format!(
-                        "wiphy {wiphy} has no inactivity-timer support; set \
-                         ap_max_inactivity to zero or use another radio"
-                    ),
-                ));
+                log::warn!(
+                    "wiphy {wiphy} has no kernel inactivity timer; using \
+                     userspace station polling"
+                );
             }
             let iface = radio
                 .interface
@@ -295,6 +298,7 @@ impl ApDaemon {
                 rates,
                 basic_rates,
                 ap_uapsd_supported,
+                inactivity_timer_supported,
                 legacy_24ghz: matches!(radio.hw_mode.as_str(), "b" | "g"),
                 country: if radio.ieee80211d {
                     radio.country_code()?
@@ -357,6 +361,8 @@ impl ApDaemon {
         let mut sigint = shutdown_signal(SignalKind::interrupt(), "SIGINT");
         let mut sa_tick =
             tokio::time::interval(std::time::Duration::from_millis(500));
+        let mut inactivity_tick =
+            tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
                 event = self.event_rx.next() => {
@@ -421,6 +427,9 @@ impl ApDaemon {
                 }
                 _ = sa_tick.tick() => {
                     self.expire_sa_queries().await;
+                }
+                _ = inactivity_tick.tick() => {
+                    self.expire_inactive_stations().await;
                 }
                 _ = recv_signal(&mut sigterm) => {
                     log::info!("received SIGTERM, shutting down");
@@ -736,10 +745,11 @@ impl ApDaemon {
         );
         if !capacity_available {
             log::warn!(
-                "{}: rejecting authentication from {}: {} stations",
+                "{}: rejecting authentication from {}: {} stations, status={}",
                 self.bss[index].iface,
                 format_mac(sta),
-                self.bss[index].stations.len()
+                self.bss[index].stations.len(),
+                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA
             );
             return self
                 .send_auth_response_alg(
@@ -1177,10 +1187,11 @@ impl ApDaemon {
         );
         if !capacity_available {
             log::warn!(
-                "{}: rejecting association from {}: {} stations",
+                "{}: rejecting association from {}: {} stations, status={}",
                 self.bss[index].iface,
                 format_mac(sta),
-                self.bss[index].stations.len()
+                self.bss[index].stations.len(),
+                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA
             );
             let bss = &self.bss[index];
             send_assoc_response(
@@ -2077,6 +2088,81 @@ impl ApDaemon {
         }
     }
 
+    async fn expire_inactive_stations(&mut self) {
+        let targets: Vec<(usize, u16)> = self
+            .bss
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bss)| {
+                (bss.running
+                    && !bss.inactivity_timer_supported
+                    && bss.config.ap_max_inactivity > 0)
+                    .then_some((index, bss.config.ap_max_inactivity))
+            })
+            .collect();
+        for (index, timeout_secs) in targets {
+            let if_index = self.bss[index].if_index;
+            let known: HashSet<[u8; 6]> =
+                self.bss[index].stations.keys().copied().collect();
+            let mut kernel = HashSet::new();
+            let mut dump = self.handle.station().dump(if_index).execute().await;
+            let mut expired: Vec<[u8; 6]> = Vec::new();
+            let mut dump_complete = true;
+            loop {
+                match dump.try_next().await {
+                    Ok(Some(msg)) => {
+                        let Some(mac) = station_mac(&msg.payload) else {
+                            continue;
+                        };
+                        kernel.insert(mac);
+                        if let Some((_, inactive_ms)) =
+                            station_inactive_time(&msg.payload)
+                            && inactive_ms >= u32::from(timeout_secs) * 1000
+                        {
+                            expired.push(mac);
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        dump_complete = false;
+                        log::debug!(
+                            "failed to poll inactive stations on ifindex \
+                             {if_index}: {e}"
+                        );
+                        break;
+                    }
+                }
+            }
+            for mac in expired {
+                log::info!(
+                    "station {} exceeded ap_max_inactivity={} seconds",
+                    format_mac(mac),
+                    timeout_secs
+                );
+                let response = self.disassociate(mac, 4).await;
+                if !response.ok {
+                    log::debug!(
+                        "failed to disassociate inactive station {}: {}",
+                        format_mac(mac),
+                        response.message
+                    );
+                }
+            }
+            if dump_complete {
+                for mac in known.difference(&kernel) {
+                    log::info!(
+                        "{}: station {} disappeared from the kernel",
+                        self.bss[index].iface,
+                        format_mac(*mac)
+                    );
+                    self.bss[index].stations.remove(mac);
+                    self.bss[index].sae_sessions.remove(mac);
+                    self.bss[index].sa_queries.remove(mac);
+                }
+            }
+        }
+    }
+
     async fn handle_control(
         &mut self,
         request: ApControlRequest,
@@ -2552,6 +2638,7 @@ async fn prepare_bsses(
             beacon_interval: rt.beacon_interval,
             rates: rt.rates.clone(),
             basic_rates: rt.basic_rates.clone(),
+            inactivity_timer_supported: rt.inactivity_timer_supported,
             legacy_24ghz: rt.legacy_24ghz,
             country: rt.country,
             created,
@@ -2726,7 +2813,9 @@ async fn start_bss(
         .auth_type(Nl80211AuthType::OpenSystem)
         .ie_probe_resp(response_ies.clone())
         .ie_assoc_resp(response_ies);
-    if let Some(timeout) = inactivity_timeout(&bss.config) {
+    if let Some(timeout) = inactivity_timeout(&bss.config)
+        .filter(|_| bss.inactivity_timer_supported)
+    {
         attrs = attrs.inactivity_timeout(timeout);
     }
     if bss.config.security.mode != SecurityMode::Open {
@@ -2756,11 +2845,13 @@ async fn start_bss(
         })?;
     bss.running = true;
     log::info!(
-        "started BSS {} SSID {} BSSID {} on {} MHz",
+        "started BSS {} SSID {} BSSID {} on {} MHz (beacon {} TU, DTIM {})",
         bss.iface,
         bss.config.ssid,
         format_mac(bss.bssid),
-        bss.freq
+        bss.freq,
+        bss.beacon_interval,
+        bss.config.dtim_period
     );
     Ok(())
 }
@@ -2784,6 +2875,31 @@ fn association_capacity_available(
 
 fn inactivity_timeout(bss: &BssConfig) -> Option<u16> {
     (bss.ap_max_inactivity > 0).then_some(bss.ap_max_inactivity)
+}
+
+/// Station records in a `GET_STATION` dump use `NEW_STATION`.
+fn station_mac(message: &Nl80211Message) -> Option<[u8; 6]> {
+    if message.cmd != Nl80211Command::NewStation {
+        return None;
+    }
+    message.attributes.iter().find_map(|attr| match attr {
+        Nl80211Attr::Mac(mac) => Some(*mac),
+        _ => None,
+    })
+}
+
+fn station_inactive_time(message: &Nl80211Message) -> Option<([u8; 6], u32)> {
+    let mac = station_mac(message)?;
+    let inactive_ms = message.attributes.iter().find_map(|attr| match attr {
+        Nl80211Attr::StationInfo(info) => {
+            info.iter().find_map(|info| match info {
+                Nl80211StationInfo::InactiveTime(ms) => Some(*ms),
+                _ => None,
+            })
+        }
+        _ => None,
+    })?;
+    Some((mac, inactive_ms))
 }
 
 fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
@@ -2916,6 +3032,7 @@ mod tests {
     use super::{
         association_capacity_available, deleted_station_attrs, ft_assoc_ies,
         inactivity_timeout, nl80211_hidden_ssid_mode, should_answer_probe,
+        station_inactive_time,
     };
     use crate::{config::IgnoreBroadcastSsid, ies};
 
@@ -3002,5 +3119,23 @@ mod tests {
             attributes: message.attributes,
         };
         assert_eq!(deleted_station_attrs(&wrong), None);
+    }
+
+    #[test]
+    fn station_dump_uses_new_station_messages() {
+        let mac = [0x02, 0, 0, 0, 0, 9];
+        let mut message = wl_nl80211::Nl80211Message {
+            cmd: wl_nl80211::Nl80211Command::NewStation,
+            attributes: vec![
+                wl_nl80211::Nl80211Attr::Mac(mac),
+                wl_nl80211::Nl80211Attr::StationInfo(vec![
+                    wl_nl80211::Nl80211StationInfo::InactiveTime(2500),
+                ]),
+            ],
+        };
+        assert_eq!(station_inactive_time(&message), Some((mac, 2500)));
+
+        message.cmd = wl_nl80211::Nl80211Command::GetStation;
+        assert_eq!(station_inactive_time(&message), None);
     }
 }
