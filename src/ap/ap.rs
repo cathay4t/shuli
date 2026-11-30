@@ -374,7 +374,7 @@ impl ApDaemon {
                     };
                     let if_index = frame_ifindex(&msg);
                     if let Some((if_index, mac)) = deleted_station(&msg) {
-                        self.handle_station_delete(if_index, mac);
+                        self.handle_station_delete(if_index, mac).await;
                     }
                     log::trace!("received nl80211 event: {msg:?}");
                     if let Some(event) = Nl80211Event::parse(msg) {
@@ -402,7 +402,7 @@ impl ApDaemon {
                     };
                     let if_index = frame_ifindex(&msg);
                     if let Some((if_index, mac)) = deleted_station(&msg) {
-                        self.handle_station_delete(if_index, mac);
+                        self.handle_station_delete(if_index, mac).await;
                     }
                     log::trace!("received management nl80211 event: {msg:?}");
                     if let Some(event) = Nl80211Event::parse(msg) {
@@ -488,7 +488,11 @@ impl ApDaemon {
         }
     }
 
-    fn handle_station_delete(&mut self, if_index: Option<u32>, mac: [u8; 6]) {
+    async fn handle_station_delete(
+        &mut self,
+        if_index: Option<u32>,
+        mac: [u8; 6],
+    ) {
         let Some(index) = if_index
             .and_then(|if_index| {
                 self.bss.iter().position(|bss| bss.if_index == if_index)
@@ -501,6 +505,30 @@ impl ApDaemon {
         else {
             return;
         };
+        let if_index = self.bss[index].if_index;
+        let mut dump = self.handle.station().dump(if_index).execute().await;
+        loop {
+            match dump.try_next().await {
+                Ok(Some(msg)) => {
+                    if station_mac(&msg.payload) == Some(mac) {
+                        log::debug!(
+                            "{}: ignored stale kernel removal for {}",
+                            self.bss[index].iface,
+                            format_mac(mac)
+                        );
+                        return;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    log::debug!(
+                        "failed to verify station removal on ifindex \
+                         {if_index}: {e}"
+                    );
+                    return;
+                }
+            }
+        }
         let removed = self.bss[index].stations.remove(&mac).is_some();
         self.bss[index].sae_sessions.remove(&mac);
         self.bss[index].sa_queries.remove(&mac);
