@@ -551,6 +551,7 @@ impl ApConfig {
                     "beacon_int must be greater than zero",
                 ));
             }
+            crate::nl::channel_frequency(radio.channel, &radio.hw_mode)?;
             if radio.bss.is_empty() {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -578,6 +579,15 @@ impl ApConfig {
                 ));
             }
             for (i, bss) in radio.bss.iter().enumerate() {
+                if bss.ssid.is_empty() || bss.ssid.len() > 32 {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {:?} must contain between 1 and 32 bytes",
+                            bss.ssid
+                        ),
+                    ));
+                }
                 if bss.dtim_period == 0 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -902,5 +912,36 @@ mod tests {
         assert!(config.validate().is_err());
         config.radios[0].country = None;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validates_ssid_length_and_radio_channel() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                ieee80211d: false,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].ssid.clear();
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].ssid = "x".repeat(33);
+        assert!(config.validate().is_err());
+        config.radios[0].bss[0].ssid = "x".repeat(32);
+        assert!(config.validate().is_ok());
+
+        config.radios[0].hw_mode = "a".to_string();
+        config.radios[0].channel = 14;
+        assert!(config.validate().is_err());
+        config.radios[0].channel = 36;
+        assert!(config.validate().is_ok());
     }
 }
