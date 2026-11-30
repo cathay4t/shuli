@@ -635,6 +635,12 @@ fn sae_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI", sae_security())
 }
 
+fn pmksa_lifetime_ap_config(lifetime: u32) -> ApConfig {
+    let mut security = sae_security();
+    security.pmksa_cache_lifetime = lifetime;
+    security_ap_config("Test-WIFI-PMKSA-LIFETIME", security)
+}
+
 fn sae_group_ap_config() -> ApConfig {
     let mut security = sae_security();
     security.sae_groups = vec![19];
@@ -738,6 +744,30 @@ fn same_ssid_two_bss_ap_config() -> ApConfig {
     }
 }
 
+fn okc_ap_config() -> ApConfig {
+    let mut primary = psk_bss("Test-WIFI-OKC", None)
+        .with_bss_transition()
+        .with_rrm_neighbor_report();
+    primary.security.okc = true;
+    let mut secondary = psk_bss(
+        "Test-WIFI-OKC",
+        Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]),
+    )
+    .with_bss_transition()
+    .with_rrm_neighbor_report();
+    secondary.security.okc = true;
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some(AP_NIC.to_string()),
+            channel: 1,
+            hw_mode: "g".to_string(),
+            bss: vec![primary, secondary],
+            ..Default::default()
+        }],
+    }
+}
+
 fn tkip_ap_config() -> ApConfig {
     let mut config = psk_ap_config(
         "Test-WIFI-TKIP",
@@ -803,7 +833,7 @@ async fn run_until_connected_recording_scan(
     ))
 }
 
-async fn run_until_rekey_count(
+async fn run_until_ap_count(
     client: &mut WifiClient,
     counter: &str,
     minimum: u64,
@@ -816,12 +846,7 @@ async fn run_until_rekey_count(
             "status",
         )
         .expect("AP status");
-        let count = status
-            .split_whitespace()
-            .find_map(|field| field.strip_prefix(counter))
-            .and_then(|value| value.strip_prefix('='))
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(0);
+        let count = status_metric(&status, counter);
         if count >= minimum {
             return;
         }
@@ -848,6 +873,55 @@ async fn run_until_rekey_count(
             Err(_) => {}
         }
     }
+}
+
+async fn run_until_pmksa_expiry(client: &mut WifiClient) {
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    let mut seen_entry = false;
+    loop {
+        let status = control_request(
+            std::path::Path::new("/tmp/shuli_rs_test_apd.sock"),
+            "status",
+        )
+        .expect("AP status");
+        let entries = status_metric(&status, "pmksa_entries");
+        seen_entry |= entries > 0;
+        if seen_entry && entries == 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "PMKSA did not expire: {status}"
+        );
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            client.run(),
+        )
+        .await
+        {
+            Ok(Ok(WifiIfaceState {
+                state:
+                    WifiState::ConnectedWithoutOffloadRekey
+                    | WifiState::ConnectedWithOffloadRekey,
+                ..
+            })) => {}
+            Ok(Ok(state)) => {
+                panic!("connection changed during PMKSA expiry: {state:?}")
+            }
+            Ok(Err(e)) => panic!("client error during PMKSA expiry: {e}"),
+            Err(_) => {}
+        }
+    }
+}
+
+fn status_metric(status: &str, name: &str) -> u64 {
+    status
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix(name))
+        .and_then(|value| value.strip_prefix('='))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Drive the client until the first host scan is reported as in flight.
@@ -2004,7 +2078,7 @@ async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    run_until_rekey_count(&mut client, counter, 1).await;
+    run_until_ap_count(&mut client, counter, 1).await;
     ping_ap_via(TEST_NIC);
     client.shutdown().await;
 }
@@ -2530,7 +2604,141 @@ async fn wifi_client_wpa3_eap_connect() {
     client.shutdown().await;
 }
 
-/// after the first SAE connection the PMKSA is cached. When the AP
+/// An expired AP-side PMKSA must reject the stale client PMKID so the
+/// client falls back to a full SAE exchange.
+#[tokio::test]
+async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_sae_pmksa_expiry_forces_full_sae: test \
+             binary not running as root (`.cargo/config.toml` runs tests via \
+             `sudo`, so plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(pmksa_lifetime_ap_config(2));
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-PMKSA-LIFETIME", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    run_until_ap_count(&mut client, "pmksa_entries", 1).await;
+    run_until_pmksa_expiry(&mut client).await;
+    drain_pending_events(&mut client).await;
+
+    let sta_mac = client
+        .ifaces
+        .values()
+        .next()
+        .unwrap()
+        .core
+        .nl
+        .mac
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    ap_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
+    run_until_connected(&mut client, 40)
+        .await
+        .expect("reconnect after PMKSA expiry");
+    assert!(
+        client
+            .ifaces
+            .values()
+            .next()
+            .unwrap()
+            .auth
+            .method
+            .is_some(),
+        "the expired PMKID must trigger a full SAE exchange"
+    );
+    run_until_ap_count(&mut client, "pmksa_misses", 1).await;
+    client.shutdown().await;
+}
+
+/// WPA2-PSK OKC: after learning the PMK on one BSS, a BTM-driven full
+/// reconnection to another BSS of the same ESS carries the derived
+/// target PMKID and skips the global passphrase path.
+#[tokio::test]
+async fn wifi_client_wpa2_okc_roam() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_wpa2_okc_roam: test binary not running as \
+             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(okc_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-OKC", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    let start_bssid = client
+        .ifaces
+        .values()
+        .next()
+        .unwrap()
+        .link
+        .bss_info
+        .bssid;
+    drain_pending_events(&mut client).await;
+    let target = client
+        .ifaces
+        .values()
+        .next()
+        .unwrap()
+        .roam
+        .last_scan_candidates
+        .iter()
+        .map(|(bss, _)| bss)
+        .find(|bss| bss.bssid != start_bssid)
+        .expect("two BSSes in scan results")
+        .bssid;
+    let target_text = target
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let sta_mac = client
+        .ifaces
+        .values()
+        .next()
+        .unwrap()
+        .core
+        .nl
+        .mac
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    ap_cli(&format!(
+        "BSS_TM_REQ {sta_mac} pref=1 neighbor={target_text},0,81,1,7"
+    ));
+    run_until_connected(&mut client, 40).await.expect("OKC roam");
+    assert_eq!(
+        client
+            .ifaces
+            .values()
+            .next()
+            .unwrap()
+            .link
+            .bss_info
+            .bssid,
+        target
+    );
+    run_until_ap_count(&mut client, "okc_hits", 1).await;
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+/// After the first SAE connection the PMKSA is cached. When the AP
 /// disconnects the STA, the client must reconnect without a new SAE
 /// exchange: the association carries the cached PMKID and the AP runs
 /// the 4-way handshake directly with the cached PMK.

@@ -417,6 +417,12 @@ pub struct SecurityConfig {
     /// every SAE commit.
     #[serde(default)]
     pub anti_clogging_threshold: Option<u32>,
+    /// PMKSA cache lifetime in seconds. Zero disables PMKSA caching.
+    #[serde(default = "default_pmksa_cache_lifetime")]
+    pub pmksa_cache_lifetime: u32,
+    /// Opportunistic Key Caching across BSSes of the same PSK ESS.
+    #[serde(default)]
+    pub okc: bool,
     #[serde(default)]
     pub ft: Option<FtConfig>,
     #[serde(default)]
@@ -440,6 +446,8 @@ impl Default for SecurityConfig {
             transition_disable: None,
             extended_key_id: false,
             anti_clogging_threshold: None,
+            pmksa_cache_lifetime: default_pmksa_cache_lifetime(),
+            okc: false,
             ft: None,
             eap: None,
         }
@@ -666,6 +674,20 @@ impl ApConfig {
                         ));
                     }
                 }
+                if bss.security.okc
+                    && !matches!(
+                        bss.security.mode,
+                        SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                    )
+                {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} enables okc outside a WPA2-PSK mode",
+                            bss.ssid
+                        ),
+                    ));
+                }
                 if !(1..=2007).contains(&bss.max_num_sta) {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -746,6 +768,10 @@ fn default_max_num_sta() -> u16 {
 
 fn default_ap_max_inactivity() -> u16 {
     300
+}
+
+fn default_pmksa_cache_lifetime() -> u32 {
+    43200
 }
 
 fn default_wpa_group_rekey() -> u32 {
@@ -1107,6 +1133,29 @@ mod tests {
         assert!(config.validate().is_err());
         config.radios[0].bss[0].security.wpa_psk_file =
             Some(PathBuf::from("station-psks"));
+        config.radios[0].bss[0].security.mode = SecurityMode::Sae;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn okc_is_limited_to_wpa2_psk_modes() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 100,
+                supported_rates: None,
+                basic_rates: None,
+                country: None,
+                ieee80211d: false,
+                bss: vec![bss("test")],
+            }],
+        };
+        config.radios[0].bss[0].security.okc = true;
+        assert!(config.validate().is_ok());
         config.radios[0].bss[0].security.mode = SecurityMode::Sae;
         assert!(config.validate().is_err());
     }

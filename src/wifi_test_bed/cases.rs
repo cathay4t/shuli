@@ -26,6 +26,8 @@ pub(crate) struct Case {
     pub expects_roam: bool,
     pub expected_group_rekeys: u64,
     pub expected_ptk_rekeys: u64,
+    pub expected_okc_hits: u64,
+    pub wait_pmksa_expiry: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +65,8 @@ pub(crate) struct Security {
     pub transition_disable: Option<u8>,
     pub extended_key_id: bool,
     pub anti_clogging_threshold: Option<u32>,
+    pub pmksa_cache_lifetime: Option<u32>,
+    pub okc: bool,
     pub ft: Option<Ft>,
     pub eap: bool,
 }
@@ -84,6 +88,8 @@ impl Default for Security {
             transition_disable: None,
             extended_key_id: false,
             anti_clogging_threshold: None,
+            pmksa_cache_lifetime: None,
+            okc: false,
             ft: None,
             eap: false,
         }
@@ -388,6 +394,10 @@ impl Security {
             transition_disable: self.transition_disable,
             extended_key_id: self.extended_key_id,
             anti_clogging_threshold: self.anti_clogging_threshold,
+            pmksa_cache_lifetime: self
+                .pmksa_cache_lifetime
+                .unwrap_or(43200),
+            okc: self.okc,
             ft: self.ft.as_ref().map(ft_config),
             eap: self.eap.then(|| EapServerConfig {
                 ca_cert: eap_paths.ca_cert.display().to_string(),
@@ -506,6 +516,12 @@ fn all_cases() -> Vec<Case> {
             group_rekey(),
         ),
         named("ptk-rekey", "per-station PTK rekey", ptk_rekey()),
+        named(
+            "pmksa-lifetime",
+            "PMKSA cache expiry and fallback",
+            pmksa_lifetime(),
+        ),
+        named("okc-roam", "WPA2-PSK OKC roam", okc_roam()),
         named(
             "open-5ghz",
             "open 5 GHz BSS with regulatory country",
@@ -700,6 +716,70 @@ fn ptk_rekey() -> Case {
     case
 }
 
+fn pmksa_lifetime() -> Case {
+    let mut case = sae("h2e", None, false, None, None, false);
+    case.bsses[0].ssid = "Shuli-TB-PMKSA-Lifetime".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].security.pmksa_cache_lifetime = Some(2);
+    case.wait_pmksa_expiry = true;
+    case
+}
+
+fn okc_roam() -> Case {
+    let security = Security {
+        mode: "Wpa2Psk",
+        passphrase: Some(PASS),
+        pmf: Some("disabled"),
+        okc: true,
+        ..Default::default()
+    };
+    Case {
+        name: "",
+        description: "",
+        channel: 1,
+        hw_mode: "g",
+        country: None,
+        ieee80211d: false,
+        beacon_int: 100,
+        supported_rates: None,
+        basic_rates: None,
+        bsses: vec![
+            bss(
+                "Shuli-TB-OKC",
+                None,
+                false,
+                true,
+                true,
+                Some("ap1"),
+                security.clone(),
+            ),
+            bss(
+                "Shuli-TB-OKC",
+                Some("02:00:00:00:03:00"),
+                false,
+                true,
+                true,
+                Some("ap2"),
+                security,
+            ),
+        ],
+        station: Station {
+            ssid: "Shuli-TB-OKC".to_string(),
+            password: Some(PASS),
+            hidden: false,
+            sae_pwe: None,
+            sae_password_id: None,
+            ext_key_id: false,
+            eap: false,
+        },
+        expects_roam: true,
+        expected_group_rekeys: 0,
+        expected_ptk_rekeys: 0,
+        expected_okc_hits: 1,
+        wait_pmksa_expiry: false,
+    }
+}
+
 fn open_5ghz() -> Case {
     let mut case = open();
     case.channel = 36;
@@ -767,6 +847,8 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
         expects_roam: true,
         expected_group_rekeys: 0,
         expected_ptk_rekeys: 0,
+        expected_okc_hits: 0,
+        wait_pmksa_expiry: false,
     }
 }
 
@@ -836,6 +918,8 @@ fn single(
         expects_roam,
         expected_group_rekeys: 0,
         expected_ptk_rekeys: 0,
+        expected_okc_hits: 0,
+        wait_pmksa_expiry: false,
     }
 }
 
@@ -998,6 +1082,12 @@ mod tests {
             "wmm",
             "group-rekey",
             "ptk-rekey",
+            "pmksa-lifetime",
+            "okc-roam",
+            "pmksa-lifetime",
+            "okc-roam",
+            "pmksa-lifetime",
+            "okc-roam",
             "hidden-zero-length",
             "hidden-zero-contents",
         ] {
@@ -1077,6 +1167,16 @@ mod tests {
                 "ptk-rekey" => {
                     assert_eq!(radio.bss[0].wpa_group_rekey, 0);
                     assert_eq!(radio.bss[0].wpa_ptk_rekey, 2);
+                }
+                "pmksa-lifetime" => {
+                    assert_eq!(
+                        radio.bss[0].security.pmksa_cache_lifetime,
+                        2
+                    );
+                }
+                "okc-roam" => {
+                    assert_eq!(radio.bss.len(), 2);
+                    assert!(radio.bss.iter().all(|bss| bss.security.okc));
                 }
                 _ => unreachable!(),
             }

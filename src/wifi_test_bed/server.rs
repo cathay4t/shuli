@@ -255,6 +255,13 @@ async fn run_case(
         platform::prepare_interface(interface, false)?;
         return Err(error);
     }
+    if case.wait_pmksa_expiry
+        && let Err(error) = wait_for_pmksa_expiry(&socket).await
+    {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(error);
+    }
 
     let roam_detail = if case.expects_roam {
         match run_btm_roam(
@@ -276,6 +283,21 @@ async fn run_case(
     } else {
         None
     };
+    if case.expected_okc_hits > 0
+        && let Err(error) =
+            wait_for_ap_metric(&socket, "okc_hits", case.expected_okc_hits).await
+    {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(error);
+    }
+    if case.expects_roam
+        && let Err(error) = platform::ping(interface, STA_IP)
+    {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(format!("WiFi data path failed after roam: {error}"));
+    }
 
     stop_case(connection, &socket, daemon_task).await;
     platform::prepare_interface(interface, false)?;
@@ -287,6 +309,12 @@ async fn run_case(
         }
         None if case.expected_ptk_rekeys > 0 => {
             format!("connected, pinged {STA_IP}, PTK rekey completed")
+        }
+        None if case.expected_okc_hits > 0 => {
+            format!("connected, pinged {STA_IP}, OKC roam completed")
+        }
+        None if case.wait_pmksa_expiry => {
+            format!("connected, pinged {STA_IP}, PMKSA expired")
         }
         None => format!("connected and pinged {STA_IP}"),
     })
@@ -323,6 +351,64 @@ async fn wait_for_rekey_counts(
                  status={}",
                 case.expected_group_rekeys,
                 case.expected_ptk_rekeys,
+                response.message
+            ));
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn wait_for_ap_metric(
+    socket: &Path,
+    name: &str,
+    minimum: u64,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut client = ApControlClient::connect(socket)
+            .await
+            .map_err(|error| {
+                format!("failed to connect AP control: {error}")
+            })?;
+        let response = client
+            .request(&ApControlRequest::Status)
+            .await
+            .map_err(|error| format!("failed to read AP status: {error}"))?;
+        let value = status_counter(&response.message, name);
+        if value >= minimum {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{name} did not reach {minimum}: {}",
+                response.message
+            ));
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn wait_for_pmksa_expiry(socket: &Path) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut seen_entry = false;
+    loop {
+        let mut client = ApControlClient::connect(socket)
+            .await
+            .map_err(|error| {
+                format!("failed to connect AP control: {error}")
+            })?;
+        let response = client
+            .request(&ApControlRequest::Status)
+            .await
+            .map_err(|error| format!("failed to read AP status: {error}"))?;
+        let entries = status_counter(&response.message, "pmksa_entries");
+        seen_entry |= entries > 0;
+        if seen_entry && entries == 0 {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "PMKSA cache did not expire: {}",
                 response.message
             ));
         }

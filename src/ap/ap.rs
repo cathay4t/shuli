@@ -45,7 +45,7 @@ use crate::{
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, RawEapol},
-    ies, nl, wpa,
+    ies, nl, pmksa, wpa,
 };
 
 const AID_MAX: u16 = 2007;
@@ -129,15 +129,6 @@ struct SaQuery {
     deadline: tokio::time::Instant,
 }
 
-/// SAE PMK/PMKID for a station, plus whether it came from the SAE
-/// exchange that just completed (`fresh`) or from the PMKSA cache.
-#[derive(Clone, Copy)]
-struct SaePmk {
-    pmk: [u8; 32],
-    pmkid: [u8; 16],
-    fresh: bool,
-}
-
 #[derive(Default)]
 struct SaeSession {
     challenged: bool,
@@ -169,13 +160,15 @@ struct BssRuntime {
     stations: HashMap<[u8; 6], Station>,
     sae_sessions: HashMap<[u8; 6], SaeSession>,
     sa_queries: HashMap<[u8; 6], SaQuery>,
-    sae_pmk: HashMap<[u8; 6], SaePmk>,
     ft_sessions: HashMap<[u8; 6], FtSession>,
     /// GTK/IGTK shared by every station of this BSS.
     group: wpa::GroupKeys,
     group_rekey_at: Option<tokio::time::Instant>,
     group_rekeys: u64,
     ptk_rekeys: u64,
+    pmksa_hits: u64,
+    okc_hits: u64,
+    pmksa_misses: u64,
     psk_auth: Option<wpa::PskAuth>,
     psk_file: Option<wpa::PskFile>,
     eap_config: Option<EapTlsServerConfig>,
@@ -225,6 +218,7 @@ pub struct ApDaemon {
     _eapol_tx: mpsc::UnboundedSender<EapolFrame>,
     control_path: PathBuf,
     ft_pmk_r0: HashMap<[u8; 6], FtPmkR0>,
+    pmksa: pmksa::PmkCache,
 }
 
 type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
@@ -373,6 +367,7 @@ impl ApDaemon {
             _eapol_tx: eapol_tx,
             control_path,
             ft_pmk_r0: HashMap::new(),
+            pmksa: pmksa::PmkCache::default(),
         })
     }
 
@@ -1182,14 +1177,23 @@ impl ApDaemon {
                     if let (Some(pmk), Some(pmkid)) =
                         (session.pmk, session.pmkid)
                     {
-                        self.bss[index].sae_pmk.insert(
+                        let bss = &self.bss[index];
+                        let lifetime = bss
+                            .config
+                            .security
+                            .pmksa_cache_lifetime
+                            .max(1);
+                        self.pmksa.insert(pmksa::PmkCacheEntry::new(
+                            bss.config.ssid.clone(),
+                            bss.bssid,
                             sta,
-                            SaePmk {
-                                pmk,
-                                pmkid,
-                                fresh: true,
-                            },
-                        );
+                            SecurityMode::Sae,
+                            pmk,
+                            pmkid,
+                            MicAlg::AesCmac,
+                            lifetime,
+                            true,
+                        ));
                     }
                 }
                 Err(e) => {
@@ -1314,47 +1318,68 @@ impl ApDaemon {
                 return Ok(());
             }
         }
-        if psk_auth.is_none() && mode == SecurityMode::Sae {
-            // A PMKSA hit is only valid when the station presents the
-            // PMKID the AP cached for it (or when the PMK came from the
-            // SAE exchange that just completed). Otherwise reject with
-            // WLAN_STATUS_INVALID_PMKID so the client falls back to a
-            // full SAE exchange.
-            let requested_pmkid = assoc_pmkid(assoc_ies);
-            match self.bss[index].sae_pmk.get(&sta).copied() {
-                Some(cached)
-                    if cached.fresh
-                        || requested_pmkid == Some(cached.pmkid) =>
-                {
-                    psk_auth = Some(wpa::PskAuth::from_parts(
-                        &self.bss[index].config,
-                        cached.pmk,
-                        MicAlg::AesCmac,
-                        0,
-                        true,
-                        &self.bss[index].group,
-                    ));
-                    if let Some(cached) = self.bss[index].sae_pmk.get_mut(&sta)
-                    {
-                        cached.fresh = false;
+        let requested_pmkid = assoc_pmkid(assoc_ies);
+        let mut cached_pmk = None;
+        if matches!(
+            mode,
+            SecurityMode::Sae
+                | SecurityMode::FtSae
+                | SecurityMode::Wpa2Psk
+                | SecurityMode::Wpa2PskSha256
+        ) {
+            let bssid = self.bss[index].bssid;
+            let ssid = self.bss[index].config.ssid.clone();
+            let okc = self.bss[index].config.security.okc;
+            match self.pmksa.lookup(
+                &ssid,
+                bssid,
+                sta,
+                mode,
+                requested_pmkid,
+                okc,
+            ) {
+                Some(hit) => {
+                    let (cached, okc_hit) = match hit {
+                        pmksa::PmkCacheHit::Exact(entry) => (entry, false),
+                        pmksa::PmkCacheHit::Okc(entry) => (entry, true),
+                    };
+                    self.bss[index].pmksa_hits += 1;
+                    if okc_hit {
+                        self.bss[index].okc_hits += 1;
                     }
+                    cached_pmk = Some(cached.pmk);
+                    psk_auth = match mode {
+                        SecurityMode::Sae => Some(wpa::PskAuth::from_parts(
+                            &self.bss[index].config,
+                            cached.pmk,
+                            MicAlg::AesCmac,
+                            0,
+                            true,
+                            &self.bss[index].group,
+                        )),
+                        SecurityMode::Wpa2Psk
+                        | SecurityMode::Wpa2PskSha256 => {
+                            Some(wpa::PskAuth::from_parts(
+                                &self.bss[index].config,
+                                cached.pmk,
+                                cached.mic_alg,
+                                if mode == SecurityMode::Wpa2Psk {
+                                    2
+                                } else {
+                                    3
+                                },
+                                self.bss[index].config.security.pmf
+                                    != crate::config::Pmf::Disabled,
+                                &self.bss[index].group,
+                            ))
+                        }
+                        _ => psk_auth,
+                    };
                 }
-                Some(_) => {
-                    let bss = &self.bss[index];
-                    send_assoc_response(
-                        &mut self.handle,
-                        bss,
-                        sta,
-                        resp_subtype,
-                        capability,
-                        aid,
-                        53,
-                        &[],
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                None if requested_pmkid.is_some() => {
+                None if requested_pmkid.is_some()
+                    && !matches!(mode, SecurityMode::FtSae) =>
+                {
+                    self.bss[index].pmksa_misses += 1;
                     let bss = &self.bss[index];
                     send_assoc_response(
                         &mut self.handle,
@@ -1382,9 +1407,7 @@ impl ApDaemon {
                     &self.bss[index].config.security,
                     &self.bss[index].config.ssid,
                 ),
-                SecurityMode::FtSae => {
-                    self.bss[index].sae_pmk.get(&sta).map(|cached| cached.pmk)
-                }
+                SecurityMode::FtSae => cached_pmk,
                 _ => None,
             };
             if let Some(xxkey) = xxkey {
@@ -2053,6 +2076,7 @@ impl ApDaemon {
                 }
             };
             if authorized {
+                let mode = self.bss[index].config.security.mode;
                 if rekeyed && let Some(tk) = tk {
                     nl::install_ptk(&mut self.handle, if_index, sta, &tk)
                         .await?;
@@ -2082,6 +2106,41 @@ impl ApDaemon {
                         self.bss[index].iface,
                         format_mac(sta)
                     );
+                } else if matches!(
+                    mode,
+                    SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                ) && self.bss[index].config.security.pmksa_cache_lifetime > 0
+                {
+                    let bssid = self.bss[index].bssid;
+                    let pmkid = match mode {
+                        SecurityMode::Wpa2Psk => {
+                            shuli_core::wifi_crypto::kdf::pmkid_sha1(
+                                &auth.pmk,
+                                &bssid,
+                                &sta,
+                            )
+                        }
+                        SecurityMode::Wpa2PskSha256 => {
+                            shuli_core::wifi_crypto::kdf::pmkid_sha256(
+                                &auth.pmk,
+                                &bssid,
+                                &sta,
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
+                    let bss = &self.bss[index];
+                    self.pmksa.insert(pmksa::PmkCacheEntry::new(
+                        bss.config.ssid.clone(),
+                        bssid,
+                        sta,
+                        mode,
+                        auth.pmk,
+                        pmkid,
+                        auth.mic_alg,
+                        bss.config.security.pmksa_cache_lifetime,
+                        false,
+                    ));
                 }
                 self.schedule_ptk_rekey(index, sta);
             }
@@ -2306,6 +2365,7 @@ impl ApDaemon {
     }
 
     async fn run_rekey_timers(&mut self) {
+        self.pmksa.remove_expired();
         let now = tokio::time::Instant::now();
         let group_due: Vec<usize> = self
             .bss
@@ -2646,7 +2706,8 @@ impl ApDaemon {
                 for bss in &self.bss {
                     lines.push(format!(
                         "{} ssid={} bssid={} ch={} running={} stations={} \
-                         group_rekeys={} ptk_rekeys={}",
+                         group_rekeys={} ptk_rekeys={} pmksa_entries={} \
+                         pmksa_hits={} okc_hits={} pmksa_misses={}",
                         bss.iface,
                         bss.config.ssid,
                         format_mac(bss.bssid),
@@ -2655,6 +2716,10 @@ impl ApDaemon {
                         bss.stations.len(),
                         bss.group_rekeys,
                         bss.ptk_rekeys,
+                        self.pmksa.len(),
+                        bss.pmksa_hits,
+                        bss.okc_hits,
+                        bss.pmksa_misses,
                     ));
                 }
                 ok(&lines.join("; "))
@@ -2708,8 +2773,8 @@ impl ApDaemon {
                     .collect();
                 self.ft_pmk_r0
                     .retain(|_, cached| !ssids.contains(&cached.ssid));
+                self.pmksa.remove_ssids(&ssids);
                 for index in indices {
-                    self.bss[index].sae_pmk.clear();
                     self.bss[index].sae_sessions.clear();
                 }
                 ok("pmksa cache flushed")
@@ -3129,12 +3194,14 @@ async fn prepare_bsses(
             stations: HashMap::new(),
             sae_sessions: HashMap::new(),
             sa_queries: HashMap::new(),
-            sae_pmk: HashMap::new(),
             ft_sessions: HashMap::new(),
             group,
             group_rekey_at: None,
             group_rekeys: 0,
             ptk_rekeys: 0,
+            pmksa_hits: 0,
+            okc_hits: 0,
+            pmksa_misses: 0,
             psk_auth,
             psk_file,
             eap_config,
