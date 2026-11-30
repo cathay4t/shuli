@@ -1192,18 +1192,18 @@ impl ApDaemon {
                     desc,
                     &self.bss[index].group,
                 ));
-                extra_ies = wl_nl80211::mdie(mdid, 1);
-                extra_ies.extend_from_slice(&ftie_element(
-                    &[0u8; 16],
-                    &[0u8; 32],
-                    &[0u8; 32],
-                    &r0kh_id,
-                    &bssid,
-                    &[],
-                ));
-                if let Some(rsne) = ies::rsne(&self.bss[index].config) {
-                    extra_ies.extend_from_slice(&rsne);
-                }
+                extra_ies = ft_assoc_ies(
+                    ies::rsne(&self.bss[index].config),
+                    wl_nl80211::mdie(mdid, 1),
+                    ftie_element(
+                        &[0u8; 16],
+                        &[0u8; 32],
+                        &[0u8; 32],
+                        &r0kh_id,
+                        &bssid,
+                        &[],
+                    ),
+                );
             }
         }
         if psk_auth.is_none()
@@ -2194,6 +2194,20 @@ fn extra_ies_append(out: &mut Vec<u8>, mdie: &[u8], ftie: &[u8]) {
     out.extend_from_slice(&extra);
 }
 
+/// IEs appended to an FT (re)association response after the mandatory
+/// supported-rates elements. IEEE 802.11 and hostapd place the RSNE
+/// before the mobility-domain and FT elements.
+fn ft_assoc_ies(
+    rsne: Option<Vec<u8>>,
+    mdie: Vec<u8>,
+    ftie: Vec<u8>,
+) -> Vec<u8> {
+    let mut out = rsne.unwrap_or_default();
+    out.extend_from_slice(&mdie);
+    out.extend_from_slice(&ftie);
+    out
+}
+
 fn parse_mac_text(value: &str) -> Result<[u8; 6], WifiError> {
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() != 6 {
@@ -2653,4 +2667,36 @@ async fn write_response(
 pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
     let mut daemon = ApDaemon::start(config).await?;
     daemon.run().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ft_assoc_ies;
+    use crate::ies;
+
+    #[test]
+    fn ft_association_ies_put_rsne_before_mobility_elements() {
+        let rsne = ies::ie(ies::EID_RSN, &[1, 2]);
+        let mdie = ies::ie(wl_nl80211::ELEMENT_ID_MDIE, &[3, 4]);
+        let ftie = ies::ie(wl_nl80211::ELEMENT_ID_FTIE, &[5, 6]);
+        let ies = ft_assoc_ies(Some(rsne), mdie, ftie);
+
+        assert_eq!(
+            ies,
+            vec![
+                ies::EID_RSN,
+                2,
+                1,
+                2,
+                wl_nl80211::ELEMENT_ID_MDIE,
+                2,
+                3,
+                4,
+                wl_nl80211::ELEMENT_ID_FTIE,
+                2,
+                5,
+                6,
+            ]
+        );
+    }
 }
