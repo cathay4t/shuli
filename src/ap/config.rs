@@ -33,6 +33,9 @@ pub struct RadioConfig {
     /// `a`, `b`, or `g`.
     #[serde(default = "default_hw_mode")]
     pub hw_mode: String,
+    /// Beacon interval in time units (1024 microseconds).
+    #[serde(default = "default_beacon_interval")]
+    pub beacon_int: u16,
     /// Regulatory country code (optional).
     #[serde(default)]
     pub country: Option<String>,
@@ -48,6 +51,7 @@ impl Default for RadioConfig {
             interface: None,
             channel: default_channel(),
             hw_mode: default_hw_mode(),
+            beacon_int: default_beacon_interval(),
             country: None,
             bss: Vec::new(),
         }
@@ -69,6 +73,9 @@ pub struct BssConfig {
         deserialize_with = "deserialize_opt_mac"
     )]
     pub bssid: Option<[u8; 6]>,
+    /// Delivery Traffic Indication Message period.
+    #[serde(default = "default_dtim_period")]
+    pub dtim_period: u8,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -88,6 +95,7 @@ impl BssConfig {
             ssid: ssid.to_string(),
             interface: None,
             bssid: None,
+            dtim_period: default_dtim_period(),
             hidden: false,
             bss_transition: false,
             rrm_neighbor_report: false,
@@ -306,6 +314,12 @@ impl ApConfig {
             ));
         }
         for radio in &self.radios {
+            if radio.beacon_int == 0 {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "beacon_int must be greater than zero",
+                ));
+            }
             if radio.bss.is_empty() {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -313,6 +327,12 @@ impl ApConfig {
                 ));
             }
             for (i, bss) in radio.bss.iter().enumerate() {
+                if bss.dtim_period == 0 {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!("SSID {} has dtim_period zero", bss.ssid),
+                    ));
+                }
                 if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -335,6 +355,14 @@ fn default_channel() -> u32 {
 
 fn default_hw_mode() -> String {
     "g".to_string()
+}
+
+fn default_beacon_interval() -> u16 {
+    100
+}
+
+fn default_dtim_period() -> u8 {
+    2
 }
 
 fn serialize_opt_mac<S>(
@@ -390,6 +418,7 @@ mod tests {
             ssid: ssid.to_string(),
             interface: None,
             bssid: Some([0x02, 0, 0, 0, 7, 0]),
+            dtim_period: 2,
             hidden: false,
             bss_transition: true,
             rrm_neighbor_report: true,
@@ -411,6 +440,7 @@ mod tests {
                 interface: Some("wifi_ap".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                beacon_int: 200,
                 country: None,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
@@ -420,9 +450,32 @@ mod tests {
         assert_eq!(parsed.radios.len(), 1);
         assert_eq!(parsed.radios[0].bss[0].ssid, "Test-WIFI-PSK");
         assert_eq!(parsed.radios[0].bss[0].bssid, Some([0x02, 0, 0, 0, 7, 0]));
+        assert_eq!(parsed.radios[0].beacon_int, 200);
+        assert_eq!(parsed.radios[0].bss[0].dtim_period, 2);
         assert_eq!(
             parsed.radios[0].bss[0].security.mode,
             SecurityMode::Wpa2Psk
         );
+    }
+
+    #[test]
+    fn rejects_zero_beacon_interval_and_dtim_period() {
+        let mut config = ApConfig {
+            control_socket: None,
+            radios: vec![RadioConfig {
+                phy: None,
+                interface: Some("wlan0".to_string()),
+                channel: 1,
+                hw_mode: "g".to_string(),
+                beacon_int: 0,
+                country: None,
+                bss: vec![bss("test")],
+            }],
+        };
+        assert!(config.validate().is_err());
+
+        config.radios[0].beacon_int = 100;
+        config.radios[0].bss[0].dtim_period = 0;
+        assert!(config.validate().is_err());
     }
 }

@@ -42,8 +42,6 @@ use crate::{
     ies, nl, wpa,
 };
 
-const BEACON_INTERVAL: u16 = 100;
-const DTIM_PERIOD: u32 = 2;
 const AID_MAX: u16 = 2007;
 
 const FRAME_TYPE_MGMT: u16 = 0x0000;
@@ -67,6 +65,7 @@ struct RadioRuntime {
     iface: String,
     channel: u32,
     freq: u32,
+    beacon_interval: u16,
 }
 
 struct Station {
@@ -128,6 +127,7 @@ struct BssRuntime {
     bssid: [u8; 6],
     freq: u32,
     channel: u32,
+    beacon_interval: u16,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -250,6 +250,7 @@ impl ApDaemon {
                 iface: iface.clone(),
                 channel: radio.channel,
                 freq,
+                beacon_interval: radio.beacon_int,
             });
             prepare_bsses(
                 &mut handle,
@@ -497,8 +498,11 @@ impl ApDaemon {
             } else if !wildcard && !matched {
                 continue;
             }
-            let body =
-                ies::probe_resp_body(&bss.config, bss.channel, BEACON_INTERVAL);
+            let body = ies::probe_resp_body(
+                &bss.config,
+                bss.channel,
+                bss.beacon_interval,
+            );
             let mut frame =
                 ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
             frame.extend_from_slice(&body);
@@ -2365,6 +2369,7 @@ async fn prepare_bsses(
             bssid,
             freq: rt.freq,
             channel: rt.channel,
+            beacon_interval: rt.beacon_interval,
             created,
             running: false,
             next_aid: 1,
@@ -2501,8 +2506,12 @@ async fn start_bss(
     handle: &mut Nl80211Handle,
     bss: &mut BssRuntime,
 ) -> Result<(), WifiError> {
-    let head =
-        ies::beacon_head(bss.bssid, &bss.config, bss.channel, BEACON_INTERVAL);
+    let head = ies::beacon_head(
+        bss.bssid,
+        &bss.config,
+        bss.channel,
+        bss.beacon_interval,
+    );
     let tail = ies::beacon_tail(&bss.config);
     let response_ies = ies::management_ies(&bss.config, bss.channel);
     let hidden = if bss.config.hidden {
@@ -2512,8 +2521,8 @@ async fn start_bss(
     };
     let mut attrs = Nl80211StartAp::new(bss.if_index)
         .frequency(bss.freq)
-        .beacon_interval(BEACON_INTERVAL as u32)
-        .dtim_period(DTIM_PERIOD)
+        .beacon_interval(bss.beacon_interval.into())
+        .dtim_period(bss.config.dtim_period.into())
         .beacon_head(head)
         .beacon_tail(tail)
         .ssid(&bss.config.ssid)

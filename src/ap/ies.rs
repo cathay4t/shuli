@@ -345,7 +345,8 @@ mod tests {
     #[test]
     fn beacon_head_stops_before_tim_and_before_tail_elements() {
         let bss = BssConfig::new("shuli-order");
-        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100);
+        let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 250);
+        assert_eq!(u16::from_le_bytes([head[32], head[33]]), 250);
         let ies = &head[36..];
         assert_eq!(
             ie_ids(ies),
@@ -359,7 +360,8 @@ mod tests {
     #[test]
     fn probe_response_uses_standard_element_order() {
         let bss = BssConfig::new("shuli-order");
-        let body = probe_resp_body(&bss, 1, 100);
+        let body = probe_resp_body(&bss, 1, 250);
+        assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
         assert_eq!(
             ie_ids(&body[12..]),
             vec![

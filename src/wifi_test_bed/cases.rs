@@ -169,6 +169,7 @@ impl Case {
                     bssid: bss.bssid.as_deref().and_then(parse_mac).or_else(
                         || (index == 0).then_some(primary_bssid).flatten(),
                     ),
+                    dtim_period: 2,
                     hidden: bss.hidden,
                     bss_transition: bss.bss_transition,
                     rrm_neighbor_report: bss.rrm_neighbor_report,
@@ -184,6 +185,7 @@ impl Case {
                 interface: Some(interface.to_string()),
                 channel,
                 hw_mode: "g".to_string(),
+                beacon_int: 100,
                 country: None,
                 bss,
             }],
