@@ -237,7 +237,7 @@ selected cases with environment variables documented in the script.
 
 ```sh
 tools/run_physical_test_bed.sh
-ACCEPTED_CASES=open,he40 tools/run_physical_test_bed.sh
+CASES=open,he40 tools/run_physical_test_bed.sh
 ```
 
 ## Installing and running shulid
