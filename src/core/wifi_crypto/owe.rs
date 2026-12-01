@@ -205,6 +205,12 @@ impl OweAuth {
     }
 }
 
+impl Default for OweAuth {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Find the OWE DH Parameter Element in an IE buffer and return
 /// the data after Element ID + Length + Extension (i.e. starting
 /// at the Group field).
