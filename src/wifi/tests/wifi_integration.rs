@@ -438,6 +438,7 @@ fn open_ap_config(ssid: &str) -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![BssConfig::new(ssid)],
             ..Default::default()
         }],
@@ -571,6 +572,7 @@ fn psk_ap_config(
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![bss],
             ..Default::default()
         }],
@@ -621,6 +623,7 @@ fn psk_file_ap_config() -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![bss],
             ..Default::default()
         }],
@@ -697,6 +700,7 @@ fn security_ap_config(ssid: &str, security: SecurityConfig) -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![bss],
             ..Default::default()
         }],
@@ -801,6 +805,7 @@ fn two_ssid_ap_config() -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![
                 psk_bss("Test-WIFI-PSK", None),
                 psk_bss("Test-WIFI-OTHER", Some([0x02, 0, 0, 0, 3, 0])),
@@ -817,6 +822,7 @@ fn same_ssid_two_bss_ap_config() -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![
                 psk_bss("Test-WIFI-PSK", None),
                 psk_bss("Test-WIFI-PSK", Some([0x02, 0, 0, 0, 3, 2])),
@@ -844,6 +850,7 @@ fn okc_ap_config() -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![primary, secondary],
             ..Default::default()
         }],
@@ -4382,6 +4389,7 @@ fn ft_sae_ap_config(sae_pwe: SaePwe) -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![primary, secondary],
             ..Default::default()
         }],
@@ -4414,6 +4422,7 @@ fn ft_psk_ap_config() -> ApConfig {
             interface: Some(AP_NIC.to_string()),
             channel: 1,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             bss: vec![primary, secondary],
             ..Default::default()
         }],
@@ -5236,6 +5245,7 @@ impl TwoApEnv {
                     interface: Some(AP_NIC.to_string()),
                     channel: 1,
                     hw_mode: "g".to_string(),
+                    band: Default::default(),
                     bss: vec![ap1],
                     ..Default::default()
                 },
@@ -5243,6 +5253,7 @@ impl TwoApEnv {
                     interface: Some(AP_NIC2.to_string()),
                     channel: 1,
                     hw_mode: "g".to_string(),
+                    band: Default::default(),
                     bss: vec![ap2],
                     ..Default::default()
                 },

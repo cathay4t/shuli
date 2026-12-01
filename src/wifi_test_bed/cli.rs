@@ -7,6 +7,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use shuli_ap::RadioBand;
+
 pub(crate) enum Command {
     Help,
     List,
@@ -20,6 +22,7 @@ pub(crate) struct ApOptions {
     pub cases: Vec<String>,
     pub channel: Option<u32>,
     pub hw_mode: Option<String>,
+    pub band: Option<RadioBand>,
     pub channel_width: Option<u16>,
     pub secondary_channel: Option<i8>,
     pub center_channel: Option<u32>,
@@ -78,6 +81,7 @@ fn parse_ap(
         cases: vec!["all".to_string()],
         channel: None,
         hw_mode: None,
+        band: None,
         channel_width: None,
         secondary_channel: None,
         center_channel: None,
@@ -125,6 +129,15 @@ fn parse_ap(
                 )
             }
             "--hw-mode" => options.hw_mode = Some(next(&mut args, &arg)?),
+            "--band" => {
+                options.band = Some(match next(&mut args, &arg)?.as_str() {
+                    "auto" => RadioBand::Auto,
+                    "2.4ghz" => RadioBand::Ghz2,
+                    "5ghz" => RadioBand::Ghz5,
+                    "6ghz" => RadioBand::Ghz6,
+                    other => return Err(format!("invalid band {other}")),
+                });
+            }
             "--channel-width" => {
                 let value = next(&mut args, &arg)?;
                 let width = value.parse::<u16>().map_err(|error| {
@@ -277,6 +290,7 @@ AP options:
   --case NAME[,NAME...]     cases to run (default: all)
   --channel N               channel override
   --hw-mode MODE            a, b, or g override
+  --band BAND               auto, 2.4ghz, 5ghz, or 6ghz
   --channel-width N         20, 40, 80, 160, or 320 MHz override
   --secondary-channel N     HT40 secondary channel: -1 or 1
   --center-channel N        center channel for 80 MHz operation
@@ -318,6 +332,7 @@ The command elevates itself through `sudo -E` when not already root.
 #[cfg(test)]
 mod tests {
     use super::{Command, parse};
+    use shuli_ap::RadioBand;
 
     #[test]
     fn parses_base_compatibility_overrides() {
@@ -328,6 +343,8 @@ mod tests {
                 "36",
                 "--hw-mode",
                 "a",
+                "--band",
+                "5ghz",
                 "--channel-width",
                 "40",
                 "--secondary-channel",
@@ -366,6 +383,7 @@ mod tests {
         };
         assert_eq!(options.channel, Some(36));
         assert_eq!(options.hw_mode.as_deref(), Some("a"));
+        assert_eq!(options.band, Some(RadioBand::Ghz5));
         assert_eq!(options.channel_width, Some(40));
         assert_eq!(options.secondary_channel, Some(1));
         assert_eq!(options.center_channel, Some(42));

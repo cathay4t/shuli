@@ -330,7 +330,7 @@ impl ApDaemon {
                 .interface
                 .clone()
                 .unwrap_or_else(|| format!("shuli_ap{radio_index}"));
-            let freq = nl::channel_frequency(radio.channel, &radio.hw_mode)?;
+            let freq = radio.frequency()?;
             let band_caps =
                 phy::read_band_capabilities(&mut handle, wiphy, freq).await?;
             let phy_ies = PhyIes::new(radio, freq, &band_caps)?;

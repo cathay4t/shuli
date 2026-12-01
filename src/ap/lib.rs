@@ -21,7 +21,7 @@ pub use self::{
     ap::{ApDaemon, run_daemon},
     config::{
         ApConfig, BssConfig, ChannelWidth, Cipher, EapServerConfig, FtConfig,
-        IgnoreBroadcastSsid, MacAddrAcl, Pmf, R0khEntry, R1khEntry,
+        IgnoreBroadcastSsid, MacAddrAcl, Pmf, R0khEntry, R1khEntry, RadioBand,
         RadioConfig, SaePwe, SecurityConfig, SecurityMode,
     },
     control::{ApControlClient, ApControlRequest, ApControlResponse},

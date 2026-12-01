@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use shuli_ap::{
     ApConfig, BssConfig, ChannelWidth, Cipher, EapServerConfig, FtConfig,
-    Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe as ApSaePwe,
-    SecurityConfig, SecurityMode,
+    Pmf, R0khEntry, R1khEntry, RadioBand, RadioConfig,
+    SaePwe as ApSaePwe, SecurityConfig, SecurityMode,
 };
 
 use crate::cli::ApOptions;
@@ -17,6 +17,7 @@ pub(crate) struct Case {
     pub description: &'static str,
     pub channel: u32,
     pub hw_mode: &'static str,
+    pub band: RadioBand,
     pub channel_width: u16,
     pub secondary_channel: Option<i8>,
     pub center_channel: Option<u32>,
@@ -263,6 +264,7 @@ impl Case {
                 interface: Some(interface.to_string()),
                 channel,
                 hw_mode,
+                band: options.band.unwrap_or(self.band),
                 beacon_int: options.beacon_int.unwrap_or(self.beacon_int),
                 supported_rates: options
                     .supported_rates
@@ -385,6 +387,7 @@ impl Case {
         let primary = self.bsses.first().expect("case has at least one BSS");
         let channel = options.channel.unwrap_or(self.channel);
         let hw_mode = options.hw_mode.as_deref().unwrap_or(self.hw_mode);
+        let band = options.band.unwrap_or(self.band);
         let country = options
             .country
             .clone()
@@ -405,7 +408,7 @@ impl Case {
             .or_else(|| self.basic_rates.clone())
             .unwrap_or_else(|| default_basic_rates(hw_mode));
         json!({
-            "frequency_mhz": channel_frequency(channel, hw_mode),
+            "frequency_mhz": channel_frequency(channel, hw_mode, band),
             "channel_width_mhz": channel_width,
             "ht": ht,
             "require_ht": options.require_ht.unwrap_or(self.require_ht),
@@ -448,9 +451,10 @@ fn default_basic_rates(hw_mode: &str) -> Vec<u16> {
     }
 }
 
-fn channel_frequency(channel: u32, hw_mode: &str) -> u32 {
-    match hw_mode {
-        "a" => 5000 + 5 * channel,
+fn channel_frequency(channel: u32, hw_mode: &str, band: RadioBand) -> u32 {
+    match (band, hw_mode) {
+        (RadioBand::Ghz6, _) => 5950 + 5 * channel,
+        (RadioBand::Ghz5, _) | (RadioBand::Auto, "a") => 5000 + 5 * channel,
         _ => 2407 + 5 * channel,
     }
 }
@@ -916,6 +920,7 @@ fn okc_roam() -> Case {
         description: "",
         channel: 1,
         hw_mode: "g",
+        band: Default::default(),
         channel_width: 20,
         secondary_channel: None,
         center_channel: None,
@@ -998,6 +1003,7 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
         description: "",
         channel: 1,
         hw_mode: "g",
+        band: Default::default(),
         channel_width: 20,
         secondary_channel: None,
         center_channel: None,
@@ -1101,6 +1107,7 @@ fn single(
         description: "",
         channel: 1,
         hw_mode: "g",
+        band: Default::default(),
         channel_width: 20,
         secondary_channel: None,
         center_channel: None,
@@ -1265,6 +1272,7 @@ mod tests {
             cases: Vec::new(),
             channel: None,
             hw_mode: None,
+            band: Default::default(),
             channel_width: None,
             secondary_channel: None,
             center_channel: None,

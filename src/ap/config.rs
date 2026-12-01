@@ -41,6 +41,9 @@ pub struct RadioConfig {
     /// `a`, `b`, or `g`.
     #[serde(default = "default_hw_mode")]
     pub hw_mode: String,
+    /// Explicit operating band. `auto` infers 2.4/5 GHz from `hw_mode`.
+    #[serde(default)]
+    pub band: RadioBand,
     /// Beacon interval in time units (1024 microseconds).
     #[serde(default = "default_beacon_interval")]
     pub beacon_int: u16,
@@ -100,6 +103,7 @@ impl Default for RadioConfig {
             interface: None,
             channel: default_channel(),
             hw_mode: default_hw_mode(),
+            band: RadioBand::Auto,
             beacon_int: default_beacon_interval(),
             supported_rates: None,
             basic_rates: None,
@@ -120,6 +124,51 @@ impl Default for RadioConfig {
 }
 
 impl RadioConfig {
+    pub(crate) fn is_6ghz(&self) -> bool {
+        self.band == RadioBand::Ghz6
+    }
+
+    pub(crate) fn frequency(&self) -> Result<u32, WifiError> {
+        match self.band {
+            RadioBand::Auto => {
+                crate::nl::channel_frequency(self.channel, &self.hw_mode)
+            }
+            RadioBand::Ghz2 => {
+                if !matches!(self.hw_mode.as_str(), "b" | "g") {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        "2.4 GHz band requires hw_mode b or g",
+                    ));
+                }
+                crate::nl::channel_frequency(self.channel, &self.hw_mode)
+            }
+            RadioBand::Ghz5 => {
+                if self.hw_mode != "a" {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        "5 GHz band requires hw_mode a",
+                    ));
+                }
+                crate::nl::channel_frequency(self.channel, &self.hw_mode)
+            }
+            RadioBand::Ghz6 => {
+                if self.hw_mode != "a" {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        "6 GHz band requires hw_mode a",
+                    ));
+                }
+                if !(1..=233).contains(&self.channel) {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!("invalid 6 GHz channel {}", self.channel),
+                    ));
+                }
+                Ok(5950 + 5 * self.channel)
+            }
+        }
+    }
+
     /// Normalized two-letter regulatory country code.
     pub(crate) fn country_code(&self) -> Result<Option<[u8; 2]>, WifiError> {
         let Some(country) = self.country.as_deref() else {
@@ -246,6 +295,19 @@ impl From<ChannelWidth> for u16 {
     fn from(value: ChannelWidth) -> Self {
         value as u16
     }
+}
+
+/// Configured radio band.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum RadioBand {
+    #[default]
+    Auto,
+    Ghz2,
+    Ghz5,
+    Ghz6,
 }
 
 fn normalize_rates(
@@ -739,7 +801,7 @@ impl ApConfig {
                     "beacon_int must be greater than zero",
                 ));
             }
-            crate::nl::channel_frequency(radio.channel, &radio.hw_mode)?;
+            radio.frequency()?;
             if radio.require_ht && !radio.ieee80211n {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -764,10 +826,22 @@ impl ApConfig {
                     "ieee80211ac requires ieee80211n",
                 ));
             }
-            if radio.ieee80211ax && !radio.ieee80211n {
+            if radio.ieee80211ax && !radio.ieee80211n && !radio.is_6ghz() {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
                     "ieee80211ax requires ieee80211n",
+                ));
+            }
+            if radio.is_6ghz() && !radio.ieee80211ax {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "6 GHz operation requires ieee80211ax",
+                ));
+            }
+            if radio.is_6ghz() && (radio.ieee80211n || radio.ieee80211ac) {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "6 GHz operation does not use HT or VHT",
                 ));
             }
             if radio.ieee80211n && radio.hw_mode == "b" {
@@ -785,6 +859,7 @@ impl ApConfig {
             if radio.ieee80211ax
                 && radio.channel_width == ChannelWidth::Mhz80
                 && !radio.ieee80211ac
+                && !radio.is_6ghz()
             {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -807,7 +882,7 @@ impl ApConfig {
                     }
                 }
                 ChannelWidth::Mhz40 => {
-                    if !radio.ieee80211n {
+                    if !radio.ieee80211n && !radio.is_6ghz() {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
                             "40 MHz operation requires ieee80211n",
@@ -827,7 +902,7 @@ impl ApConfig {
                     }
                 }
                 ChannelWidth::Mhz80 => {
-                    if !radio.ieee80211ac {
+                    if !radio.ieee80211ac && !radio.is_6ghz() {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
                             "80 MHz operation requires ieee80211ac",
@@ -907,11 +982,13 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if radio.ieee80211n && !bss.wmm_enabled {
+                if (radio.ieee80211n || radio.ieee80211ax)
+                    && !bss.wmm_enabled
+                {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
-                            "SSID {} enables HT without WMM",
+                            "SSID {} enables HT or HE without WMM",
                             bss.ssid
                         ),
                     ));
@@ -1157,6 +1234,7 @@ mod tests {
                 interface: Some("wifi_ap".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 200,
                 supported_rates: None,
                 basic_rates: None,
@@ -1196,6 +1274,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 0,
                 supported_rates: None,
                 basic_rates: None,
@@ -1227,6 +1306,7 @@ mod tests {
             interface: Some("wlan0".to_string()),
             channel: 36,
             hw_mode: "a".to_string(),
+            band: Default::default(),
             beacon_int: 100,
             supported_rates: Some(vec![120, 240, 60]),
             basic_rates: Some(vec![120, 240]),
@@ -1262,6 +1342,7 @@ mod tests {
             interface: Some("wlan0".to_string()),
             channel: 36,
             hw_mode: "a".to_string(),
+            band: Default::default(),
             beacon_int: 100,
             supported_rates: Some(vec![60, 120, 240]),
             basic_rates: Some(vec![60, 240]),
@@ -1288,6 +1369,7 @@ mod tests {
         let mut radio = RadioConfig {
             channel: 6,
             hw_mode: "g".to_string(),
+            band: Default::default(),
             ieee80211n: true,
             require_ht: true,
             channel_width: ChannelWidth::Mhz20,
@@ -1315,6 +1397,7 @@ mod tests {
         let mut radio = RadioConfig {
             channel: 36,
             hw_mode: "a".to_string(),
+            band: Default::default(),
             ieee80211n: true,
             require_ht: true,
             ieee80211ac: true,
@@ -1363,6 +1446,7 @@ mod tests {
         let mut radio = RadioConfig {
             channel: 36,
             hw_mode: "a".to_string(),
+            band: Default::default(),
             ieee80211n: true,
             require_ht: true,
             ieee80211ac: true,
@@ -1387,6 +1471,41 @@ mod tests {
         );
 
         radio.ieee80211ax = false;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio],
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn six_ghz_maps_channels_and_rejects_legacy_ht_vht() {
+        let mut radio = RadioConfig {
+            channel: 37,
+            hw_mode: "a".to_string(),
+            band: RadioBand::Ghz6,
+            ieee80211ax: true,
+            require_he: true,
+            channel_width: ChannelWidth::Mhz80,
+            center_channel: Some(47),
+            bss: vec![bss("6ghz")],
+            ..Default::default()
+        };
+        radio.bss[0].wmm_enabled = true;
+        assert_eq!(radio.frequency().unwrap(), 6135);
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio.clone()],
+            }
+            .validate()
+            .is_ok()
+        );
+
+        radio.ieee80211n = true;
         assert!(
             ApConfig {
                 control_socket: None,
@@ -1424,6 +1543,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1456,6 +1576,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1490,6 +1611,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 36,
                 hw_mode: "a".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1525,6 +1647,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1565,6 +1688,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1605,6 +1729,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1645,6 +1770,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,
@@ -1677,6 +1803,7 @@ mod tests {
                 interface: Some("wlan0".to_string()),
                 channel: 1,
                 hw_mode: "g".to_string(),
+                band: Default::default(),
                 beacon_int: 100,
                 supported_rates: None,
                 basic_rates: None,

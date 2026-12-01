@@ -1447,6 +1447,21 @@ fn extract_phy_metadata(ies: &[u8]) -> PhyMetadata {
                 };
             }
             255 if len >= 1 && value[0] == 35 => metadata.he = true,
+            255 if len >= 12 && value[0] == 36 => {
+                let parameters = u32::from_le_bytes([
+                    value[1], value[2], value[3], value[4],
+                ]);
+                if parameters & (1 << 17) != 0 {
+                    metadata.channel_width_mhz =
+                        match value[8] & 0x03 {
+                            0 => 20,
+                            1 => 40,
+                            2 => 80,
+                            3 => 160,
+                            _ => unreachable!(),
+                        };
+                }
+            }
             255 if len >= 1 && value[0] == 108 => metadata.eht = true,
             _ => {}
         }
@@ -1696,12 +1711,56 @@ mod tests {
     use super::{
         BssInfo, MAX_SCAN_SSIDS, SecurityType, best_hinted_candidate_filtered,
         best_prefered_candidate_filtered, best_retry_candidate,
-        best_scan_candidate, configured_hint_frequencies, next_scan_ssids,
+        best_scan_candidate, configured_hint_frequencies,
+        extract_phy_metadata, next_scan_ssids,
     };
     use crate::{KnownBss, NetworkConfig};
 
     fn ssids(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_six_ghz_he_operation_width() {
+        let ies = [
+            255,
+            18,
+            35,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            255,
+            12,
+            36,
+            0,
+            0,
+            2,
+            0,
+            0xfc,
+            0xff,
+            37,
+            2,
+            47,
+            0,
+            6,
+        ];
+        let phy = extract_phy_metadata(&ies);
+        assert!(phy.he);
+        assert_eq!(phy.channel_width_mhz, 80);
     }
 
     #[test]

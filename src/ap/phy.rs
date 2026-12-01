@@ -6,9 +6,10 @@ use futures_util::TryStreamExt;
 use netlink_packet_core::Emitable;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Ieee80211HeMacCapInfo, Ieee80211HeMcsNssSupp,
-    Ieee80211HePhyCapInfo, Ieee80211HePpeThreshold, Ieee80211HtCaps,
-    Ieee80211HtMcsInfo, Ieee80211VhtCapInfo, Ieee80211VhtMcsInfo,
+    Ieee80211He6GhzCapa, Ieee80211HeMacCapInfo,
+    Ieee80211HeMcsNssSupp, Ieee80211HePhyCapInfo,
+    Ieee80211HePpeThreshold, Ieee80211HtCaps, Ieee80211HtMcsInfo,
+    Ieee80211VhtCapInfo, Ieee80211VhtMcsInfo,
     Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo,
     Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
     Nl80211Handle, Nl80211HtWiphyChannelType,
@@ -25,6 +26,7 @@ pub(crate) const EID_VHT_CAPABILITY: u8 = 191;
 const EID_VHT_OPERATION: u8 = 192;
 pub(crate) const EXT_ID_HE_CAPABILITY: u8 = 35;
 const EXT_ID_HE_OPERATION: u8 = 36;
+const EXT_ID_HE_6GHZ_CAPABILITY: u8 = 59;
 const EID_EXTENSION: u8 = 255;
 
 #[derive(Debug, Clone)]
@@ -95,6 +97,7 @@ pub(crate) struct BandCapabilities {
     pub(crate) ht: Option<HtCapability>,
     pub(crate) vht: Option<VhtCapability>,
     pub(crate) he: Option<HeCapability>,
+    pub(crate) he_6ghz: Option<Ieee80211He6GhzCapa>,
     pub(crate) frequency: FrequencyCapability,
 }
 
@@ -107,6 +110,7 @@ pub(crate) struct PhyIes {
     pub(crate) vht_operation: Vec<u8>,
     pub(crate) he_capability: Vec<u8>,
     pub(crate) he_operation: Vec<u8>,
+    pub(crate) he_6ghz_capability: Vec<u8>,
     channel_type: Option<Nl80211HtWiphyChannelType>,
     channel_width: Option<Nl80211ChannelWidth>,
     center_frequency_mhz: Option<u32>,
@@ -118,6 +122,9 @@ impl PhyIes {
         frequency_mhz: u32,
         capabilities: &BandCapabilities,
     ) -> Result<Self, WifiError> {
+        if radio.is_6ghz() {
+            return Self::new_6ghz(radio, frequency_mhz, capabilities);
+        }
         if !radio.ieee80211n {
             return Ok(Self::default());
         }
@@ -240,14 +247,7 @@ impl PhyIes {
                         "the selected wiphy band does not support HE AP mode",
                     )
                 })?;
-                let capability = he.body()?;
-                let mut operation = Vec::with_capacity(6);
-                operation.extend_from_slice(&0u32.to_le_bytes());
-                operation.extend_from_slice(&0xfffcu16.to_le_bytes());
-                (
-                    extended_ie(EXT_ID_HE_CAPABILITY, &capability),
-                    extended_ie(EXT_ID_HE_OPERATION, &operation),
-                )
+                (he_capability_ie(he)?, he_operation_ie(radio, false))
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -272,9 +272,76 @@ impl PhyIes {
             vht_operation,
             he_capability,
             he_operation,
+            he_6ghz_capability: Vec::new(),
             channel_type,
             channel_width,
             center_frequency_mhz,
+        })
+    }
+
+    fn new_6ghz(
+        radio: &RadioConfig,
+        frequency_mhz: u32,
+        capabilities: &BandCapabilities,
+    ) -> Result<Self, WifiError> {
+        if capabilities.frequency.disabled
+            || capabilities.frequency.no_ir
+            || capabilities.frequency.no_he
+        {
+            return Err(WifiError::new(
+                ErrorKind::NoSupport,
+                "the selected 6 GHz channel does not permit HE beaconing",
+            ));
+        }
+        if radio.channel_width == ChannelWidth::Mhz80
+            && capabilities.frequency.no_80mhz
+        {
+            return Err(WifiError::new(
+                ErrorKind::NoSupport,
+                "the selected 6 GHz channel does not support 80 MHz",
+            ));
+        }
+        let he = capabilities.he.as_ref().ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::NoSupport,
+                "the selected 6 GHz band has no HE AP capabilities",
+            )
+        })?;
+        let band_capability = capabilities.he_6ghz.as_ref().ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::NoSupport,
+                "the selected wiphy has no HE 6 GHz capability",
+            )
+        })?;
+        let mut band_body = Vec::new();
+        band_capability
+            .emit_value(&mut band_body)
+            .map_err(encode_error)?;
+        let channel_width = match radio.channel_width {
+            ChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
+            ChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
+            ChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
+            _ => unreachable!("validated 6 GHz channel width"),
+        };
+        Ok(Self {
+            he_capability: he_capability_ie(he)?,
+            he_operation: he_operation_ie(radio, true),
+            he_6ghz_capability: extended_ie(
+                EXT_ID_HE_6GHZ_CAPABILITY,
+                &band_body,
+            ),
+            channel_width: Some(channel_width),
+            center_frequency_mhz: Some(match radio.channel_width {
+                ChannelWidth::Mhz20 => frequency_mhz,
+                ChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
+                    i32::from(radio.secondary_channel.unwrap_or(0) * 10),
+                ),
+                ChannelWidth::Mhz80 => {
+                    5950 + 5 * radio.center_channel.expect("validated center")
+                }
+                _ => unreachable!("validated 6 GHz channel width"),
+            }),
+            ..Default::default()
         })
     }
 
@@ -297,6 +364,7 @@ impl PhyIes {
         out.extend_from_slice(&self.vht_operation);
         out.extend_from_slice(&self.he_capability);
         out.extend_from_slice(&self.he_operation);
+        out.extend_from_slice(&self.he_6ghz_capability);
     }
 }
 
@@ -372,6 +440,9 @@ fn merge_band_capabilities(
     if target.he.is_none() {
         target.he = source.he;
     }
+    if target.he_6ghz.is_none() {
+        target.he_6ghz = source.he_6ghz;
+    }
     target.frequency.disabled |= source.frequency.disabled;
     target.frequency.no_ir |= source.frequency.no_ir;
     target.frequency.radar |= source.frequency.radar;
@@ -410,6 +481,7 @@ fn band_capabilities(
     let mut he_phy = None;
     let mut he_mcs = None;
     let mut he_ppe = None;
+    let mut he_6ghz = None;
     for info in &band.info {
         match info {
             Nl80211BandInfo::Freqs(freqs) => {
@@ -458,6 +530,9 @@ fn band_capabilities(
                             Nl80211BandIftypeAttr::HeCapPpeThreshold(
                                 value,
                             ) => he_ppe = Some(value.clone()),
+                            Nl80211BandIftypeAttr::He6ghzCapa(value) => {
+                                he_6ghz = Some(value.clone());
+                            }
                             _ => {}
                         }
                     }
@@ -485,6 +560,7 @@ fn band_capabilities(
             ppe: he_ppe,
         });
     }
+    capabilities.he_6ghz = he_6ghz;
     Ok(capabilities)
 }
 
@@ -500,6 +576,44 @@ fn extended_ie(extension_id: u8, body: &[u8]) -> Vec<u8> {
     value.push(extension_id);
     value.extend_from_slice(body);
     ies::ie(EID_EXTENSION, &value)
+}
+
+fn he_capability_ie(capability: &HeCapability) -> Result<Vec<u8>, WifiError> {
+    Ok(extended_ie(EXT_ID_HE_CAPABILITY, &capability.body()?))
+}
+
+fn he_operation_ie(radio: &RadioConfig, six_ghz: bool) -> Vec<u8> {
+    let mut operation = Vec::with_capacity(if six_ghz { 11 } else { 6 });
+    let parameters = if six_ghz { 1u32 << 17 } else { 0 };
+    operation.extend_from_slice(&parameters.to_le_bytes());
+    operation.extend_from_slice(&0xfffcu16.to_le_bytes());
+    if six_ghz {
+        let center_channel = match radio.channel_width {
+            ChannelWidth::Mhz20 => radio.channel as i32,
+            ChannelWidth::Mhz40 => {
+                radio.channel as i32
+                    + i32::from(radio.secondary_channel.unwrap_or(0) * 4)
+            }
+            ChannelWidth::Mhz80 => {
+                radio.center_channel.expect("validated center channel") as i32
+            }
+            _ => unreachable!("validated 6 GHz channel width"),
+        };
+        let width = match radio.channel_width {
+            ChannelWidth::Mhz20 => 0,
+            ChannelWidth::Mhz40 => 1,
+            ChannelWidth::Mhz80 => 2,
+            _ => unreachable!("validated 6 GHz channel width"),
+        };
+        operation.extend_from_slice(&[
+            radio.channel as u8,
+            width,
+            center_channel as u8,
+            0,
+            6,
+        ]);
+    }
+    extended_ie(EXT_ID_HE_OPERATION, &operation)
 }
 
 fn apply_frequency_flag(
@@ -551,6 +665,7 @@ mod tests {
             }),
             vht: None,
             he: None,
+            he_6ghz: None,
             frequency: FrequencyCapability::default(),
         }
     }
@@ -684,5 +799,55 @@ mod tests {
         assert_eq!(phy.he_operation[0], EID_EXTENSION);
         assert_eq!(phy.he_operation[2], EXT_ID_HE_OPERATION);
         assert_eq!(phy.he_operation[1], 7);
+    }
+
+    #[test]
+    fn six_ghz_uses_he_operation_info_without_ht_or_vht() {
+        let capabilities = BandCapabilities {
+            ht: None,
+            vht: None,
+            he: Some(HeCapability {
+                mac: Ieee80211HeMacCapInfo::new(&[1, 0, 0, 0, 0, 0]),
+                phy: Ieee80211HePhyCapInfo::new(&[
+                    0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ]),
+                mcs: Ieee80211HeMcsNssSupp::parse(&[
+                    0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc,
+                    0xff, 0xfc, 0xff,
+                ])
+                .unwrap(),
+                ppe: None,
+            }),
+            he_6ghz: Some(Ieee80211He6GhzCapa::new(&[0x18, 0x38])),
+            frequency: FrequencyCapability::default(),
+        };
+        let radio = RadioConfig {
+            channel: 37,
+            hw_mode: "a".to_string(),
+            band: crate::config::RadioBand::Ghz6,
+            ieee80211ax: true,
+            require_he: true,
+            channel_width: ChannelWidth::Mhz80,
+            center_channel: Some(47),
+            ..Default::default()
+        };
+        let phy = PhyIes::new(&radio, 6135, &capabilities).unwrap();
+        assert!(phy.ht_capability.is_empty());
+        assert!(phy.vht_capability.is_empty());
+        assert_eq!(phy.he_operation[1], 12);
+        assert_eq!(phy.he_operation[2], EXT_ID_HE_OPERATION);
+        assert_eq!(&phy.he_operation[9..14], &[37, 2, 47, 0, 6]);
+        assert_eq!(
+            phy.he_6ghz_capability,
+            vec![
+                EID_EXTENSION,
+                3,
+                EXT_ID_HE_6GHZ_CAPABILITY,
+                0x18,
+                0x38,
+            ]
+        );
+        assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(80)));
+        assert_eq!(phy.center_frequency_mhz(), Some(6185));
     }
 }
