@@ -112,6 +112,7 @@ async fn run_case(
     let station = protocol::field_value(message, "station")
         .ok_or_else(|| "run message has no station config".to_string())?;
     let expect_rejection = protocol::field_bool(station, "expect_rejection");
+    let expect_inactivity = protocol::field_bool(station, "expect_inactivity");
     let ssid = protocol::field_str(station, "ssid")
         .ok_or_else(|| "station config has no SSID".to_string())?;
     let sta_ip = protocol::field_str(message, "sta_ip")
@@ -136,6 +137,7 @@ async fn run_case(
         .map_err(|error| format!("failed to initialize shuli-wifi: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     let mut data_ready = false;
+    let mut was_connected = false;
 
     loop {
         if Instant::now() >= deadline {
@@ -179,6 +181,7 @@ async fn run_case(
                         match state.state {
                             WifiState::ConnectedWithoutOffloadRekey
                             | WifiState::ConnectedWithOffloadRekey => {
+                                was_connected = true;
                                 if !data_ready {
                                     platform::set_address(interface, sta_ip, 24)?;
                                     verify_expected_metadata(
@@ -231,6 +234,37 @@ async fn run_case(
                                 data_ready = false;
                             }
                             _ => {
+                                if expect_inactivity && was_connected {
+                                    let extra = [(
+                                        "wifi_state".to_string(),
+                                        json!(format!("{:?}", state.state)),
+                                    )]
+                                    .into_iter()
+                                    .collect();
+                                    connection
+                                        .send(protocol::status(
+                                            case,
+                                            "inactivity_disconnect",
+                                            extra,
+                                        ))
+                                        .await
+                                        .map_err(|error| {
+                                            format!(
+                                                "inactivity disconnect was \
+                                                 observed, but reporting it \
+                                                 failed: {error}"
+                                            )
+                                        })?;
+                                    client.shutdown().await;
+                                    platform::prepare_interface(
+                                        interface, true,
+                                    )?;
+                                    println!(
+                                        "[{case}] AP inactivity timeout \
+                                         disconnected the station"
+                                    );
+                                    return Ok(());
+                                }
                                 if !data_ready {
                                     let mut extra = Map::new();
                                     extra.insert(

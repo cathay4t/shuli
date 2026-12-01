@@ -39,6 +39,7 @@ pub(crate) struct Case {
     pub bsses: Vec<Bss>,
     pub station: Station,
     pub expects_roam: bool,
+    pub expect_inactivity: bool,
     pub expected_group_rekeys: u64,
     pub expected_ptk_rekeys: u64,
     pub expected_okc_hits: u64,
@@ -340,6 +341,9 @@ impl Case {
         if station.expect_rejection {
             object.insert("expect_rejection".to_string(), Value::Bool(true));
         }
+        if self.expect_inactivity {
+            object.insert("expect_inactivity".to_string(), Value::Bool(true));
+        }
         payload
     }
 
@@ -524,6 +528,11 @@ fn all_cases() -> Vec<Case> {
             "max-num-sta",
             "maximum station count rejection",
             max_num_sta(),
+        ),
+        named(
+            "ap-inactivity",
+            "AP inactivity timeout disconnection",
+            ap_inactivity(),
         ),
         named(
             "wpa2-psk-pmf-optional",
@@ -749,6 +758,15 @@ fn max_num_sta() -> Case {
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].max_num_sta = 0;
     case.station.expect_rejection = true;
+    case
+}
+
+fn ap_inactivity() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-Inactivity".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].ap_max_inactivity = 2;
+    case.expect_inactivity = true;
     case
 }
 
@@ -987,6 +1005,7 @@ fn okc_roam() -> Case {
             expect_rejection: false,
         },
         expects_roam: true,
+        expect_inactivity: false,
         expected_group_rekeys: 0,
         expected_ptk_rekeys: 0,
         expected_okc_hits: 1,
@@ -1082,6 +1101,7 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
             expect_rejection: false,
         },
         expects_roam: true,
+        expect_inactivity: false,
         expected_group_rekeys: 0,
         expected_ptk_rekeys: 0,
         expected_okc_hits: 0,
@@ -1179,6 +1199,7 @@ fn single(
             expect_rejection: station.expect_rejection,
         },
         expects_roam,
+        expect_inactivity: false,
         expected_group_rekeys: 0,
         expected_ptk_rekeys: 0,
         expected_okc_hits: 0,
@@ -1355,6 +1376,7 @@ mod tests {
             "acl-allow",
             "acl-deny",
             "max-num-sta",
+            "ap-inactivity",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",
             "wpa2-psk-file",
@@ -1525,12 +1547,21 @@ mod tests {
     }
 
     #[test]
-    fn max_station_case_rejects_association() {
+    fn remaining_single_station_cases_have_negative_and_timeout_behavior() {
         let max_sta = selected(&["max-num-sta".to_string()])
             .expect("select max station case")
             .remove(0);
         assert_eq!(max_sta.bsses[0].max_num_sta, 0);
         assert!(max_sta.station.expect_rejection);
+
+        let inactivity = selected(&["ap-inactivity".to_string()])
+            .expect("select inactivity case")
+            .remove(0);
+        assert_eq!(inactivity.bsses[0].ap_max_inactivity, 2);
+        assert!(inactivity.expect_inactivity);
+        let payload = inactivity
+            .station_payload(&eap_paths(Path::new("/repo")), &options());
+        assert_eq!(payload.get("expect_inactivity"), Some(&Value::Bool(true)));
     }
 
     #[test]

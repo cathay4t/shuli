@@ -319,6 +319,32 @@ async fn run_case(
         platform::prepare_interface(interface, false)?;
         return Err(format!("WiFi data path failed: {error}"));
     }
+    if case.expect_inactivity {
+        if let Err(error) = wait_for_state(
+            connection,
+            case.name,
+            "inactivity_disconnect",
+            wait,
+            &events_path,
+        )
+        .await
+        {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        if let Err(error) = wait_for_station_count(&socket, 0).await {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Ok(format!(
+            "connected, pinged {STA_IP}, AP inactivity timeout disconnected \
+             the station"
+        ));
+    }
 
     if let Err(error) = wait_for_rekey_counts(&socket, case).await {
         stop_case(connection, &socket, daemon_task).await;
@@ -489,6 +515,34 @@ async fn wait_for_ap_metric(
         if Instant::now() >= deadline {
             return Err(format!(
                 "{name} did not reach {minimum}: {}",
+                response.message
+            ));
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn wait_for_station_count(
+    socket: &Path,
+    expected: u64,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut client =
+            ApControlClient::connect(socket).await.map_err(|error| {
+                format!("failed to connect AP control: {error}")
+            })?;
+        let response = client
+            .request(&ApControlRequest::Status)
+            .await
+            .map_err(|error| format!("failed to read AP status: {error}"))?;
+        let stations = status_counter(&response.message, "stations");
+        if stations == expected {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "station count did not become {expected}: {}",
                 response.message
             ));
         }
