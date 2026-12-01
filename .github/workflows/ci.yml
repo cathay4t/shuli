@@ -11,6 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check out wl-nl80211 dependency
         run: |
+          mkdir -p ../netlink
           git clone --depth=1 \
             https://github.com/rust-netlink/wl-nl80211.git \
             ../netlink/wl-nl80211
