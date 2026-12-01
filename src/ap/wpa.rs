@@ -844,11 +844,11 @@ mod tests {
         ));
         std::fs::write(
             &path,
-            "# station-specific\n02:00:00:00:00:09 \
-             12345678\n00:00:00:00:00:00 \
-             000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f\\
-             \
-             n",
+            "# station-specific
+02:00:00:00:00:09 12345678
+00:00:00:00:00:00 \
+             000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f
+",
         )
         .unwrap();
         let file = PskFile::load(&path, "Test-PSK-File").unwrap();
