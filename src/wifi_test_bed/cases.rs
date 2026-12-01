@@ -613,6 +613,7 @@ fn all_cases() -> Vec<Case> {
             custom_rates(),
         ),
         named("wmm", "WMM parameter advertisement", wmm_case()),
+        named("wmm-uapsd", "WMM U-APSD advertisement", wmm_uapsd()),
         named("group-rekey", "GTK and IGTK group-key rekey", group_rekey()),
         named("ptk-rekey", "per-station PTK rekey", ptk_rekey()),
         named(
@@ -872,6 +873,12 @@ fn custom_rates() -> Case {
 fn wmm_case() -> Case {
     let mut case = open();
     case.bsses[0].wmm_enabled = true;
+    case
+}
+
+fn wmm_uapsd() -> Case {
+    let mut case = wmm_case();
+    case.bsses[0].wmm_uapsd = true;
     case
 }
 
@@ -1349,6 +1356,7 @@ mod tests {
             "beacon-dtim",
             "custom-rates",
             "wmm",
+            "wmm-uapsd",
             "group-rekey",
             "ptk-rekey",
             "pmksa-lifetime",
@@ -1396,6 +1404,7 @@ mod tests {
             "beacon-dtim",
             "custom-rates",
             "wmm",
+            "wmm-uapsd",
             "group-rekey",
             "ptk-rekey",
             "pmksa-lifetime",
@@ -1467,6 +1476,10 @@ mod tests {
                     assert_eq!(radio.basic_rates, Some(vec![10, 20, 60]));
                 }
                 "wmm" => assert!(radio.bss[0].wmm_enabled),
+                "wmm-uapsd" => {
+                    assert!(radio.bss[0].wmm_enabled);
+                    assert!(radio.bss[0].wmm_uapsd);
+                }
                 "group-rekey" => {
                     assert_eq!(radio.bss[0].wpa_group_rekey, 2);
                     assert_eq!(radio.bss[0].wpa_ptk_rekey, 0);

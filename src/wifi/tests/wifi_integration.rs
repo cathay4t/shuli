@@ -501,6 +501,13 @@ fn base_compat_ap_config() -> ApConfig {
     config
 }
 
+fn uapsd_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-UAPSD");
+    config.radios[0].bss[0].wmm_enabled = true;
+    config.radios[0].bss[0].wmm_uapsd = true;
+    config
+}
+
 fn open_5ghz_ap_config() -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-5GHz");
     let radio = &mut config.radios[0];
@@ -1548,6 +1555,35 @@ async fn wifi_client_ap_base_compatibility() {
     assert!(info.wmm);
     assert!(!info.wmm_uapsd);
     assert_eq!(info.country_code, Some(*b"CN"));
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_wmm_uapsd_advertisement() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_wmm_uapsd_advertisement: test binary not \
+             running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(uapsd_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-UAPSD", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("selected BSS metadata");
+    assert!(info.wmm, "the AP did not advertise WMM");
+    assert!(
+        info.wmm_uapsd,
+        "the AP did not advertise WMM U-APSD support"
+    );
     ping_ap_via(TEST_NIC);
     client.shutdown().await;
 }
