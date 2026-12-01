@@ -60,16 +60,27 @@ pub(crate) fn ds_ie(channel: u32) -> Vec<u8> {
     ie(EID_DS_PARAM, &[channel as u8])
 }
 
-/// Country element with a single-channel subband triplet.
+/// Country element with the regulatory subband containing the operating
+/// channel.
 pub(crate) fn country_ie(country: [u8; 2], channel: u32) -> Vec<u8> {
+    let (first_channel, channel_count) = match channel {
+        1..=13 => (1, 13),
+        36..=48 => (36, 4),
+        52..=64 => (52, 4),
+        100..=116 if channel.is_multiple_of(4) => (100, 5),
+        120..=128 if channel.is_multiple_of(4) => (120, 3),
+        132..=144 if channel.is_multiple_of(4) => (132, 4),
+        149..=161 => (149, 4),
+        _ => (channel, 1),
+    };
     ie(
         EID_COUNTRY,
         &[
             country[0],
             country[1],
             b' ',
-            channel as u8,
-            1,
+            first_channel as u8,
+            channel_count,
             20, // Conservatively cap the advertised EIRP at 20 dBm.
         ],
     )
@@ -654,10 +665,10 @@ mod tests {
     }
 
     #[test]
-    fn country_element_uses_the_operating_channel_triplet() {
+    fn country_element_covers_the_operating_subband() {
         assert_eq!(
             country_ie(*b"CN", 36),
-            vec![EID_COUNTRY, 6, b'C', b'N', b' ', 36, 1, 20]
+            vec![EID_COUNTRY, 6, b'C', b'N', b' ', 36, 4, 20]
         );
 
         let bss = BssConfig::new("shuli-5g");
