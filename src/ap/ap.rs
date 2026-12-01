@@ -89,7 +89,7 @@ struct RadioRuntime {
     ap_uapsd_supported: bool,
     inactivity_timer_supported: bool,
     legacy_band: ies::LegacyBand,
-    country: Option<[u8; 2]>,
+    country_ie: Option<Vec<u8>>,
     phy_ies: PhyIes,
     require_ht: bool,
     require_vht: bool,
@@ -184,7 +184,7 @@ struct BssRuntime {
     basic_rates: Vec<u8>,
     inactivity_timer_supported: bool,
     legacy_band: ies::LegacyBand,
-    country: Option<[u8; 2]>,
+    country_ie: Option<Vec<u8>>,
     phy_ies: PhyIes,
     require_ht: bool,
     require_vht: bool,
@@ -873,6 +873,33 @@ impl ApDaemon {
                 phy::read_band_capabilities(&mut handle, wiphy, freq).await?;
             let phy_ies = PhyIes::new(radio, freq, &band_caps)?;
             let (rates, basic_rates) = radio.encoded_rate_sets()?;
+            let country_ie = if radio.ieee80211d {
+                let country = radio.country_code()?.ok_or_else(|| {
+                    WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        "ieee80211d requires country",
+                    )
+                })?;
+                let rules = match nl::get_regulatory_rules(&mut handle).await {
+                    Ok(rules) => rules,
+                    Err(e) => {
+                        log::warn!(
+                            "failed to read regulatory rules; falling back to \
+                             the operating subband: {e}"
+                        );
+                        Vec::new()
+                    }
+                };
+                Some(ies::country_ie_from_rules(
+                    country,
+                    &rules,
+                    radio,
+                    radio.channel,
+                    &phy_ies,
+                ))
+            } else {
+                None
+            };
             radios.push(RadioRuntime {
                 wiphy,
                 iface: iface.clone(),
@@ -884,11 +911,7 @@ impl ApDaemon {
                 ap_uapsd_supported,
                 inactivity_timer_supported,
                 legacy_band: ies::LegacyBand::from_hw_mode(&radio.hw_mode),
-                country: if radio.ieee80211d {
-                    radio.country_code()?
-                } else {
-                    None
-                },
+                country_ie,
                 phy_ies,
                 require_ht: radio.require_ht,
                 require_vht: radio.require_vht,
@@ -1331,7 +1354,7 @@ impl ApDaemon {
                 bss.beacon_interval,
                 &bss.rates,
                 bss.legacy_band,
-                bss.country,
+                bss.country_ie.as_deref(),
                 &bss.phy_ies,
             );
             let mut frame =
@@ -4034,7 +4057,7 @@ async fn prepare_bsses(
             basic_rates: rt.basic_rates.clone(),
             inactivity_timer_supported: rt.inactivity_timer_supported,
             legacy_band: rt.legacy_band,
-            country: rt.country,
+            country_ie: rt.country_ie.clone(),
             phy_ies: rt.phy_ies.clone(),
             require_ht: rt.require_ht,
             require_vht: rt.require_vht,
@@ -4214,10 +4237,9 @@ async fn start_bss(
     );
     let tail = ies::beacon_tail(
         &bss.config,
-        bss.channel,
         &bss.rates,
         bss.legacy_band,
-        bss.country,
+        bss.country_ie.as_deref(),
         &bss.phy_ies,
     );
     let response_ies = ies::management_ies(
@@ -4225,7 +4247,7 @@ async fn start_bss(
         bss.channel,
         &bss.rates,
         bss.legacy_band,
-        bss.country,
+        bss.country_ie.as_deref(),
         &bss.phy_ies,
     );
     let hidden = nl80211_hidden_ssid_mode(&bss.config);

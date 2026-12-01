@@ -3,7 +3,10 @@
 //! Beacon/probe/association information element construction.
 
 use crate::{
-    config::{BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, SecurityMode},
+    config::{
+        BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, RadioConfig, SecurityMode,
+    },
+    nl::RegRule,
     phy::PhyIes,
 };
 
@@ -92,6 +95,130 @@ pub(crate) fn country_ie(country: [u8; 2], channel: u32) -> Vec<u8> {
             20, // Conservatively cap the advertised EIRP at 20 dBm.
         ],
     )
+}
+
+/// Build a Country element from the active regulatory rules for the
+/// radio's operating band. Falls back to the single operating subband when
+/// the kernel did not report any rules.
+pub(crate) fn country_ie_from_rules(
+    country: [u8; 2],
+    rules: &[RegRule],
+    radio: &RadioConfig,
+    channel: u32,
+    phy: &PhyIes,
+) -> Vec<u8> {
+    let band = if radio.is_6ghz() {
+        6
+    } else if radio.hw_mode == "a" {
+        5
+    } else {
+        2
+    };
+    let spacing = if band == 2 { 1 } else { 4 };
+    let channels: Vec<u32> = match band {
+        2 => (1..=13).collect(),
+        5 => (36..=177).step_by(spacing as usize).collect(),
+        6 => (1..=233).step_by(spacing as usize).collect(),
+        _ => unreachable!(),
+    };
+    let six_ghz_op_class =
+        (band == 6).then(|| six_ghz_operating_class(channel, phy));
+    let include_subbands =
+        six_ghz_op_class.is_none_or(|class| matches!(class, 131 | 136));
+    let mut triplets = Vec::new();
+    let mut group: Option<(u32, u32, u8)> = None;
+    if include_subbands {
+        for channel in channels {
+            let freq = band_frequency(band, channel);
+            let Some(rule) = rules.iter().find(|rule| {
+                rule.start_freq_mhz <= freq && freq <= rule.end_freq_mhz
+            }) else {
+                if let Some((start, last, power)) = group.take() {
+                    push_country_triplet(
+                        &mut triplets,
+                        start,
+                        last,
+                        spacing,
+                        power,
+                    );
+                }
+                continue;
+            };
+            let power = if band == 6 {
+                0
+            } else {
+                rule.max_eirp_dbm.clamp(0, i32::from(u8::MAX)) as u8
+            };
+            match group {
+                Some((start, last, current))
+                    if channel == last + spacing && power == current =>
+                {
+                    group = Some((start, channel, power));
+                }
+                Some((start, last, current)) => {
+                    push_country_triplet(
+                        &mut triplets,
+                        start,
+                        last,
+                        spacing,
+                        current,
+                    );
+                    group = Some((channel, channel, power));
+                }
+                None => group = Some((channel, channel, power)),
+            }
+        }
+    }
+    if let Some((start, last, power)) = group {
+        push_country_triplet(&mut triplets, start, last, spacing, power);
+    }
+    if triplets.is_empty() && six_ghz_op_class.is_none() {
+        return country_ie(country, channel);
+    }
+    let environment = if band == 6 { 0x04 } else { b' ' };
+    let mut body = vec![country[0], country[1], environment];
+    if let Some(class) = six_ghz_op_class {
+        // 6 GHz Operating Triplet: extension identifier, operating class,
+        // coverage class.
+        body.extend_from_slice(&[201, class, 0]);
+    }
+    body.extend_from_slice(&triplets);
+    if !body.len().is_multiple_of(2) {
+        body.push(0); // pad for 16-bit alignment
+    }
+    ie(EID_COUNTRY, &body)
+}
+
+fn band_frequency(band: u8, channel: u32) -> u32 {
+    match band {
+        2 => 2407 + 5 * channel,
+        5 => 5000 + 5 * channel,
+        6 => 5950 + 5 * channel,
+        _ => unreachable!("validated country band"),
+    }
+}
+
+fn six_ghz_operating_class(channel: u32, phy: &PhyIes) -> u8 {
+    match phy.channel_width() {
+        Some(wl_nl80211::Nl80211ChannelWidth::Mhz(40)) => 132,
+        Some(wl_nl80211::Nl80211ChannelWidth::Mhz(80)) => 133,
+        Some(wl_nl80211::Nl80211ChannelWidth::Mhz(160)) => 134,
+        _ if channel == 2 => 136,
+        _ => 131,
+    }
+}
+
+fn push_country_triplet(
+    triplets: &mut Vec<u8>,
+    first: u32,
+    last: u32,
+    spacing: u32,
+    power: u8,
+) {
+    let count = (last - first) / spacing + 1;
+    triplets.push(first as u8);
+    triplets.push(count as u8);
+    triplets.push(power);
 }
 
 pub(crate) fn supported_rates_ies(rates: &[u8]) -> Vec<u8> {
@@ -213,15 +340,14 @@ pub(crate) fn beacon_head(
 /// Beacon elements after the kernel-generated TIM element.
 pub(crate) fn beacon_tail(
     bss: &BssConfig,
-    channel: u32,
     rates: &[u8],
     legacy_band: LegacyBand,
-    country: Option<[u8; 2]>,
+    country_ie: Option<&[u8]>,
     phy: &PhyIes,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    if let Some(country) = country {
-        out.extend_from_slice(&country_ie(country, channel));
+    if let Some(country_ie) = country_ie {
+        out.extend_from_slice(country_ie);
     }
     if legacy_band.uses_erp {
         out.extend_from_slice(&erp_ie());
@@ -252,7 +378,7 @@ pub(crate) fn probe_resp_body(
     beacon_interval: u16,
     rates: &[u8],
     legacy_band: LegacyBand,
-    country: Option<[u8; 2]>,
+    country_ie: Option<&[u8]>,
     phy: &PhyIes,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(256);
@@ -266,7 +392,7 @@ pub(crate) fn probe_resp_body(
         channel,
         rates,
         legacy_band,
-        country,
+        country_ie,
         phy,
     ));
     body
@@ -384,7 +510,7 @@ pub(crate) fn management_ies(
     channel: u32,
     rates: &[u8],
     legacy_band: LegacyBand,
-    country: Option<[u8; 2]>,
+    country_ie: Option<&[u8]>,
     phy: &PhyIes,
 ) -> Vec<u8> {
     management_ies_for(
@@ -393,7 +519,7 @@ pub(crate) fn management_ies(
         bss.ssid.as_bytes(),
         rates,
         legacy_band,
-        country,
+        country_ie,
         phy,
     )
 }
@@ -406,7 +532,7 @@ pub(crate) fn management_ies_for(
     ssid: &[u8],
     rates: &[u8],
     legacy_band: LegacyBand,
-    country: Option<[u8; 2]>,
+    country_ie: Option<&[u8]>,
     phy: &PhyIes,
 ) -> Vec<u8> {
     let mut out = Vec::new();
@@ -415,8 +541,8 @@ pub(crate) fn management_ies_for(
     if legacy_band.is_24ghz {
         out.extend_from_slice(&ds_ie(channel));
     }
-    if let Some(country) = country {
-        out.extend_from_slice(&country_ie(country, channel));
+    if let Some(country_ie) = country_ie {
+        out.extend_from_slice(country_ie);
     }
     if legacy_band.uses_erp {
         out.extend_from_slice(&erp_ie());
@@ -563,7 +689,6 @@ mod tests {
 
         let tail = beacon_tail(
             &bss,
-            1,
             &G_RATES,
             LegacyBand::from_hw_mode("g"),
             None,
@@ -612,7 +737,6 @@ mod tests {
         assert!(
             beacon_tail(
                 &bss,
-                36,
                 &A_RATES,
                 LegacyBand::from_hw_mode("a"),
                 None,
@@ -649,7 +773,7 @@ mod tests {
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
         );
         assert!(
-            beacon_tail(&bss, 1, &b_rates, band, None, &PhyIes::default())
+            beacon_tail(&bss, &b_rates, band, None, &PhyIes::default())
                 .is_empty()
         );
 
@@ -680,18 +804,89 @@ mod tests {
         );
 
         let bss = BssConfig::new("shuli-5g");
+        let country = country_ie(*b"CN", 36);
         let body = probe_resp_body(
             &bss,
             36,
             100,
             &A_RATES,
             LegacyBand::from_hw_mode("a"),
-            Some(*b"CN"),
+            Some(&country),
             &PhyIes::default(),
         );
         assert_eq!(
             ie_ids(&body[12..]),
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_COUNTRY]
+        );
+    }
+
+    #[test]
+    fn country_element_uses_regulatory_rule_power() {
+        let rules = [
+            RegRule {
+                start_freq_mhz: 5170,
+                end_freq_mhz: 5250,
+                max_bandwidth_mhz: 80,
+                max_eirp_dbm: 23,
+                flags: 0,
+            },
+            RegRule {
+                start_freq_mhz: 5250,
+                end_freq_mhz: 5330,
+                max_bandwidth_mhz: 80,
+                max_eirp_dbm: 17,
+                flags: 0,
+            },
+        ];
+        let radio = RadioConfig {
+            channel: 36,
+            hw_mode: "a".to_string(),
+            band: crate::config::RadioBand::Ghz5,
+            ieee80211d: true,
+            country: Some("US".to_string()),
+            ..Default::default()
+        };
+        let element = country_ie_from_rules(
+            *b"US",
+            &rules,
+            &radio,
+            36,
+            &PhyIes::default(),
+        );
+        assert_eq!(
+            element,
+            vec![EID_COUNTRY, 10, b'U', b'S', b' ', 36, 4, 23, 52, 4, 17, 0]
+        );
+    }
+
+    #[test]
+    fn six_ghz_country_element_uses_an_operating_triplet() {
+        let rules = [RegRule {
+            start_freq_mhz: 5950,
+            end_freq_mhz: 7125,
+            max_bandwidth_mhz: 160,
+            max_eirp_dbm: 20,
+            flags: 0,
+        }];
+        let radio = RadioConfig {
+            channel: 33,
+            hw_mode: "a".to_string(),
+            band: crate::config::RadioBand::Ghz6,
+            ieee80211d: true,
+            country: Some("US".to_string()),
+            ieee80211ax: true,
+            ..Default::default()
+        };
+        let element = country_ie_from_rules(
+            *b"US",
+            &rules,
+            &radio,
+            33,
+            &PhyIes::default(),
+        );
+        assert_eq!(
+            element,
+            vec![EID_COUNTRY, 10, b'U', b'S', 0x04, 201, 131, 0, 1, 59, 0, 0]
         );
     }
 
@@ -802,7 +997,6 @@ mod tests {
         let bss = configured_order_bss();
         let tail = beacon_tail(
             &bss,
-            1,
             &G_RATES,
             LegacyBand::from_hw_mode("g"),
             None,

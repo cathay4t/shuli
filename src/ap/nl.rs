@@ -19,6 +19,12 @@ use wl_nl80211::{
 };
 
 const NL80211_ATTR_REG_ALPHA2: u16 = 33;
+const NL80211_ATTR_REG_RULES: u16 = 34;
+const REG_RULE_FLAGS: u16 = 1;
+const REG_RULE_FREQ_RANGE_START: u16 = 2;
+const REG_RULE_FREQ_RANGE_END: u16 = 3;
+const REG_RULE_FREQ_RANGE_MAX_BW: u16 = 4;
+const REG_RULE_POWER_MAX_EIRP: u16 = 6;
 const NL80211_ATTR_ACL_POLICY: u16 = 165;
 const NL80211_ATTR_HT_CAPABILITY: u16 = 31;
 const NL80211_ATTR_VHT_CAPABILITY: u16 = 157;
@@ -396,6 +402,134 @@ async fn get_regulatory_country(
         }
     }
     Ok(None)
+}
+
+/// One active regulatory rule returned by `NL80211_CMD_GET_REG`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RegRule {
+    pub(crate) start_freq_mhz: u32,
+    pub(crate) end_freq_mhz: u32,
+    pub(crate) max_bandwidth_mhz: u32,
+    pub(crate) max_eirp_dbm: i32,
+    pub(crate) flags: u32,
+}
+
+/// Read the active regulatory rules from cfg80211.
+pub(crate) async fn get_regulatory_rules(
+    handle: &mut Nl80211Handle,
+) -> Result<Vec<RegRule>, WifiError> {
+    let mut message =
+        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
+            cmd: Nl80211Command::GetReg,
+            attributes: Vec::new(),
+        }));
+    message.header.flags = NLM_F_REQUEST;
+    let mut responses = handle.request(message).await?;
+    let mut rules = Vec::new();
+    while let Some(response) = responses.try_next().await? {
+        let NetlinkPayload::InnerMessage(genl) = response.payload else {
+            continue;
+        };
+        let message = genl.payload;
+        if message.cmd != Nl80211Command::GetReg {
+            continue;
+        }
+        for attr in &message.attributes {
+            let Nl80211Attr::Other(nla) = attr else {
+                continue;
+            };
+            if nla.kind() != NL80211_ATTR_REG_RULES {
+                continue;
+            }
+            for (_, payload) in nested_attributes(nla.value()) {
+                rules.push(parse_reg_rule(payload)?);
+            }
+        }
+    }
+    Ok(rules)
+}
+
+fn nested_attributes(mut bytes: &[u8]) -> Vec<(u16, &[u8])> {
+    let mut attrs = Vec::new();
+    while bytes.len() >= 4 {
+        let length = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+        if length < 4 || length > bytes.len() {
+            break;
+        }
+        let kind = u16::from_le_bytes([bytes[2], bytes[3]]);
+        attrs.push((kind, &bytes[4..length]));
+        let padded = (length + 3) & !3;
+        if padded > bytes.len() {
+            break;
+        }
+        bytes = &bytes[padded..];
+    }
+    attrs
+}
+
+fn parse_reg_rule(bytes: &[u8]) -> Result<RegRule, WifiError> {
+    let mut flags = 0u32;
+    let mut start = None;
+    let mut end = None;
+    let mut max_bw = 0u32;
+    let mut max_eirp = 0i32;
+    for (kind, payload) in nested_attributes(bytes) {
+        match kind {
+            REG_RULE_FLAGS => flags = parse_u32(payload, "regulatory flags")?,
+            REG_RULE_FREQ_RANGE_START => {
+                start = Some(parse_u32(payload, "regulatory range start")?)
+            }
+            REG_RULE_FREQ_RANGE_END => {
+                end = Some(parse_u32(payload, "regulatory range end")?)
+            }
+            REG_RULE_FREQ_RANGE_MAX_BW => {
+                max_bw = parse_u32(payload, "regulatory range bandwidth")?
+            }
+            REG_RULE_POWER_MAX_EIRP => {
+                max_eirp = parse_i32(payload, "regulatory max EIRP")?
+            }
+            _ => {}
+        }
+    }
+    let start = start.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::Nl80211,
+            "regulatory rule has no start frequency".to_string(),
+        )
+    })?;
+    let end = end.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::Nl80211,
+            "regulatory rule has no end frequency".to_string(),
+        )
+    })?;
+    Ok(RegRule {
+        start_freq_mhz: start / 1000,
+        end_freq_mhz: end / 1000,
+        max_bandwidth_mhz: max_bw / 1000,
+        max_eirp_dbm: max_eirp / 100,
+        flags,
+    })
+}
+
+fn parse_u32(bytes: &[u8], name: &str) -> Result<u32, WifiError> {
+    let bytes: [u8; 4] = bytes.try_into().map_err(|_| {
+        WifiError::new(
+            ErrorKind::Nl80211,
+            format!("invalid {name} length {}", bytes.len()),
+        )
+    })?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn parse_i32(bytes: &[u8], name: &str) -> Result<i32, WifiError> {
+    let bytes: [u8; 4] = bytes.try_into().map_err(|_| {
+        WifiError::new(
+            ErrorKind::Nl80211,
+            format!("invalid {name} length {}", bytes.len()),
+        )
+    })?;
+    Ok(i32::from_le_bytes(bytes))
 }
 
 /// Resolve a wiphy name (`phyN`) to its wiphy index.
