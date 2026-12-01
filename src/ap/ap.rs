@@ -1373,6 +1373,7 @@ impl ApDaemon {
             let bssid = self.bss[index].bssid;
             let ssid = self.bss[index].config.ssid.clone();
             let okc = self.bss[index].config.security.okc;
+            let expected_pmk = psk_auth.as_ref().map(|auth| auth.pmk);
             match self.pmksa.lookup(
                 &ssid,
                 bssid,
@@ -1380,6 +1381,7 @@ impl ApDaemon {
                 mode,
                 requested_pmkid,
                 okc,
+                expected_pmk,
             ) {
                 Some(hit) => {
                     let (cached, okc_hit) = match hit {

@@ -8,6 +8,7 @@ use shuli_core::wifi_crypto::{
     handshake4::MicAlg,
     kdf::{pmkid_sha1, pmkid_sha256},
 };
+use subtle::ConstantTimeEq;
 
 use crate::config::SecurityMode;
 
@@ -114,6 +115,7 @@ impl PmkCache {
         mode: SecurityMode,
         requested_pmkid: Option<[u8; 16]>,
         okc: bool,
+        expected_pmk: Option<[u8; 32]>,
     ) -> Option<PmkCacheHit> {
         self.remove_expired();
         if let Some(existing) = self.entries.iter_mut().find(|existing| {
@@ -135,6 +137,7 @@ impl PmkCache {
         {
             return None;
         }
+        let expected_pmk = expected_pmk?;
         let original = self
             .entries
             .iter()
@@ -142,6 +145,7 @@ impl PmkCache {
                 existing.ssid == ssid
                     && existing.station == station
                     && existing.mode == mode
+                    && bool::from(existing.pmk.ct_eq(&expected_pmk))
                     && existing
                         .expected_pmkid_for(bssid)
                         .is_some_and(|pmkid| pmkid == requested_pmkid)
@@ -153,7 +157,7 @@ impl PmkCache {
             fresh: false,
             ..original
         };
-        self.entries.push(entry.clone());
+        self.insert(entry.clone());
         Some(PmkCacheHit::Okc(entry))
     }
 
@@ -220,6 +224,7 @@ mod tests {
             SecurityMode::Wpa2Psk,
             Some([0xff; 16]),
             false,
+            None,
         ).is_none());
         cache.insert(entry.clone());
         assert!(cache.lookup(
@@ -229,6 +234,7 @@ mod tests {
             SecurityMode::Wpa2Psk,
             Some(entry.pmkid),
             false,
+            None,
         ).is_some());
 
         let okc_pmkid = pmkid_sha1(&entry.pmk, &AP2, &STA);
@@ -240,6 +246,7 @@ mod tests {
                 SecurityMode::Wpa2Psk,
                 Some(okc_pmkid),
                 true,
+                Some(entry.pmk),
             )
             .expect("OKC hit")
         else {
@@ -254,6 +261,7 @@ mod tests {
             SecurityMode::Wpa2Psk,
             Some(okc_pmkid),
             false,
+            None,
         ).is_some());
     }
 
@@ -270,6 +278,7 @@ mod tests {
             SecurityMode::Wpa2Psk,
             None,
             false,
+            None,
         ).is_none());
         assert_eq!(cache.len(), 0);
     }
@@ -289,11 +298,70 @@ mod tests {
             true,
         ));
         assert!(matches!(
-            cache.lookup(SSID, AP1, STA, SecurityMode::Sae, None, false),
+            cache.lookup(SSID, AP1, STA, SecurityMode::Sae, None, false, None),
             Some(PmkCacheHit::Exact(_))
         ));
         assert!(cache
-            .lookup(SSID, AP1, STA, SecurityMode::Sae, None, false)
+            .lookup(SSID, AP1, STA, SecurityMode::Sae, None, false, None)
             .is_none());
+    }
+
+    #[test]
+    fn okc_requires_the_target_bss_psk() {
+        let mut cache = PmkCache::default();
+        let entry = psk_entry();
+        cache.insert(entry.clone());
+
+        let target_pmk = [0x24; 32];
+        let target_pmkid = pmkid_sha1(&target_pmk, &AP2, &STA);
+        assert!(cache
+            .lookup(
+                SSID,
+                AP2,
+                STA,
+                SecurityMode::Wpa2Psk,
+                Some(target_pmkid),
+                true,
+                Some(target_pmk),
+            )
+            .is_none());
+        assert!(cache
+            .lookup(
+                SSID,
+                AP2,
+                STA,
+                SecurityMode::Wpa2Psk,
+                Some(pmkid_sha1(&entry.pmk, &AP2, &STA)),
+                true,
+                Some(entry.pmk),
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn okc_entries_respect_the_cache_bound() {
+        let mut cache = PmkCache::default();
+        let entry = psk_entry();
+        cache.insert(entry.clone());
+        while cache.entries.len() < MAX_ENTRIES {
+            let index = cache.entries.len() as u32;
+            let mut extra = entry.clone();
+            extra.bssid = [0x02, 0, 0, index.to_be_bytes()[1], 0, 1];
+            cache.entries.push(extra);
+        }
+
+        let target_pmkid = pmkid_sha1(&entry.pmk, &AP2, &STA);
+        assert!(cache
+            .lookup(
+                SSID,
+                AP2,
+                STA,
+                SecurityMode::Wpa2Psk,
+                Some(target_pmkid),
+                true,
+                Some(entry.pmk),
+            )
+            .is_some());
+        assert_eq!(cache.entries.len(), MAX_ENTRIES);
     }
 }
