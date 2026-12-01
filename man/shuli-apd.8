@@ -52,17 +52,53 @@ Unix domain socket used by
 Default \fI/run/shuli-apd.sock\fR.
 .TP
 .B radios
-One entry per wiphy.  Each radio has an optional
-.B phy
-name, an optional primary
-.B interface
-(created on the phy when absent), a
-.B channel
-and
-.BR hw_mode ,
-and a list of
+One entry per wiphy, with a list of
 .B bss
-entries.
+entries.  Radio options:
+.RS
+.TP
+.B phy / interface
+Optional wiphy name and primary interface name.  Missing AP interfaces
+are created on the wiphy.
+.TP
+.B channel / hw_mode / band
+Primary channel, legacy mode (BaR, BbR, or BgR), and optional
+band override (BautoR, B2.4ghzR, B5ghzR, or B6ghzR).
+.TP
+.B beacon_int / dtim_period
+Beacon interval in 1.024 ms time units (default 100) and per-BSS DTIM
+period (default 2).
+.TP
+.B supported_rates / basic_rates
+Comma-separated legacy rates in 100 kbit/s units.  Basic rates must be a
+subset of supported rates.
+.TP
+.B country / ieee80211d / ieee80211h
+Two-letter regulatory country.  Bieee80211dR emits the Country
+element built from the active kernel rules.  Bieee80211hR enables DFS
+channel availability checks and radar recovery; it requires a country.
+.TP
+.B acs
+Automatically select a usable channel in the selected band, ranked by
+survey interference when available.
+.TP
+.B ieee80211n / require_ht
+Enable HT and optionally reject stations without HT capabilities.
+.TP
+.B channel_width / secondary_channel / center_channel
+20, 40, 80, 160, or 320 MHz operation.  40 MHz needs
+Bsecondary_channelR B-1R or B1R; 80 MHz needs
+Bcenter_channelR.
+.TP
+.B ieee80211ac / require_vht
+Enable VHT and optionally reject stations without VHT capabilities.
+.TP
+.B ieee80211ax / require_he
+Enable HE and optionally reject stations without HE capabilities.
+.TP
+.B ieee80211be / require_eht
+Enable EHT and optionally reject stations without EHT capabilities.
+.RE
 .TP
 .B bss
 Each BSS carries an
@@ -72,13 +108,37 @@ an optional
 (required for secondary BSSes unless an interface name is given), an
 optional
 .B interface
-name,
-.BR hidden ,
-.BR bss_transition ,
-.BR rrm_neighbor_report ,
-and an optional
-.B nas_identifier
-used as the FT R0KH-ID.
+name, and these options:
+.RS
+.TP
+.B hidden / ignore_broadcast_ssid
+Hostapd-compatible hidden-SSID modes: B0R visible, B1R
+zero-length SSID, or B2R zero-filled SSID contents.
+.TP
+.B dtim_period / beacon_int
+Per-BSS DTIM period and optional radio beacon interval override.
+.TP
+.B wmm_enabled / wmm_uapsd
+Advertise WMM QoS and, when the wiphy supports it, U-APSD.
+.TP
+.B max_num_sta / max_listen_interval / ap_max_inactivity
+Station-count limit, maximum accepted association listen interval, and
+inactivity timeout in seconds.  Zero disables the inactivity timer.
+.TP
+.B bridge / ap_isolate
+Attach the AP interface to a Linux bridge, and optionally prevent direct
+station-to-station forwarding.
+.TP
+.B macaddr_acl / accept_mac_file / deny_mac_file
+Hostapd-compatible allow or deny policy and its per-line MAC files.
+.TP
+.B wpa_group_rekey / wpa_ptk_rekey
+GTK/IGTK and PTK rekey intervals in seconds.  Zero disables the rekey.
+.TP
+.B bss_transition / rrm_neighbor_report / nas_identifier
+Advertise 802.11v BSS Transition and 802.11k Neighbor Report support.
+Bnas_identifierR is used as the FT R0KH-ID.
+.RE
 .SH SECURITY
 The
 .B security
@@ -129,13 +189,33 @@ shuli-apctl -p /run/shuli-apd.sock enable [target]
 shuli-apctl -p /run/shuli-apd.sock disassociate MAC [reason=N]
 shuli-apctl -p /run/shuli-apd.sock pmksa_flush [target]
 shuli-apctl -p /run/shuli-apd.sock sa_query MAC
-shuli-apctl -p /run/shuli-apd.sock bss_tm_req MAC pref=1 neighbor=BSSID,0,81,1,10
+shuli-apctl -p /run/shuli-apd.sock bss_tm_req MAC pref=1 \
+    neighbor=BSSID,0,81,1,10
+shuli-apctl -p /run/shuli-apd.sock bss_tm_req MAC pref=1 \
+    disassoc_timer=20 valid_int=5 bss_term=0,60 \
+    url=https://example.org/session \
+    neighbor=BSSID,0,115,36,7,pref=200
 shuli-apctl -p /run/shuli-apd.sock stop
 .fi
 .RE
 .PP
 A \fItarget\fR is an interface name, SSID, or BSSID; omitting it
 applies the command to every BSS.
+.PP
+For \fBbss_tm_req\fR, the optional keys are \fBpref=0|1\fR,
+\fBabridged=0|1\fR, \fBdisassoc_imminent=0|1\fR,
+\fBdisassoc_timer=N\fR, \fBvalid_int=N\fR, \fBdialog_token=N\fR,
+\fBbss_term=TSF,DURATION\fR, \fBurl=URL\fR, and one or more
+\fBneighbor=BSSID,INFO,CLASS,CHANNEL,PHY[,PREF|HEX]\fR entries.
+A nonzero \fBdisassoc_timer\fR implies imminent disassociation.  A
+sixth neighbor field containing \fBpref=N\fR adds a candidate-preference
+subelement; any other sixth field is treated as optional subelement hex.
+Malformed keys and values are rejected instead of ignored.
+.SH PREREQUISITES
+5 GHz and 6 GHz AP operation requires the wireless-regdb regulatory
+database, normally provided by the \fBwireless-regdb\fR package.  Without
+it the kernel remains at country \fB00\fR and the daemon reports the
+missing prerequisite when a configured country cannot be activated.
 .SH SYSTEMD
 The package ships
 .I packaging/shuli-apd.service

@@ -156,6 +156,32 @@ WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS), FT and 802.11k/v.  See
 [`examples/apd_config.yml`](examples/apd_config.yml) and
 `man/shuli-apd.8` for the complete schema.
 
+5 GHz and 6 GHz operation requires the `wireless-regdb` regulatory
+database. Without it the kernel stays at country `00` and `shuli-apd`
+reports the missing package when a configured `country` cannot be
+activated.
+
+The radio entry controls the channel plan and PHY advertisements:
+
+- `channel`, `hw_mode`, and `band`: primary channel, legacy mode, and
+  optional `auto`/`2.4ghz`/`5ghz`/`6ghz` override.
+- `beacon_int`, `supported_rates`, and `basic_rates`: beacon interval
+  and legacy rate sets.
+- `country`, `ieee80211d`, and `ieee80211h`: regulatory country, Country
+  element generation from the active kernel rules, and DFS/radar
+  handling.
+- `acs`: survey-ranked automatic channel selection.
+- `ieee80211n`/`require_ht`, `ieee80211ac`/`require_vht`,
+  `ieee80211ax`/`require_he`, and `ieee80211be`/`require_eht`: PHY
+  generation and association policy.
+- `channel_width`, `secondary_channel`, and `center_channel`: 20-320 MHz
+  operation metadata.
+
+Per-BSS options include `dtim_period`, `wmm_enabled`, `wmm_uapsd`,
+`max_num_sta`, `max_listen_interval`, `ap_max_inactivity`, `bridge`,
+`ap_isolate`, the MAC ACL files, the rekey intervals, and the 802.11k/v
+`rrm_neighbor_report`/`bss_transition` flags.
+
 ```yaml
 ---
 control_socket: /run/shuli-apd.sock
@@ -181,8 +207,8 @@ radios:
 ```
 
 Start the daemon and drive it through `shuli-apctl` over the control
-socket (`status`, `disable`, `enable`, `disassociate`, `pmksa_flush`, `sa_query`,
-`bss_tm_req`, `stop`):
+socket (`status`, `disable`, `enable`, `disassociate`, `pmksa_flush`,
+`sa_query`, `bss_tm_req`, `stop`):
 
 ```sh
 sudo shuli-apd /etc/shuli-apd.yml &
@@ -191,10 +217,28 @@ sudo shuli-apctl -p /run/shuli-apd.sock bss_tm_req 02:00:00:00:00:01 \
     pref=1 neighbor=02:00:00:00:02:00,0,81,1,10
 ```
 
+`bss_tm_req` also accepts `disassoc_timer`, `valid_int`, `dialog_token`,
+`bss_term=TSF,DURATION`, `url=URL`, `abridged`, and per-candidate
+preference subelements through a trailing `pref=N` neighbor field.
+Malformed arguments are rejected.
+
 The packaged `shuli-apd.service` starts it at boot with
-`/etc/shuli-apd.yml`.  The same daemon instance can serve multiple radios
-and multiple BSSes per radio; commands without a target apply to every
-BSS.
+`/etc/shuli-apd.yml` and restricts the daemon to the network
+capabilities it needs with `NoNewPrivileges=yes`.  The same daemon
+instance can serve multiple radios and multiple BSSes per radio;
+commands without a target apply to every BSS.
+
+### Physical WiFi test bed
+
+`tools/run_physical_test_bed.sh` runs the two-VM test bed over SSH: the
+AP worker on `dev`, the station on `fed`, and a timestamped log archive
+under `artifacts/`. Override the hosts, interfaces, control address, or
+selected cases with environment variables documented in the script.
+
+```sh
+tools/run_physical_test_bed.sh
+ACCEPTED_CASES=open,he40 tools/run_physical_test_bed.sh
+```
 
 ## Installing and running shulid
 
