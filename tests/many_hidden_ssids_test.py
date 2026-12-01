@@ -7,12 +7,11 @@ import subprocess
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path, unique_name
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     HWSIM0_PERM_MAC,
     HWSIM1_PERM_MAC,
-    TEST_NET_NS,
     TEST_NIC,
     TIMEOUT_SECS_SIM_WIFI_NICS,
     get_nic_name_by_perm_mac,
@@ -28,20 +27,21 @@ pytestmark = pytest.mark.skipif(
 HWSIM2_PERM_MAC = "02:00:00:00:02:00"
 AP_NIC = "wifi_ap"
 AP_NIC2 = "wifi_ap2"
+TEST_NET_NS = unique_name("shuli-test-many")
 HIDDEN_A_SSID = "Hidden-Alpha"
 HIDDEN_B_SSID = "Hidden-Beta"
 HIDDEN_PSK = "12345678"
 
-HOSTAPD_A_CONF_PATH = "/tmp/shuli_test_hostapd_many_a.conf"
-HOSTAPD_A_PID_PATH = "/tmp/shuli_test_hostapd_many_a.pid"
-HOSTAPD_B_CONF_PATH = "/tmp/shuli_test_hostapd_many_b.conf"
-HOSTAPD_B_PID_PATH = "/tmp/shuli_test_hostapd_many_b.pid"
+HOSTAPD_A_CONF_PATH = run_path("hostapd-many-a.conf")
+HOSTAPD_A_PID_PATH = run_path("hostapd-many-a.pid")
+HOSTAPD_B_CONF_PATH = run_path("hostapd-many-b.conf")
+HOSTAPD_B_PID_PATH = run_path("hostapd-many-b.pid")
 
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_MANY_CONFIG = "/tmp/shuli_test_many_hidden_config.yml"
-SHULI_MANY_LOG = "/tmp/shuli_test_many_hidden_shulid.log"
+SHULI_MANY_CONFIG = run_path("many-hidden-config.yml")
+SHULI_MANY_LOG = run_path("many-hidden-shulid.log")
 CONNECT_TIMEOUT = 60
 NETWORK_COUNT = 100
 

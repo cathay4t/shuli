@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from .testlib.env import run_path
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import TEST_NIC
 from .testlib.wifi import TEST_WIFI_PSK
@@ -14,8 +15,8 @@ from .testlib.wifi import wifi_env  # noqa: F401
 
 project_dir = pathlib.Path(__file__).parent.parent.resolve()
 SHULI_BIN = f"{project_dir}/target/debug/shulid"
-SHULI_CONFIG = "/tmp/shuli_test_config.yml"
-SHULI_LOG = "/tmp/shuli_test_shulid.log"
+SHULI_CONFIG = run_path("config.yml")
+SHULI_LOG = run_path("shulid.log")
 CONNECT_TIMEOUT = 15
 
 

@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_IP,
@@ -33,14 +33,14 @@ WPA2_SSID = "Test-WIFI-WPA2"
 WPA2_PSK = "12345678"
 STA_IP = f"{IPV4_BLOCK}.10"
 
-HOSTAPD_WPA2_CONF_PATH = "/tmp/shuli_test_hostapd_wpa2.conf"
-HOSTAPD_WPA2_PID_PATH = "/tmp/shuli_test_hostapd_wpa2.pid"
+HOSTAPD_WPA2_CONF_PATH = run_path("hostapd-wpa2.conf")
+HOSTAPD_WPA2_PID_PATH = run_path("hostapd-wpa2.pid")
 
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_WPA2_CONFIG = "/tmp/shuli_test_wpa2_config.yml"
-SHULI_WPA2_LOG = "/tmp/shuli_test_wpa2_shulid.log"
+SHULI_WPA2_CONFIG = run_path("wpa2-config.yml")
+SHULI_WPA2_LOG = run_path("wpa2-shulid.log")
 CONNECT_TIMEOUT = 15
 
 HOSTAPD_WPA2_CONF = f"""

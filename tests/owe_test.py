@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_IP,
@@ -35,14 +35,14 @@ STA_IP = f"{IPV4_BLOCK}.10"
 # The distro hostapd may lack OWE support; use a locally built one
 # if available (e.g. from /home/fge/Public_Sources/hostap).
 HOSTAPD_OWE_BIN = "/home/fge/Public_Sources/hostap/hostapd/hostapd"
-HOSTAPD_OWE_CONF_PATH = "/tmp/shuli_test_hostapd_owe.conf"
-HOSTAPD_OWE_PID_PATH = "/tmp/shuli_test_hostapd_owe.pid"
+HOSTAPD_OWE_CONF_PATH = run_path("hostapd-owe.conf")
+HOSTAPD_OWE_PID_PATH = run_path("hostapd-owe.pid")
 
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_OWE_CONFIG = "/tmp/shuli_test_owe_config.yml"
-SHULI_OWE_LOG = "/tmp/shuli_test_owe_shulid.log"
+SHULI_OWE_CONFIG = run_path("owe-config.yml")
+SHULI_OWE_LOG = run_path("owe-shulid.log")
 CONNECT_TIMEOUT = 15
 
 HOSTAPD_OWE_CONF = f"""

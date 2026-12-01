@@ -17,7 +17,7 @@ import time
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_NIC,
@@ -43,8 +43,8 @@ pytestmark = pytest.mark.skipif(
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_CONFIG = "/tmp/shuli_test_later_config.yml"
-SHULI_LOG = "/tmp/shuli_test_later_shulid.log"
+SHULI_CONFIG = run_path("later-config.yml")
+SHULI_LOG = run_path("later-shulid.log")
 
 # How many backoff retries to observe before starting the AP.  Each step
 # costs ~3 s of scanning plus the backoff sleep (10, 20, 40, 80 s), so

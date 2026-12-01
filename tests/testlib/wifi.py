@@ -7,12 +7,13 @@ import re
 import pytest
 
 from .cmdlib import exec_cmd
+from .env import run_path, unique_name
 from .retry import retry_till_true_or_timeout
 
 HWSIM0_PERM_MAC = "02:00:00:00:00:00"
 HWSIM1_PERM_MAC = "02:00:00:00:01:00"
 
-TEST_NET_NS = "shuli_test"
+TEST_NET_NS = unique_name("shuli-test")
 TEST_WIFI_SSID = "Test-WIFI"
 TEST_WIFI_PSK = "12345678"
 
@@ -25,9 +26,9 @@ IPV4_BLOCK = "192.0.2"
 AP_IP = f"{IPV4_BLOCK}.1"
 STA_IP = f"{IPV4_BLOCK}.10"
 
-HOSTAPD_CONF_PATH = "/tmp/shuli_test_hostapd.conf"
-HOSTAPD_PID_PATH = "/tmp/shuli_test_hostapd.pid"
-DNSMASQ_PID_PATH = "/tmp/shuli_test_dnsmasq.pid"
+HOSTAPD_CONF_PATH = run_path("hostapd.conf")
+HOSTAPD_PID_PATH = run_path("hostapd.pid")
+DNSMASQ_PID_PATH = run_path("dnsmasq.pid")
 
 TIMEOUT_SECS_SIM_WIFI_NICS = 30
 

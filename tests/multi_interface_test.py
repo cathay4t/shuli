@@ -17,7 +17,7 @@ import time
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path, unique_name
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     HWSIM0_PERM_MAC,
@@ -41,7 +41,7 @@ TEST_NIC_1 = "test-wlan0"
 TEST_NIC_2 = "test-wlan1"
 AP_NIC_1 = "wifi_ap"
 AP_NIC_2 = "wifi_ap_2"
-TEST_NS = "shuli_test"
+TEST_NS = unique_name("shuli-test-multi")
 
 TEST_WIFI_SSID_2 = "Test-WIFI-2"
 
@@ -55,12 +55,12 @@ STA2_IP = f"{IPV4_BLOCK_2}.10"
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_CONFIG = "/tmp/shuli_test_multi_config.yml"
-SHULI_LOG = "/tmp/shuli_test_multi_shulid.log"
+SHULI_CONFIG = run_path("multi-config.yml")
+SHULI_LOG = run_path("multi-shulid.log")
 CONNECT_TIMEOUT = 20
 
-HOSTAPD1_PID = "/tmp/shuli_test_multi_hostapd1.pid"
-HOSTAPD2_PID = "/tmp/shuli_test_multi_hostapd2.pid"
+HOSTAPD1_PID = run_path("multi-hostapd1.pid")
+HOSTAPD2_PID = run_path("multi-hostapd2.pid")
 
 HOSTAPD1_CONF = f"""
 interface={AP_NIC_1}
@@ -155,19 +155,19 @@ def two_ap_env():
             f"dev {ap_nic}".split()
         )
 
-    with open("/tmp/shuli_test_multi_hostapd1.conf", "w") as fd:
+    with open(run_path("multi-hostapd1.conf"), "w") as fd:
         fd.write(HOSTAPD1_CONF)
-    with open("/tmp/shuli_test_multi_hostapd2.conf", "w") as fd:
+    with open(run_path("multi-hostapd2.conf"), "w") as fd:
         fd.write(HOSTAPD2_CONF)
     exec_cmd(
         f"ip netns exec {TEST_NS} hostapd -B -dd -t "
-        f"-f /tmp/shuli_test_multi_hostapd1.log "
-        f"-P {HOSTAPD1_PID} /tmp/shuli_test_multi_hostapd1.conf".split()
+        f"-f {run_path('multi-hostapd1.log')} "
+        f"-P {HOSTAPD1_PID} {run_path('multi-hostapd1.conf')}".split()
     )
     exec_cmd(
         f"ip netns exec {TEST_NS} hostapd -B -dd -t "
-        f"-f /tmp/shuli_test_multi_hostapd2.log "
-        f"-P {HOSTAPD2_PID} /tmp/shuli_test_multi_hostapd2.conf".split()
+        f"-f {run_path('multi-hostapd2.log')} "
+        f"-P {HOSTAPD2_PID} {run_path('multi-hostapd2.conf')}".split()
     )
     assert retry_till_true_or_timeout(10, both_aps_up)
     yield

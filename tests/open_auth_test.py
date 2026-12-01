@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_IP,
@@ -33,14 +33,14 @@ pytestmark = pytest.mark.skipif(
 OPEN_SSID = "Test-WIFI-NOPASS"
 STA_IP = f"{IPV4_BLOCK}.10"
 
-HOSTAPD_OPEN_CONF_PATH = "/tmp/shuli_test_hostapd_open.conf"
-HOSTAPD_OPEN_PID_PATH = "/tmp/shuli_test_hostapd_open.pid"
+HOSTAPD_OPEN_CONF_PATH = run_path("hostapd-open.conf")
+HOSTAPD_OPEN_PID_PATH = run_path("hostapd-open.pid")
 
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_OPEN_CONFIG = "/tmp/shuli_test_open_config.yml"
-SHULI_OPEN_LOG = "/tmp/shuli_test_open_shulid.log"
+SHULI_OPEN_CONFIG = run_path("open-config.yml")
+SHULI_OPEN_LOG = run_path("open-shulid.log")
 CONNECT_TIMEOUT = 15
 
 HOSTAPD_OPEN_CONF = f"""

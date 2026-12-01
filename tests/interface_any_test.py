@@ -15,7 +15,7 @@ import subprocess
 import pytest
 
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module
+from .testlib.env import has_kernel_module, run_path
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_IP,
@@ -35,8 +35,8 @@ pytestmark = pytest.mark.skipif(
 SHULI_BIN = (
     f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
 )
-SHULI_CONFIG = "/tmp/shuli_test_any_config.yml"
-SHULI_LOG = "/tmp/shuli_test_any_shulid.log"
+SHULI_CONFIG = run_path("any-config.yml")
+SHULI_LOG = run_path("any-shulid.log")
 CONNECT_TIMEOUT = 15
 # mozim's DHCP has a 30 s timeout; give the lease a margin on top.
 DHCP_TIMEOUT = 40
