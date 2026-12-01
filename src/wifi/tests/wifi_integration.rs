@@ -193,6 +193,19 @@ impl WifiTestEnv {
 
     /// Start the native AP daemon with `config` in the test netns.
     fn start_apd(&mut self, config: &mut ApConfig) {
+        self.start_apd_with_options(
+            config,
+            std::time::Duration::from_secs(10),
+            true,
+        );
+    }
+
+    fn start_apd_with_options(
+        &mut self,
+        config: &mut ApConfig,
+        startup_timeout: std::time::Duration,
+        wait_for_visibility: bool,
+    ) {
         let socket = PathBuf::from("/tmp/shuli_rs_test_apd.sock");
         let config_path = PathBuf::from("/tmp/shuli_rs_test_apd.yml");
         let _ = std::fs::remove_file(&socket);
@@ -252,12 +265,13 @@ impl WifiTestEnv {
                     .map(|bss| bss.ssid.clone())
             })
             .collect();
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + startup_timeout;
         while std::time::Instant::now() < deadline {
             if control_request(&socket, "status").is_ok() {
-                for ssid in &ssids {
-                    wait_for_ssid(ssid);
+                if wait_for_visibility {
+                    for ssid in &ssids {
+                        wait_for_ssid(ssid);
+                    }
                 }
                 return;
             }
@@ -494,6 +508,18 @@ fn open_5ghz_ap_config() -> ApConfig {
     radio.hw_mode = "a".to_string();
     radio.country = Some("CN".to_string());
     radio.ieee80211d = true;
+    config
+}
+
+fn dfs_recovery_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-DFS");
+    let radio = &mut config.radios[0];
+    radio.channel = 52;
+    radio.hw_mode = "a".to_string();
+    radio.band = shuli_ap::RadioBand::Ghz5;
+    radio.country = Some("US".to_string());
+    radio.ieee80211d = true;
+    radio.ieee80211h = true;
     config
 }
 
@@ -1551,6 +1577,64 @@ async fn wifi_client_ap_open_5ghz_country() {
     let info = client.current_bss_info(TEST_NIC).expect("BSS metadata");
     assert_eq!(info.freq_mhz, 5180);
     assert_eq!(info.country_code, Some(*b"CN"));
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_recovers_from_radar_detection() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_recovers_from_radar_detection: test \
+             binary not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let mut ap_config = dfs_recovery_ap_config();
+    let mut env = WifiTestEnv::provision();
+    env.start_apd_with_options(
+        &mut ap_config,
+        std::time::Duration::from_secs(90),
+        false,
+    );
+
+    let phy = get_phy_id_in_netns(TEST_NS, AP_NIC);
+    let radar_path = format!(
+        "/sys/kernel/debug/ieee80211/phy{phy}/hwsim/dfs_simulate_radar"
+    );
+    std::fs::write(&radar_path, b"1\n").unwrap_or_else(|error| {
+        panic!("failed to inject radar through {radar_path}: {error}")
+    });
+
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
+            .unwrap_or_default();
+        if log.contains("DFS recovery completed") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "AP did not recover after the simulated radar event:\n{log}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-DFS", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20)
+        .await
+        .expect("connect after DFS recovery");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    let info = client.current_bss_info(TEST_NIC).expect("BSS metadata");
+    assert_ne!(info.freq_mhz, 5260, "AP stayed on the radar channel");
     ping_ap_via(TEST_NIC);
     client.shutdown().await;
 }
@@ -5607,6 +5691,24 @@ fn get_phy_id(nic: &str) -> String {
         }
     }
     panic!("no wiphy found for {nic}");
+}
+
+fn get_phy_id_in_netns(netns: &str, nic: &str) -> String {
+    let out = std::process::Command::new("ip")
+        .args(["netns", "exec", netns, "iw", "dev", nic, "info"])
+        .output()
+        .expect("iw dev info in netns");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for line in text.lines() {
+        if let Some(pos) = line.find("wiphy ") {
+            return line[pos + 6..].trim().to_string();
+        }
+    }
+    panic!("no wiphy found for {nic} in {netns}:\n{text}");
 }
 
 /// Forced FullMAC `NL80211_CMD_CONNECT` path with the nl80211 control

@@ -23,6 +23,67 @@ const NL80211_ATTR_HT_CAPABILITY: u16 = 31;
 const NL80211_ATTR_VHT_CAPABILITY: u16 = 157;
 const NL80211_ATTR_HE_CAPABILITY: u16 = 269;
 const NL80211_ATTR_EHT_CAPABILITY: u16 = 310;
+const NL80211_ATTR_RADAR_EVENT: u16 = 168;
+const REGULATORY_SETTLE_ATTEMPTS: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RadarEventKind {
+    Detected,
+    CacFinished,
+    CacAborted,
+    NopFinished,
+    PreCacExpired,
+    CacStarted,
+    Other(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RadarEvent {
+    pub(crate) wiphy: Option<u32>,
+    pub(crate) freq: u32,
+    pub(crate) kind: RadarEventKind,
+}
+
+pub(crate) fn radar_event(message: &Nl80211Message) -> Option<RadarEvent> {
+    if message.cmd != Nl80211Command::RadarDetect {
+        return None;
+    }
+    let freq = message.attributes.iter().find_map(|attr| match attr {
+        Nl80211Attr::WiphyFreq(freq) => Some(*freq),
+        _ => None,
+    })?;
+    let wiphy = message.attributes.iter().find_map(|attr| match attr {
+        Nl80211Attr::Wiphy(wiphy) => Some(*wiphy),
+        _ => None,
+    });
+    let kind = message
+        .attributes
+        .iter()
+        .find_map(|attr| match attr {
+            Nl80211Attr::Other(nla)
+                if nla.kind() == NL80211_ATTR_RADAR_EVENT
+                    && nla.value().len() >= 4 =>
+            {
+                Some(u32::from_ne_bytes([
+                    nla.value()[0],
+                    nla.value()[1],
+                    nla.value()[2],
+                    nla.value()[3],
+                ]))
+            }
+            _ => None,
+        })
+        .map(|event| match event {
+            0 => RadarEventKind::Detected,
+            1 => RadarEventKind::CacFinished,
+            2 => RadarEventKind::CacAborted,
+            3 => RadarEventKind::NopFinished,
+            4 => RadarEventKind::PreCacExpired,
+            5 => RadarEventKind::CacStarted,
+            other => RadarEventKind::Other(other),
+        })?;
+    Some(RadarEvent { wiphy, freq, kind })
+}
 
 /// Drain a request stream to its ACK/response.
 pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
@@ -60,7 +121,9 @@ pub(crate) async fn set_regulatory_country(
             ));
         }
     }
-    for _ in 0..40 {
+    // cfg80211 processes regulatory requests asynchronously. Loaded CI hosts
+    // can take several seconds to publish the new country through GET_REG.
+    for _ in 0..REGULATORY_SETTLE_ATTEMPTS {
         if get_regulatory_country(handle).await? == Some(country) {
             return Ok(());
         }
@@ -555,12 +618,14 @@ pub(crate) async fn attach_to_bridge(
 
 #[cfg(test)]
 mod tests {
-    use netlink_packet_core::Nla;
-    use wl_nl80211::Nl80211Attr;
+    use netlink_packet_core::{DefaultNla, Nla};
+    use wl_nl80211::{Nl80211Attr, Nl80211Command, Nl80211Message};
 
     use super::{
-        NL80211_ATTR_ACL_POLICY, NL80211_ATTR_REG_ALPHA2, desired_link_flags,
-        mac_acl_attrs, ptk_attrs, radar_detect_attrs, regulatory_country_attrs,
+        NL80211_ATTR_ACL_POLICY, NL80211_ATTR_RADAR_EVENT,
+        NL80211_ATTR_REG_ALPHA2, RadarEventKind, desired_link_flags,
+        mac_acl_attrs, ptk_attrs, radar_detect_attrs, radar_event,
+        regulatory_country_attrs,
     };
 
     #[test]
@@ -600,6 +665,25 @@ mod tests {
                 Nl80211Attr::CenterFreq1(5290),
             ]
         );
+    }
+
+    #[test]
+    fn radar_event_decodes_detection_frequency() {
+        let message = Nl80211Message {
+            cmd: Nl80211Command::RadarDetect,
+            attributes: vec![
+                Nl80211Attr::Wiphy(3),
+                Nl80211Attr::WiphyFreq(5260),
+                Nl80211Attr::Other(DefaultNla::new(
+                    NL80211_ATTR_RADAR_EVENT,
+                    0u32.to_ne_bytes().to_vec(),
+                )),
+            ],
+        };
+        let event = radar_event(&message).expect("radar event");
+        assert_eq!(event.wiphy, Some(3));
+        assert_eq!(event.freq, 5260);
+        assert_eq!(event.kind, RadarEventKind::Detected);
     }
 
     #[test]

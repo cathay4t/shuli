@@ -169,6 +169,8 @@ struct SaeSession {
 
 struct BssRuntime {
     config: BssConfig,
+    radio: RadioConfig,
+    wiphy: u32,
     iface: String,
     if_index: u32,
     bssid: [u8; 6],
@@ -481,25 +483,12 @@ impl ApDaemon {
                             "nl80211 event stream ended",
                         ));
                     };
-                    let if_index = frame_ifindex(&msg);
-                    if let Some((if_index, mac)) = deleted_station(&msg) {
-                        self.handle_station_delete(if_index, mac).await;
-                    }
                     log::trace!("received nl80211 event: {msg:?}");
-                    if let Some(event) = Nl80211Event::parse(msg) {
-                        // A malformed or rejected frame must only drop the
-                        // frame; tearing the daemon down would let any
-                        // station (or a stray EAPOL frame) take the AP off
-                        // the air.
-                        if let Err(e) =
-                            self.handle_event(event, if_index).await
-                        {
-                            log::warn!("failed to handle nl80211 event: {e}");
+                    if let Err(e) = self.handle_netlink_event(msg).await {
+                        if self.bss.iter().all(|bss| !bss.running) {
+                            return Err(e);
                         }
-                    } else {
-                        log::debug!(
-                            "ignored nl80211 event that could not be parsed"
-                        );
+                        log::warn!("failed to handle nl80211 event: {e}");
                     }
                 }
                 event = self.mgmt_rx.next() => {
@@ -509,21 +498,13 @@ impl ApDaemon {
                             "nl80211 management event stream ended",
                         ));
                     };
-                    let if_index = frame_ifindex(&msg);
-                    if let Some((if_index, mac)) = deleted_station(&msg) {
-                        self.handle_station_delete(if_index, mac).await;
-                    }
                     log::trace!("received management nl80211 event: {msg:?}");
-                    if let Some(event) = Nl80211Event::parse(msg) {
-                        if let Err(e) =
-                            self.handle_event(event, if_index).await
-                        {
-                            log::warn!("failed to handle nl80211 event: {e}");
+                    if let Err(e) = self.handle_netlink_event(msg).await {
+                        if self.bss.iter().all(|bss| !bss.running) {
+                            return Err(e);
                         }
-                    } else {
-                        log::debug!(
-                            "ignored nl80211 management event that could not \
-                             be parsed"
+                        log::warn!(
+                            "failed to handle nl80211 management event: {e}"
                         );
                     }
                 }
@@ -566,6 +547,132 @@ impl ApDaemon {
             }
         }
         self.shutdown().await;
+        Ok(())
+    }
+
+    async fn handle_netlink_event(
+        &mut self,
+        msg: NetlinkMessage<RawGenlMessage>,
+    ) -> Result<(), WifiError> {
+        let if_index = frame_ifindex(&msg);
+        if let Some((if_index, mac)) = deleted_station(&msg) {
+            self.handle_station_delete(if_index, mac).await;
+        }
+        if let Some(radar) = radar_event(&msg) {
+            match radar.kind {
+                nl::RadarEventKind::Detected => {
+                    self.recover_from_radar(radar.wiphy, radar.freq).await?;
+                }
+                kind => {
+                    log::debug!(
+                        "ignored DFS event {kind:?} on {} MHz",
+                        radar.freq
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if let Some(event) = Nl80211Event::parse(msg) {
+            // A malformed or rejected frame must only drop the frame;
+            // tearing the daemon down would let any station (or a stray
+            // EAPOL frame) take the AP off the air.
+            self.handle_event(event, if_index).await
+        } else {
+            log::debug!("ignored nl80211 event that could not be parsed");
+            Ok(())
+        }
+    }
+
+    async fn recover_from_radar(
+        &mut self,
+        wiphy: Option<u32>,
+        freq: u32,
+    ) -> Result<(), WifiError> {
+        let Some(first) = self.bss.iter().position(|bss| {
+            bss.freq == freq
+                && bss.radar
+                && wiphy.is_none_or(|wiphy| bss.wiphy == wiphy)
+        }) else {
+            log::debug!("ignored radar event on unrelated {freq} MHz");
+            return Ok(());
+        };
+        let wiphy = self.bss[first].wiphy;
+        let iface = self.bss[first].iface.clone();
+        let mut radio = self.bss[first].radio.clone();
+        let radio_bsses = self
+            .bss
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bss)| (bss.wiphy == wiphy).then_some(index))
+            .collect::<Vec<_>>();
+
+        log::warn!(
+            "radar detected on {} MHz; restarting wiphy {} on another channel",
+            freq,
+            wiphy
+        );
+        for index in &radio_bsses {
+            if self.bss[*index].running {
+                stop_bss(&mut self.handle, &mut self.bss[*index]).await?;
+            }
+        }
+
+        let selection = phy::select_acs_channel(
+            &mut self.handle,
+            wiphy,
+            &radio,
+            Some(&iface),
+            &[freq],
+        )
+        .await?;
+        radio.channel = selection.channel;
+        if let Some(center_channel) = selection.center_channel {
+            radio.center_channel = Some(center_channel);
+        }
+        let recovered_freq = radio.frequency()?;
+        let capabilities = phy::read_band_capabilities(
+            &mut self.handle,
+            wiphy,
+            recovered_freq,
+        )
+        .await?;
+        let phy_ies = PhyIes::new(&radio, recovered_freq, &capabilities)?;
+        for index in &radio_bsses {
+            let bss = &mut self.bss[*index];
+            bss.radio = radio.clone();
+            bss.channel = selection.channel;
+            bss.freq = recovered_freq;
+            bss.phy_ies = phy_ies.clone();
+            bss.radar = capabilities.frequency.radar;
+            bss.dfs_cac_time_ms = capabilities.frequency.dfs_cac_time_ms;
+        }
+        if radio.ieee80211h && capabilities.frequency.radar {
+            let bss = &self.bss[first];
+            nl::start_radar_detect(
+                &mut self.handle,
+                bss.if_index,
+                recovered_freq,
+                phy_ies
+                    .channel_width()
+                    .unwrap_or(Nl80211ChannelWidth::Mhz(20)),
+                phy_ies.center_frequency_mhz().unwrap_or(recovered_freq),
+            )
+            .await?;
+            nl::wait_dfs_available(
+                &mut self.handle,
+                recovered_freq,
+                capabilities.frequency.dfs_cac_time_ms,
+            )
+            .await?;
+        }
+        for index in &radio_bsses {
+            start_bss(&mut self.handle, &mut self.bss[*index]).await?;
+        }
+        log::warn!(
+            "DFS recovery completed on {} MHz (channel {})",
+            recovered_freq,
+            selection.channel
+        );
         Ok(())
     }
 
@@ -3066,6 +3173,16 @@ fn assoc_pmkid(assoc_ies: &[u8]) -> Option<[u8; 16]> {
     wl_nl80211::rsne_first_pmkid(rsne)
 }
 
+fn radar_event(
+    message: &NetlinkMessage<RawGenlMessage>,
+) -> Option<nl::RadarEvent> {
+    let NetlinkPayload::InnerMessage(raw) = &message.payload else {
+        return None;
+    };
+    let message = raw.parse_into_genlmsg::<Nl80211Message>().ok()?;
+    nl::radar_event(&message.payload)
+}
+
 /// Interface index of an `NL80211_CMD_FRAME` event, so broadcast probe
 /// requests can be attributed to the BSS that received them.
 fn frame_ifindex(msg: &NetlinkMessage<RawGenlMessage>) -> Option<u32> {
@@ -3421,6 +3538,8 @@ async fn prepare_bsses(
         };
         bsses.push(BssRuntime {
             config: runtime_config,
+            radio: radio.clone(),
+            wiphy: rt.wiphy,
             iface,
             if_index,
             bssid,
@@ -3809,8 +3928,11 @@ async fn stop_bss(
     nl::drain(handle.stop_ap(attrs).execute().await).await?;
     bss.running = false;
     bss.group_rekey_at = None;
+    bss.next_aid = 1;
     bss.stations.clear();
     bss.sa_queries.clear();
+    bss.sae_sessions.clear();
+    bss.ft_sessions.clear();
     log::info!("stopped BSS {}", bss.iface);
     Ok(())
 }
