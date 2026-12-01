@@ -2,9 +2,10 @@
 
 //! Small nl80211/netdev helpers used by the AP runtime.
 
-use std::ffi::CString;
+use std::{ffi::CString, path::Path, time::Duration};
 
 use futures_util::{TryStream, TryStreamExt};
+use genetlink::RawGenlMessage;
 use netlink_packet_core::{
     DefaultNla, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Nla,
 };
@@ -13,8 +14,8 @@ use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
     Nl80211Attr, Nl80211AttrsBuilder, Nl80211BandInfo, Nl80211ChannelWidth,
     Nl80211Command, Nl80211Error, Nl80211Features, Nl80211FrequencyInfo,
-    Nl80211Handle, Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
-    Nl80211RegisterFrame,
+    Nl80211Handle, Nl80211InterfaceType, Nl80211Message, Nl80211MulticastGroup,
+    Nl80211NewInterface, Nl80211RegisterFrame,
 };
 
 const NL80211_ATTR_REG_ALPHA2: u16 = 33;
@@ -24,7 +25,12 @@ const NL80211_ATTR_VHT_CAPABILITY: u16 = 157;
 const NL80211_ATTR_HE_CAPABILITY: u16 = 269;
 const NL80211_ATTR_EHT_CAPABILITY: u16 = 310;
 const NL80211_ATTR_RADAR_EVENT: u16 = 168;
-const REGULATORY_SETTLE_ATTEMPTS: usize = 200;
+const REGULATORY_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+const REGULATORY_DB_PATHS: [&str; 3] = [
+    "/lib/firmware/regulatory.db",
+    "/usr/lib/firmware/regulatory.db",
+    "/usr/local/lib/firmware/regulatory.db",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RadarEventKind {
@@ -101,6 +107,23 @@ pub(crate) async fn set_regulatory_country(
     handle: &mut Nl80211Handle,
     country: [u8; 2],
 ) -> Result<(), WifiError> {
+    if get_regulatory_country(handle).await? == Some(country) {
+        return Ok(());
+    }
+    // Subscribe before sending the request so the kernel's asynchronous
+    // regulatory change event cannot be missed.
+    let (connection, _event_handle, mut events) =
+        wl_nl80211::new_multicast_connection(&[
+            Nl80211MulticastGroup::Regulatory,
+        ])
+        .map_err(|e| {
+            WifiError::new(
+                ErrorKind::Nl80211,
+                format!("failed to subscribe to regulatory events: {e}"),
+            )
+        })?;
+    tokio::spawn(connection);
+
     let mut message =
         NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
             cmd: Nl80211Command::ReqSetReg,
@@ -121,21 +144,71 @@ pub(crate) async fn set_regulatory_country(
             ));
         }
     }
-    // cfg80211 processes regulatory requests asynchronously. Loaded CI hosts
-    // can take several seconds to publish the new country through GET_REG.
-    for _ in 0..REGULATORY_SETTLE_ATTEMPTS {
+
+    let deadline = tokio::time::Instant::now() + REGULATORY_SETTLE_TIMEOUT;
+    loop {
         if get_regulatory_country(handle).await? == Some(country) {
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        match tokio::time::timeout(deadline - now, events.recv()).await {
+            Ok(Ok((message, _))) => {
+                if !is_regulatory_event(&message) {
+                    continue;
+                }
+            }
+            Ok(Err(_)) | Err(_) => break,
+        }
     }
+    let current = get_regulatory_country(handle).await?;
     Err(WifiError::new(
         ErrorKind::Nl80211,
-        format!(
-            "regulatory country {} did not become active",
-            String::from_utf8_lossy(&country)
-        ),
+        regulatory_country_error(country, current, regulatory_db_missing()),
     ))
+}
+
+fn is_regulatory_event(message: &NetlinkMessage<RawGenlMessage>) -> bool {
+    matches!(
+        &message.payload,
+        NetlinkPayload::InnerMessage(genl)
+            if genl.header.cmd == u8::from(Nl80211Command::RegChange)
+                || genl.header.cmd
+                    == u8::from(Nl80211Command::WiphyRegChange)
+    )
+}
+
+fn regulatory_db_missing() -> bool {
+    REGULATORY_DB_PATHS
+        .iter()
+        .all(|path| !Path::new(path).exists())
+}
+
+fn regulatory_country_error(
+    country: [u8; 2],
+    current: Option<[u8; 2]>,
+    db_missing: bool,
+) -> String {
+    let country = String::from_utf8_lossy(&country);
+    let mut message =
+        format!("regulatory country {country} did not become active");
+    if db_missing {
+        message.push_str(
+            "; wireless-regdb is not installed: no regulatory.db found under              /lib/firmware or /usr/lib/firmware",
+        );
+    } else if current.is_none() || current == Some(*b"00") {
+        message.push_str(
+            "; the kernel regulatory domain is still unset (country 00),              check dmesg for regulatory database loading errors",
+        );
+    } else if let Some(current) = current {
+        message.push_str(&format!(
+            "; the kernel reports country {} instead",
+            String::from_utf8_lossy(&current)
+        ));
+    }
+    message
 }
 
 /// Start DFS channel availability check on an interface.
@@ -625,7 +698,7 @@ mod tests {
         NL80211_ATTR_ACL_POLICY, NL80211_ATTR_RADAR_EVENT,
         NL80211_ATTR_REG_ALPHA2, RadarEventKind, desired_link_flags,
         mac_acl_attrs, ptk_attrs, radar_detect_attrs, radar_event,
-        regulatory_country_attrs,
+        regulatory_country_attrs, regulatory_country_error,
     };
 
     #[test]
@@ -645,6 +718,18 @@ mod tests {
         };
         assert_eq!(nla.kind(), NL80211_ATTR_REG_ALPHA2);
         assert_eq!(nla.value(), b"CN");
+    }
+
+    #[test]
+    fn regulatory_failure_reports_a_missing_database() {
+        let error = regulatory_country_error(*b"CN", Some(*b"00"), true);
+        assert!(error.contains("wireless-regdb is not installed"));
+
+        let error = regulatory_country_error(*b"CN", None, false);
+        assert!(error.contains("still unset (country 00)"));
+
+        let error = regulatory_country_error(*b"CN", Some(*b"US"), false);
+        assert!(error.contains("kernel reports country US instead"));
     }
 
     #[test]
