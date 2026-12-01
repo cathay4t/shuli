@@ -114,10 +114,6 @@ struct WifiTestEnv {
     apd_child: Option<Child>,
     apd_socket: Option<PathBuf>,
     apd_config: Option<PathBuf>,
-    /// Extra hwsim interfaces in the default netns (the radios beyond
-    /// the STA/AP pair). `Drop` deletes them so `modprobe -r` can
-    /// unload the module.
-    extra_nics: Vec<String>,
 }
 
 impl WifiTestEnv {
@@ -134,28 +130,26 @@ impl WifiTestEnv {
             "WifiTestEnv supports 2 or 3 hwsim radios, got {radios}"
         );
         // Pre-clean leftovers from a previous crashed run.
-        sh_allow_fail("modprobe -r mac80211_hwsim");
-        sh_allow_fail(&format!("ip netns del {TEST_NS}"));
+        reset_hwsim();
 
         sh_ok(&format!("ip netns add {TEST_NS}"));
         sh_ok(&format!("modprobe mac80211_hwsim radios={radios}"));
         std::thread::sleep(std::time::Duration::from_secs(2));
 
-        let nic0 = find_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0");
-        let nic1 = find_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1");
+        let nic0 = wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0");
+        let nic1 = wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1");
         if nic0 != TEST_NIC {
             sh_ok(&format!("ip link set {nic0} name {TEST_NIC}"));
         }
         if nic1 != AP_NIC {
             sh_ok(&format!("ip link set {nic1} name {AP_NIC}"));
         }
-        let mut extra_nics = Vec::new();
         if radios >= 3 {
-            let nic2 = find_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2");
+            let nic2 =
+                wait_for_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2");
             if nic2 != TEST_NIC2 {
                 sh_ok(&format!("ip link set {nic2} name {TEST_NIC2}"));
             }
-            extra_nics.push(TEST_NIC2.to_string());
         }
 
         let phy = get_phy_id(AP_NIC);
@@ -170,7 +164,6 @@ impl WifiTestEnv {
             apd_child: None,
             apd_socket: None,
             apd_config: None,
-            extra_nics,
         }
     }
 
@@ -295,15 +288,7 @@ impl Drop for WifiTestEnv {
         if let Some(ref path) = self.apd_config {
             let _ = std::fs::remove_file(path);
         }
-        sh_allow_fail(&format!("ip netns del {TEST_NS}"));
-        // The STA radio stays in the default netns and would pin the module
-        // (rmmod fails with "resource busy" while it exists), so remove it
-        // before unloading.
-        for nic in &self.extra_nics {
-            sh_allow_fail(&format!("ip link del {nic}"));
-        }
-        sh_allow_fail(&format!("ip link del {TEST_NIC}"));
-        sh_allow_fail("modprobe -r mac80211_hwsim");
+        cleanup_hwsim();
     }
 }
 
@@ -5341,17 +5326,17 @@ impl TwoApEnv {
     }
 
     fn provision_inner(open_ap2: bool) -> (Self, String, String) {
-        sh_allow_fail("modprobe -r mac80211_hwsim");
-        sh_allow_fail(&format!("ip netns del {TEST_NS}"));
+        reset_hwsim();
         sh_ok(&format!("ip netns add {TEST_NS}"));
         sh_ok("modprobe mac80211_hwsim radios=3");
         std::thread::sleep(std::time::Duration::from_secs(2));
 
-        let nic0 = find_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0 (STA)");
+        let nic0 =
+            wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0 (STA)");
         let nic1 =
-            find_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1 (AP 1)");
+            wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1 (AP 1)");
         let nic2 =
-            find_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2 (AP 2)");
+            wait_for_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2 (AP 2)");
         if nic0 != TEST_NIC {
             sh_ok(&format!("ip link set {nic0} name {TEST_NIC}"));
         }
@@ -5469,9 +5454,7 @@ impl Drop for TwoApEnv {
         }
         let _ = std::fs::remove_file(&self.socket);
         let _ = std::fs::remove_file(&self.config);
-        sh_allow_fail(&format!("ip netns del {TEST_NS}"));
-        sh_allow_fail(&format!("ip link del {TEST_NIC}"));
-        sh_allow_fail("modprobe -r mac80211_hwsim");
+        cleanup_hwsim();
     }
 }
 
@@ -5697,6 +5680,41 @@ fn sh_allow_fail(cmd: &str) {
         .output();
 }
 
+/// Remove every resource that can keep `mac80211_hwsim` loaded.
+fn remove_hwsim_environment() {
+    sh_allow_fail(&format!("ip netns del {TEST_NS}"));
+    for name in [TEST_NIC, TEST_NIC2, AP_NIC, AP_NIC2] {
+        sh_allow_fail(&format!("ip link del {name}"));
+    }
+    for mac in [HWSIM0_PERM_MAC, HWSIM1_PERM_MAC, HWSIM2_PERM_MAC] {
+        if let Some(name) = find_nic_by_mac(mac) {
+            sh_allow_fail(&format!("ip link del {name}"));
+        }
+    }
+}
+
+/// Best-effort teardown used by `Drop`; it must never panic during unwind.
+fn cleanup_hwsim() {
+    remove_hwsim_environment();
+    sh_allow_fail("modprobe -r mac80211_hwsim");
+}
+
+/// Deterministic pre-test reset. A failed unload is a hard environment error:
+/// continuing would silently reuse stale radios and interface state.
+fn reset_hwsim() {
+    remove_hwsim_environment();
+    sh_ok("modprobe -r mac80211_hwsim");
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::path::Path::new("/sys/module/mac80211_hwsim").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "mac80211_hwsim remained loaded after teardown"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 fn find_nic_by_mac(mac: &str) -> Option<String> {
     let out = std::process::Command::new("ip")
         .args(["-j", "link", "show"])
@@ -5713,6 +5731,20 @@ fn find_nic_by_mac(mac: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn wait_for_nic_by_mac(mac: &str) -> Option<String> {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(name) = find_nic_by_mac(mac) {
+            return Some(name);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 fn get_phy_id(nic: &str) -> String {
