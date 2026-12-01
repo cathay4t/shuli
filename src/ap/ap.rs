@@ -323,9 +323,18 @@ impl ApDaemon {
             log::debug!("resolved wiphy {wiphy}");
             let selected_radio = if radio.acs {
                 let mut selected = radio.clone();
-                selected.channel =
-                    phy::select_acs_channel(&mut handle, wiphy, &selected)
-                        .await?;
+                let selection = phy::select_acs_channel(
+                    &mut handle,
+                    wiphy,
+                    &selected,
+                    selected.interface.as_deref(),
+                    &[],
+                )
+                .await?;
+                selected.channel = selection.channel;
+                if let Some(center_channel) = selection.center_channel {
+                    selected.center_channel = Some(center_channel);
+                }
                 log::info!(
                     "ACS selected channel {} on wiphy {}",
                     selected.channel,

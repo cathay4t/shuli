@@ -97,7 +97,8 @@ pub struct RadioConfig {
     /// Reject associations from stations without EHT capabilities.
     #[serde(default)]
     pub require_eht: bool,
-    /// Automatically select the first usable channel in the configured band.
+    /// Automatically select a usable channel in the configured band, ranked
+    /// by survey interference when survey data is available.
     #[serde(default)]
     pub acs: bool,
     /// Enable DFS channel availability checks.

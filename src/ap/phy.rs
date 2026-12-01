@@ -2,6 +2,8 @@
 
 //! Per-wiphy PHY capability discovery and management IE construction.
 
+use std::collections::HashMap;
+
 use futures_util::TryStreamExt;
 use netlink_packet_core::Emitable;
 use shuli_core::{ErrorKind, WifiError};
@@ -12,7 +14,8 @@ use wl_nl80211::{
     Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211VhtCapInfo,
     Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo,
     Nl80211BandType, Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
-    Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211IfType,
+    Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211IfType, Nl80211Survey,
+    Nl80211SurveyInfo,
 };
 
 use crate::{
@@ -154,6 +157,7 @@ pub(crate) struct FrequencyCapability {
     pub(crate) no_eht: bool,
     pub(crate) no_20mhz: bool,
     pub(crate) dfs_cac_time_ms: u32,
+    pub(crate) dfs_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -488,12 +492,40 @@ impl PhyIes {
     }
 }
 
-/// Read the selected frequency's HT capabilities and regulatory flags.
+/// A selected ACS primary channel and the center channel needed by wide
+/// operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AcsSelection {
+    pub(crate) channel: u32,
+    pub(crate) center_channel: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AcsCandidate {
+    channel: u32,
+    freq: u32,
+    center_channel: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SurveySample {
+    freq: u32,
+    active_time: u64,
+    busy_time: Option<u64>,
+    extension_busy_time: Option<u64>,
+    time_rx: Option<u64>,
+    time_tx: Option<u64>,
+    noise: Option<i8>,
+}
+
+/// Select an ACS channel using available per-channel survey data.
 pub(crate) async fn select_acs_channel(
     handle: &mut Nl80211Handle,
     wiphy: u32,
     radio: &RadioConfig,
-) -> Result<u32, WifiError> {
+    interface: Option<&str>,
+    excluded_freqs: &[u32],
+) -> Result<AcsSelection, WifiError> {
     let target_kind = match radio.band {
         RadioBand::Ghz2 => Nl80211BandType::Band2GHz,
         RadioBand::Ghz5 => Nl80211BandType::Band5GHz,
@@ -525,7 +557,7 @@ pub(crate) async fn select_acs_channel(
         }
     }
 
-    let mut selected: Option<u32> = None;
+    let mut candidates = Vec::new();
     for band in bands.iter().filter(|band| band.kind == target_kind) {
         for info in &band.info {
             let Nl80211BandInfo::Freqs(entries) = info else {
@@ -546,7 +578,9 @@ pub(crate) async fn select_acs_channel(
                 }
                 if flags.disabled
                     || flags.no_ir
+                    || flags.dfs_unavailable
                     || (flags.radar && !radio.ieee80211h)
+                    || excluded_freqs.contains(&freq)
                 {
                     continue;
                 }
@@ -568,21 +602,221 @@ pub(crate) async fn select_acs_channel(
                 let Some(channel) = frequency_channel(freq, target_kind) else {
                     continue;
                 };
-                selected = Some(
-                    selected.map_or(channel, |current| current.min(channel)),
+                let center_channel = acs_center_channel(
+                    channel,
+                    target_kind,
+                    radio.channel_width,
                 );
+                if radio.channel_width == ChannelWidth::Mhz80
+                    && center_channel.is_none()
+                {
+                    continue;
+                }
+                candidates.push(AcsCandidate {
+                    channel,
+                    freq,
+                    center_channel,
+                });
             }
         }
     }
-    selected.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::NoSupport,
-            format!(
-                "ACS found no usable channel in {:?} for {:?}",
-                target_kind, radio.channel_width
-            ),
-        )
+    let surveys = match interface {
+        Some(interface) if nl::interface_exists(interface) => {
+            match survey_interference(handle, interface).await {
+                Ok(surveys) => surveys,
+                Err(error) => {
+                    log::warn!(
+                        "ACS survey unavailable on {interface}; falling back \
+                         to channel order: {error}"
+                    );
+                    HashMap::new()
+                }
+            }
+        }
+        _ => HashMap::new(),
+    };
+    let selected =
+        preferred_acs_candidate(&candidates, &surveys).ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::NoSupport,
+                format!(
+                    "ACS found no usable channel in {:?} for {:?}",
+                    target_kind, radio.channel_width
+                ),
+            )
+        })?;
+    if let Some(factor) = surveys.get(&selected.freq) {
+        log::debug!(
+            "ACS selected channel {} interference factor {factor:.6}",
+            selected.channel
+        );
+    } else if !surveys.is_empty() {
+        log::debug!(
+            "ACS selected channel {} from channel order; no survey data was \
+             available for it",
+            selected.channel
+        );
+    } else {
+        log::debug!(
+            "ACS selected channel {} from channel order; survey data was \
+             unavailable",
+            selected.channel
+        );
+    }
+    Ok(AcsSelection {
+        channel: selected.channel,
+        center_channel: selected.center_channel,
     })
+}
+
+fn preferred_acs_candidate(
+    candidates: &[AcsCandidate],
+    surveys: &HashMap<u32, f64>,
+) -> Option<AcsCandidate> {
+    candidates
+        .iter()
+        .filter_map(|candidate| {
+            surveys
+                .get(&candidate.freq)
+                .map(|factor| (*candidate, *factor))
+        })
+        .min_by(|(left, left_factor), (right, right_factor)| {
+            left_factor
+                .total_cmp(right_factor)
+                .then_with(|| left.channel.cmp(&right.channel))
+        })
+        .map(|(candidate, _)| candidate)
+        .or_else(|| {
+            candidates
+                .iter()
+                .min_by_key(|candidate| candidate.channel)
+                .copied()
+        })
+}
+
+async fn survey_interference(
+    handle: &mut Nl80211Handle,
+    interface: &str,
+) -> Result<HashMap<u32, f64>, WifiError> {
+    let if_index = nl::if_index(interface)?;
+    let mut dump = handle
+        .survey()
+        .dump(Nl80211Survey::new(if_index).radio(false).build())
+        .execute()
+        .await;
+    let mut samples = Vec::new();
+    while let Some(message) = dump.try_next().await? {
+        if message.payload.cmd != Nl80211Command::NewSurveyResults {
+            continue;
+        }
+        for attr in &message.payload.attributes {
+            let Nl80211Attr::SurveyInfo(info) = attr else {
+                continue;
+            };
+            if let Some(sample) = parse_survey_sample(info) {
+                samples.push(sample);
+            }
+        }
+    }
+    let lowest_noise = samples
+        .iter()
+        .filter_map(|sample| sample.noise)
+        .min()
+        .unwrap_or(0);
+    let mut totals = HashMap::<u32, (f64, usize)>::new();
+    for sample in samples {
+        let Some(factor) = survey_interference_factor(&sample, lowest_noise)
+        else {
+            continue;
+        };
+        let total = totals.entry(sample.freq).or_default();
+        total.0 += factor;
+        total.1 += 1;
+    }
+    Ok(totals
+        .into_iter()
+        .map(|(freq, (total, count))| (freq, total / count as f64))
+        .collect())
+}
+
+fn parse_survey_sample(info: &[Nl80211SurveyInfo]) -> Option<SurveySample> {
+    let mut sample = SurveySample {
+        freq: 0,
+        active_time: 0,
+        busy_time: None,
+        extension_busy_time: None,
+        time_rx: None,
+        time_tx: None,
+        noise: None,
+    };
+    for value in info {
+        match value {
+            Nl80211SurveyInfo::Frequency(freq) => sample.freq = *freq,
+            Nl80211SurveyInfo::ActiveTime(time) => sample.active_time = *time,
+            Nl80211SurveyInfo::BusyTime(time) => sample.busy_time = Some(*time),
+            Nl80211SurveyInfo::ExtensionBusyTime(time) => {
+                sample.extension_busy_time = Some(*time);
+            }
+            Nl80211SurveyInfo::TimeRx(time) => sample.time_rx = Some(*time),
+            Nl80211SurveyInfo::TimeTx(time) => sample.time_tx = Some(*time),
+            Nl80211SurveyInfo::Noise(noise) => sample.noise = Some(*noise),
+            _ => {}
+        }
+    }
+    (sample.freq != 0).then_some(sample)
+}
+
+fn survey_interference_factor(
+    sample: &SurveySample,
+    lowest_noise: i8,
+) -> Option<f64> {
+    let noise = sample.noise?;
+    let mut busy = sample.busy_time.or(sample.time_rx)?;
+    if let Some(extension) = sample.extension_busy_time {
+        busy = busy.saturating_add(extension);
+    }
+    let mut total = sample.active_time;
+    if let Some(tx) = sample.time_tx {
+        busy = busy.saturating_sub(tx);
+        total = total.saturating_sub(tx);
+    }
+    let busy_fraction = if total == 0 {
+        0.0
+    } else {
+        busy as f64 / total as f64
+    };
+    let noise_floor = 10f64.powf(f64::from(noise) / 5.0);
+    let noise_power = 10f64.powf(f64::from(noise) / 10.0);
+    let lowest_noise_power = 10f64.powf(f64::from(lowest_noise) / 10.0);
+    let noise_penalty = 2f64.powf(noise_power - lowest_noise_power);
+    Some(noise_floor + busy_fraction * noise_penalty)
+}
+
+fn acs_center_channel(
+    channel: u32,
+    band: Nl80211BandType,
+    width: ChannelWidth,
+) -> Option<u32> {
+    if width != ChannelWidth::Mhz80 {
+        return None;
+    }
+    match band {
+        Nl80211BandType::Band5GHz => match channel {
+            36..=48 => Some(42),
+            52..=64 => Some(58),
+            100..=112 => Some(106),
+            116..=128 => Some(122),
+            132..=144 => Some(138),
+            149..=161 => Some(155),
+            _ => None,
+        },
+        Nl80211BandType::Band6GHz => {
+            let first = ((channel.saturating_sub(1)) / 16) * 16 + 1;
+            let center = first + 6;
+            (center <= 233).then_some(center)
+        }
+        _ => None,
+    }
 }
 
 fn frequency_channel(freq: u32, band: Nl80211BandType) -> Option<u32> {
@@ -911,6 +1145,9 @@ fn apply_frequency_flag(
         Nl80211FrequencyInfo::DfsCacTime(value) => {
             capability.dfs_cac_time_ms = capability.dfs_cac_time_ms.max(*value);
         }
+        Nl80211FrequencyInfo::DfsState(state) if u32::from(state) == 1 => {
+            capability.dfs_unavailable = true;
+        }
         _ => {}
     }
 }
@@ -1005,6 +1242,105 @@ mod tests {
         };
         let error = PhyIes::new(&radio, 5260, &capabilities).unwrap_err();
         assert!(error.msg.contains("ieee80211h"));
+    }
+
+    #[test]
+    fn unavailable_dfs_state_is_decoded() {
+        let mut capabilities = FrequencyCapability::default();
+        apply_frequency_flag(
+            &mut capabilities,
+            &Nl80211FrequencyInfo::DfsState(1.into()),
+        );
+        assert!(capabilities.dfs_unavailable);
+    }
+
+    #[test]
+    fn acs_survey_ranking_prefers_a_quiet_channel() {
+        let candidates = [
+            AcsCandidate {
+                channel: 36,
+                freq: 5180,
+                center_channel: Some(42),
+            },
+            AcsCandidate {
+                channel: 40,
+                freq: 5200,
+                center_channel: Some(42),
+            },
+        ];
+        let surveys = HashMap::from([(5180, 0.75), (5200, 0.1)]);
+        let selected = preferred_acs_candidate(&candidates, &surveys).unwrap();
+        assert_eq!(selected.channel, 40);
+    }
+
+    #[test]
+    fn acs_without_survey_data_keeps_the_lowest_usable_channel() {
+        let candidates = [
+            AcsCandidate {
+                channel: 40,
+                freq: 5200,
+                center_channel: Some(42),
+            },
+            AcsCandidate {
+                channel: 36,
+                freq: 5180,
+                center_channel: Some(42),
+            },
+        ];
+        let selected =
+            preferred_acs_candidate(&candidates, &HashMap::new()).unwrap();
+        assert_eq!(selected.channel, 36);
+    }
+
+    #[test]
+    fn acs_survey_factor_ignores_our_own_transmit_time() {
+        let sample = SurveySample {
+            freq: 5180,
+            active_time: 1000,
+            busy_time: Some(800),
+            extension_busy_time: None,
+            time_rx: None,
+            time_tx: Some(600),
+            noise: Some(-95),
+        };
+        let factor = survey_interference_factor(&sample, -95).unwrap();
+        assert!((factor - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn acs_center_channel_tracks_the_selected_primary_group() {
+        assert_eq!(
+            acs_center_channel(
+                36,
+                Nl80211BandType::Band5GHz,
+                ChannelWidth::Mhz80
+            ),
+            Some(42)
+        );
+        assert_eq!(
+            acs_center_channel(
+                48,
+                Nl80211BandType::Band5GHz,
+                ChannelWidth::Mhz80
+            ),
+            Some(42)
+        );
+        assert_eq!(
+            acs_center_channel(
+                52,
+                Nl80211BandType::Band5GHz,
+                ChannelWidth::Mhz80
+            ),
+            Some(58)
+        );
+        assert_eq!(
+            acs_center_channel(
+                165,
+                Nl80211BandType::Band5GHz,
+                ChannelWidth::Mhz80
+            ),
+            None
+        );
     }
 
     #[test]
