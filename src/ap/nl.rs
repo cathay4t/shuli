@@ -451,7 +451,7 @@ mod tests {
 
     use super::{
         NL80211_ATTR_ACL_POLICY, NL80211_ATTR_REG_ALPHA2, desired_link_flags,
-        mac_acl_attrs, regulatory_country_attrs,
+        mac_acl_attrs, ptk_attrs, regulatory_country_attrs,
     };
 
     #[test]
@@ -491,6 +491,19 @@ mod tests {
             panic!("expected ACL policy attribute");
         };
         assert_eq!(policy.value(), &1u32.to_le_bytes());
+    }
+
+    #[test]
+    fn pairwise_key_is_the_default_unicast_key() {
+        let attrs = ptk_attrs(7, [0x02, 0, 0, 0, 0, 9], &[0x42; 16]);
+        let Some(Nl80211Attr::Key(key)) =
+            attrs.iter().find(|attr| matches!(attr, Nl80211Attr::Key(_)))
+        else {
+            panic!("expected nested key attributes");
+        };
+        assert!(key.contains(&wl_nl80211::Nl80211KeyAttr::DefaultTypes(
+            vec![wl_nl80211::Nl80211KeyDefaultType::Unicast],
+        )));
     }
 }
 
@@ -697,9 +710,14 @@ pub(crate) async fn install_ptk(
     mac: [u8; 6],
     tk: &[u8],
 ) -> Result<(), WifiError> {
-    let attrs =
-        wl_nl80211::Nl80211Key::new_ptk(if_index, mac, tk.to_vec()).build();
+    let attrs = ptk_attrs(if_index, mac, tk);
     drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+fn ptk_attrs(if_index: u32, mac: [u8; 6], tk: &[u8]) -> Vec<Nl80211Attr> {
+    wl_nl80211::Nl80211Key::new_ptk(if_index, mac, tk.to_vec())
+        .default_types(vec![wl_nl80211::Nl80211KeyDefaultType::Unicast])
+        .build()
 }
 
 /// Install the group temporal key (GTK).
