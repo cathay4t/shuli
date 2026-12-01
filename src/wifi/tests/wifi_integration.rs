@@ -3070,6 +3070,63 @@ async fn wifi_client_sae_pmksa_reconnect() {
     client.shutdown().await;
 }
 
+/// FT-SAE caches its PMKSA under the FT-SAE AKM. A same-BSS reconnect
+/// must hit that cache instead of falling back to a full SAE exchange.
+#[tokio::test]
+async fn wifi_client_ft_sae_pmksa_reconnect() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ft_sae_pmksa_reconnect: test binary not \
+             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
+             plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-FT", Some("12345678"));
+    config.networks[0].bssid = Some([0x02, 0, 0, 0, 1, 0]);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    assert!(
+        client
+            .ifaces
+            .values_mut()
+            .next()
+            .unwrap()
+            .auth
+            .method
+            .is_some(),
+        "first connect must run full SAE"
+    );
+    drain_pending_events(&mut client).await;
+
+    let sta_mac = client
+        .ifaces
+        .values_mut()
+        .next()
+        .unwrap()
+        .core
+        .nl
+        .mac
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    ap_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
+    run_until_connected(&mut client, 40).await.expect("reconnect");
+    run_until_ap_count(&mut client, "pmksa_hits", 1).await;
+    client.shutdown().await;
+}
+
 /// Repro for the early-Message-1 race: the AP sends 4-way Message 1
 /// immediately after its (re)association response, but the nl80211
 /// control port still rejects EAPOL with -ENOTCONN until cfg80211 has
