@@ -86,12 +86,13 @@ fn force_fullmac(config: &mut WifiConfig, control_port: ControlPortMode) {
     });
 }
 
-/// Initialise `env_logger` once per test process when `RUST_LOG` is set.
-/// Defaults to `trace` so the full client flow is captured and printed by
-/// the test harness when a test fails.
+/// Initialise `env_logger` once per test process.
+///
+/// Default to `info`; set `RUST_LOG=trace` explicitly when debugging a
+/// failing test. Full nl80211 tracing drowns useful output otherwise.
 pub fn init_logger() {
     let _ = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("trace"),
+        env_logger::Env::default().default_filter_or("info"),
     )
     .try_init();
 }
@@ -114,6 +115,7 @@ struct WifiTestEnv {
     apd_child: Option<Child>,
     apd_socket: Option<PathBuf>,
     apd_config: Option<PathBuf>,
+    original_country: Option<String>,
 }
 
 impl WifiTestEnv {
@@ -129,6 +131,7 @@ impl WifiTestEnv {
             (2..=3).contains(&radios),
             "WifiTestEnv supports 2 or 3 hwsim radios, got {radios}"
         );
+        let original_country = host_regulatory_country();
         // Pre-clean leftovers from a previous crashed run.
         reset_hwsim();
 
@@ -164,6 +167,7 @@ impl WifiTestEnv {
             apd_child: None,
             apd_socket: None,
             apd_config: None,
+            original_country,
         }
     }
 
@@ -289,6 +293,7 @@ impl Drop for WifiTestEnv {
             let _ = std::fs::remove_file(path);
         }
         cleanup_hwsim();
+        restore_host_regulatory_country(self.original_country.as_deref());
     }
 }
 
@@ -5352,6 +5357,7 @@ struct TwoApEnv {
     child: Option<Child>,
     socket: PathBuf,
     config: PathBuf,
+    original_country: Option<String>,
 }
 
 impl TwoApEnv {
@@ -5367,6 +5373,7 @@ impl TwoApEnv {
     }
 
     fn provision_inner(open_ap2: bool) -> (Self, String, String) {
+        let original_country = host_regulatory_country();
         reset_hwsim();
         sh_ok(&format!("ip netns add {TEST_NS}"));
         sh_ok("modprobe mac80211_hwsim radios=3");
@@ -5461,6 +5468,7 @@ impl TwoApEnv {
             child: Some(child),
             socket,
             config: config_path,
+            original_country,
         };
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -5496,6 +5504,7 @@ impl Drop for TwoApEnv {
         let _ = std::fs::remove_file(&self.socket);
         let _ = std::fs::remove_file(&self.config);
         cleanup_hwsim();
+        restore_host_regulatory_country(self.original_country.as_deref());
     }
 }
 
@@ -5738,6 +5747,26 @@ fn remove_hwsim_environment() {
 fn cleanup_hwsim() {
     remove_hwsim_environment();
     sh_allow_fail("modprobe -r mac80211_hwsim");
+}
+
+/// Current global regulatory country, if the kernel reports one.
+fn host_regulatory_country() -> Option<String> {
+    let output = Command::new("iw").args(["reg", "get"]).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("country ")?;
+        let code = rest.get(..2)?;
+        code.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            .then(|| code.to_string())
+    })
+}
+
+fn restore_host_regulatory_country(country: Option<&str>) {
+    let Some(country) = country else {
+        return;
+    };
+    sh_allow_fail(&format!("iw reg set {country}"));
 }
 
 /// Deterministic pre-test reset. A failed unload is a hard environment error:
