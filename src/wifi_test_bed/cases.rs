@@ -29,6 +29,8 @@ pub(crate) struct Case {
     pub require_he: bool,
     pub ieee80211be: bool,
     pub require_eht: bool,
+    pub acs: bool,
+    pub ieee80211h: bool,
     pub country: Option<&'static str>,
     pub ieee80211d: bool,
     pub beacon_int: u16,
@@ -292,6 +294,8 @@ impl Case {
                 require_he: options.require_he.unwrap_or(self.require_he),
                 ieee80211be: options.ieee80211be.unwrap_or(self.ieee80211be),
                 require_eht: options.require_eht.unwrap_or(self.require_eht),
+                acs: options.acs.unwrap_or(self.acs),
+                ieee80211h: options.ieee80211h.unwrap_or(self.ieee80211h),
                 bss,
             }],
         }
@@ -402,6 +406,7 @@ impl Case {
         let vht = options.ieee80211ac.unwrap_or(self.ieee80211ac);
         let he = options.ieee80211ax.unwrap_or(self.ieee80211ax);
         let eht = options.ieee80211be.unwrap_or(self.ieee80211be);
+        let acs = options.acs.unwrap_or(self.acs);
         let supported = options
             .supported_rates
             .clone()
@@ -413,7 +418,11 @@ impl Case {
             .or_else(|| self.basic_rates.clone())
             .unwrap_or_else(|| default_basic_rates(hw_mode));
         json!({
-            "frequency_mhz": channel_frequency(channel, hw_mode, band),
+            "frequency_mhz": if acs {
+                Value::Null
+            } else {
+                json!(channel_frequency(channel, hw_mode, band))
+            },
             "channel_width_mhz": channel_width,
             "ht": ht,
             "require_ht": options.require_ht.unwrap_or(self.require_ht),
@@ -637,6 +646,11 @@ fn all_cases() -> Vec<Case> {
             "open-5ghz",
             "open 5 GHz BSS with regulatory country",
             open_5ghz(),
+        ),
+        named(
+            "acs-5ghz",
+            "automatic 5 GHz channel selection",
+            acs_5ghz(),
         ),
         named(
             "ft-psk-roam",
@@ -939,6 +953,8 @@ fn okc_roam() -> Case {
         require_he: false,
         ieee80211be: false,
         require_eht: false,
+        acs: false,
+        ieee80211h: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -991,6 +1007,14 @@ fn open_5ghz() -> Case {
     case
 }
 
+fn acs_5ghz() -> Case {
+    let mut case = open_5ghz();
+    case.channel = 149;
+    case.band = RadioBand::Ghz5;
+    case.acs = true;
+    case
+}
+
 fn ft(mode: &'static str, pmf: &'static str) -> Case {
     let security = Security {
         mode,
@@ -1024,6 +1048,8 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
         require_he: false,
         ieee80211be: false,
         require_eht: false,
+        acs: false,
+        ieee80211h: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1130,6 +1156,8 @@ fn single(
         require_he: false,
         ieee80211be: false,
         require_eht: false,
+        acs: false,
+        ieee80211h: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1297,6 +1325,8 @@ mod tests {
             require_he: None,
             ieee80211be: None,
             require_eht: None,
+            acs: None,
+            ieee80211h: None,
             country: None,
             beacon_int: None,
             dtim_period: None,
@@ -1322,6 +1352,7 @@ mod tests {
             "ht40",
             "vht80",
             "he80",
+            "acs-5ghz",
             "wpa2-psk",
             "open-bridge",
             "open-isolate",
@@ -1385,6 +1416,7 @@ mod tests {
             "ht40",
             "vht80",
             "he80",
+            "acs-5ghz",
             "open-5ghz",
             "beacon-dtim",
             "custom-rates",
@@ -1443,6 +1475,10 @@ mod tests {
                     assert_eq!(radio.hw_mode, "a");
                     assert_eq!(radio.country.as_deref(), Some("CN"));
                     assert!(radio.ieee80211d);
+                }
+                "acs-5ghz" => {
+                    assert!(radio.acs);
+                    assert_eq!(radio.band, RadioBand::Ghz5);
                 }
                 "beacon-dtim" => {
                     assert_eq!(radio.beacon_int, 200);

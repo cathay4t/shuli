@@ -97,6 +97,12 @@ pub struct RadioConfig {
     /// Reject associations from stations without EHT capabilities.
     #[serde(default)]
     pub require_eht: bool,
+    /// Automatically select the first usable channel in the configured band.
+    #[serde(default)]
+    pub acs: bool,
+    /// Enable DFS channel availability checks.
+    #[serde(default)]
+    pub ieee80211h: bool,
     /// BSSes served by this radio.
     #[serde(default)]
     pub bss: Vec<BssConfig>,
@@ -126,6 +132,8 @@ impl Default for RadioConfig {
             require_he: false,
             ieee80211be: false,
             require_eht: false,
+            acs: false,
+            ieee80211h: false,
             bss: Vec::new(),
         }
     }
@@ -977,6 +985,12 @@ impl ApConfig {
                     "ieee80211d requires country",
                 ));
             }
+            if radio.ieee80211h && country.is_none() {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "ieee80211h requires country",
+                ));
+            }
             for (i, bss) in radio.bss.iter().enumerate() {
                 if bss.ssid.is_empty() || bss.ssid.len() > 32 {
                     return Err(WifiError::new(
@@ -1271,6 +1285,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
         };
@@ -1313,6 +1329,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1347,6 +1365,8 @@ mod tests {
             require_he: false,
             ieee80211be: false,
             require_eht: false,
+            acs: false,
+            ieee80211h: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.rate_sets().unwrap();
@@ -1385,6 +1405,8 @@ mod tests {
             require_he: false,
             ieee80211be: false,
             require_eht: false,
+            acs: false,
+            ieee80211h: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.encoded_rate_sets().unwrap();
@@ -1580,6 +1602,36 @@ mod tests {
     }
 
     #[test]
+    fn dfs_requires_a_regulatory_country() {
+        let mut radio = RadioConfig {
+            channel: 52,
+            hw_mode: "a".to_string(),
+            country: Some("CN".to_string()),
+            ieee80211h: true,
+            bss: vec![bss("dfs")],
+            ..Default::default()
+        };
+        radio.bss[0].wmm_enabled = true;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio.clone()],
+            }
+            .validate()
+            .is_ok()
+        );
+        radio.country = None;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio],
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
     fn hidden_ssid_modes_accept_hostapd_numbers_and_legacy_boolean() {
         let bss: BssConfig =
             rmsd_yaml::from_str("ssid: hidden\nignore_broadcast_ssid: 2\n")
@@ -1623,6 +1675,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1658,6 +1712,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1695,6 +1751,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1733,6 +1791,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1776,6 +1836,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1819,6 +1881,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1862,6 +1926,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1897,6 +1963,8 @@ mod tests {
                 require_he: false,
                 ieee80211be: false,
                 require_eht: false,
+                acs: false,
+                ieee80211h: false,
                 bss: vec![bss("test")],
             }],
         };

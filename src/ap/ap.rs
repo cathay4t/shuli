@@ -34,9 +34,9 @@ use tokio::{
 };
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
-    Nl80211Command, Nl80211Event, Nl80211Handle, Nl80211Message,
-    Nl80211MulticastGroup, Nl80211StartAp, Nl80211StationInfo, Nl80211StopAp,
-    Nl80211WpaVersions,
+    Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
+    Nl80211Message, Nl80211MulticastGroup, Nl80211StartAp,
+    Nl80211StationInfo, Nl80211StopAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -92,6 +92,8 @@ struct RadioRuntime {
     require_vht: bool,
     require_he: bool,
     require_eht: bool,
+    radar: bool,
+    dfs_cac_time_ms: u32,
 }
 
 struct Station {
@@ -183,6 +185,8 @@ struct BssRuntime {
     require_vht: bool,
     require_he: bool,
     require_eht: bool,
+    radar: bool,
+    dfs_cac_time_ms: u32,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -317,6 +321,21 @@ impl ApDaemon {
                 )
             })?;
             log::debug!("resolved wiphy {wiphy}");
+            let selected_radio = if radio.acs {
+                let mut selected = radio.clone();
+                selected.channel =
+                    phy::select_acs_channel(&mut handle, wiphy, &selected)
+                        .await?;
+                log::info!(
+                    "ACS selected channel {} on wiphy {}",
+                    selected.channel,
+                    wiphy
+                );
+                selected
+            } else {
+                radio.clone()
+            };
+            let radio = &selected_radio;
             let ap_uapsd_supported =
                 nl::wiphy_supports_ap_uapsd(&mut handle, wiphy).await?;
             let inactivity_timer_supported =
@@ -359,7 +378,10 @@ impl ApDaemon {
                 require_vht: radio.require_vht,
                 require_he: radio.require_he,
                 require_eht: radio.require_eht,
+                radar: band_caps.frequency.radar,
+                dfs_cac_time_ms: band_caps.frequency.dfs_cac_time_ms,
             });
+            let first_bss = bss.len();
             prepare_bsses(
                 &mut handle,
                 &mut mgmt_handle,
@@ -370,9 +392,32 @@ impl ApDaemon {
                 &eapol_tx,
             )
             .await?;
+            if radio.ieee80211h
+                && bss.get(first_bss).is_some_and(|bss| bss.radar)
+            {
+                let bss = &bss[first_bss];
+                nl::start_radar_detect(
+                    &mut handle,
+                    bss.if_index,
+                    bss.freq,
+                    bss.phy_ies
+                        .channel_width()
+                        .unwrap_or(Nl80211ChannelWidth::Mhz(20)),
+                    bss.phy_ies.center_frequency_mhz().unwrap_or(bss.freq),
+                )
+                .await?;
+            }
         }
 
         for bss in &mut bss {
+            if bss.radar {
+                nl::wait_dfs_available(
+                    &mut handle,
+                    bss.freq,
+                    bss.dfs_cac_time_ms,
+                )
+                .await?;
+            }
             start_bss(&mut handle, bss).await?;
         }
 
@@ -3393,6 +3438,8 @@ async fn prepare_bsses(
             require_vht: rt.require_vht,
             require_he: rt.require_he,
             require_eht: rt.require_eht,
+            radar: rt.radar,
+            dfs_cac_time_ms: rt.dfs_cac_time_ms,
             created,
             running: false,
             next_aid: 1,

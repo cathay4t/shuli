@@ -34,6 +34,8 @@ pub(crate) struct ApOptions {
     pub require_he: Option<bool>,
     pub ieee80211be: Option<bool>,
     pub require_eht: Option<bool>,
+    pub acs: Option<bool>,
+    pub ieee80211h: Option<bool>,
     pub country: Option<String>,
     pub beacon_int: Option<u16>,
     pub dtim_period: Option<u8>,
@@ -95,6 +97,8 @@ fn parse_ap(
         require_he: None,
         ieee80211be: None,
         require_eht: None,
+        acs: None,
+        ieee80211h: None,
         country: None,
         beacon_int: None,
         dtim_period: None,
@@ -186,6 +190,10 @@ fn parse_ap(
             "--no-eht" => options.ieee80211be = Some(false),
             "--require-eht" => options.require_eht = Some(true),
             "--no-require-eht" => options.require_eht = Some(false),
+            "--acs" => options.acs = Some(true),
+            "--no-acs" => options.acs = Some(false),
+            "--ieee80211h" => options.ieee80211h = Some(true),
+            "--no-ieee80211h" => options.ieee80211h = Some(false),
             "--country" => options.country = Some(next(&mut args, &arg)?),
             "--beacon-int" => {
                 options.beacon_int =
@@ -314,6 +322,9 @@ AP options:
   --eht / --no-eht          IEEE 802.11be override
   --require-eht / --no-require-eht
                             require EHT at association
+  --acs / --no-acs          automatic channel selection
+  --ieee80211h / --no-ieee80211h
+                            enable DFS channel availability checks
   --country CODE            regulatory country override
   --beacon-int N            beacon interval override
   --dtim-period N           DTIM period override
@@ -370,6 +381,8 @@ mod tests {
                 "--require-he",
                 "--eht",
                 "--require-eht",
+                "--acs",
+                "--ieee80211h",
                 "--country",
                 "cn",
                 "--beacon-int",
@@ -408,6 +421,8 @@ mod tests {
         assert_eq!(options.require_he, Some(true));
         assert_eq!(options.ieee80211be, Some(true));
         assert_eq!(options.require_eht, Some(true));
+        assert_eq!(options.acs, Some(true));
+        assert_eq!(options.ieee80211h, Some(true));
         assert_eq!(options.country.as_deref(), Some("cn"));
         assert_eq!(options.beacon_int, Some(200));
         assert_eq!(options.dtim_period, Some(3));

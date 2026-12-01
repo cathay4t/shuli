@@ -11,9 +11,11 @@ use netlink_packet_core::{
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Nl80211Attr, Nl80211AttrsBuilder, Nl80211Command, Nl80211Error,
-    Nl80211Features, Nl80211Handle, Nl80211InterfaceType, Nl80211Message,
-    Nl80211NewInterface, Nl80211RegisterFrame,
+    Nl80211Attr, Nl80211AttrsBuilder, Nl80211BandInfo,
+    Nl80211ChannelWidth, Nl80211Command, Nl80211Error, Nl80211Features,
+    Nl80211FrequencyInfo, Nl80211Handle,
+    Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
+    Nl80211RegisterFrame,
 };
 
 const NL80211_ATTR_REG_ALPHA2: u16 = 33;
@@ -72,6 +74,118 @@ pub(crate) async fn set_regulatory_country(
             String::from_utf8_lossy(&country)
         ),
     ))
+}
+
+/// Start DFS channel availability check on an interface.
+pub(crate) async fn start_radar_detect(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    freq: u32,
+    width: Nl80211ChannelWidth,
+    center_freq1: u32,
+) -> Result<(), WifiError> {
+    let mut message =
+        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
+            cmd: Nl80211Command::RadarDetect,
+            attributes: radar_detect_attrs(
+                if_index,
+                freq,
+                width,
+                center_freq1,
+            ),
+        }));
+    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+    let mut responses = handle.request(message).await?;
+    while let Some(response) = responses.try_next().await? {
+        if let NetlinkPayload::Error(error) = response.payload
+            && error.code.is_some()
+        {
+            return Err(WifiError::new(
+                ErrorKind::Nl80211,
+                format!("failed to start radar detection: {error}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn radar_detect_attrs(
+    if_index: u32,
+    freq: u32,
+    width: Nl80211ChannelWidth,
+    center_freq1: u32,
+) -> Vec<Nl80211Attr> {
+    vec![
+        Nl80211Attr::IfIndex(if_index),
+        Nl80211Attr::WiphyFreq(freq),
+        Nl80211Attr::ChannelWidth(width),
+        Nl80211Attr::CenterFreq1(center_freq1),
+    ]
+}
+
+/// Wait until cfg80211 marks a DFS channel available after CAC.
+pub(crate) async fn wait_dfs_available(
+    handle: &mut Nl80211Handle,
+    freq: u32,
+    cac_time_ms: u32,
+) -> Result<(), WifiError> {
+    let wait_ms = cac_time_ms.saturating_add(10_000).max(60_000);
+    let attempts = wait_ms.div_ceil(500);
+    for _ in 0..attempts {
+        if dfs_channel_available(handle, freq).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Err(WifiError::new(
+        ErrorKind::Nl80211,
+        format!("DFS CAC did not finish on {freq} MHz"),
+    ))
+}
+
+async fn dfs_channel_available(
+    handle: &mut Nl80211Handle,
+    freq: u32,
+) -> Result<bool, WifiError> {
+    let mut dump = handle.wireless_physic().get().execute().await;
+    while let Some(message) = dump.try_next().await? {
+        if message.payload.cmd != Nl80211Command::NewWiphy {
+            continue;
+        }
+        for attr in &message.payload.attributes {
+            let Nl80211Attr::WiphyBands(bands) = attr else {
+                continue;
+            };
+            for band in bands {
+                for info in &band.info {
+                    let Nl80211BandInfo::Freqs(entries) = info else {
+                        continue;
+                    };
+                    for entry in entries {
+                        let selected = entry.info.iter().any(|info| {
+                            matches!(
+                                info,
+                                Nl80211FrequencyInfo::Freq(value)
+                                    if *value == freq
+                            )
+                        });
+                        if selected
+                            && entry.info.iter().any(|info| {
+                                matches!(
+                                    info,
+                                    Nl80211FrequencyInfo::DfsState(state)
+                                        if u32::from(state) == 2
+                                )
+                            })
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Program the kernel/driver station MAC ACL.
@@ -455,7 +569,8 @@ mod tests {
 
     use super::{
         NL80211_ATTR_ACL_POLICY, NL80211_ATTR_REG_ALPHA2, desired_link_flags,
-        mac_acl_attrs, ptk_attrs, regulatory_country_attrs,
+        mac_acl_attrs, ptk_attrs, radar_detect_attrs,
+        regulatory_country_attrs,
     };
 
     #[test]
@@ -475,6 +590,26 @@ mod tests {
         };
         assert_eq!(nla.kind(), NL80211_ATTR_REG_ALPHA2);
         assert_eq!(nla.value(), b"CN");
+    }
+
+    #[test]
+    fn radar_detection_uses_the_requested_channel_plan() {
+        assert_eq!(
+            radar_detect_attrs(
+                7,
+                5260,
+                wl_nl80211::Nl80211ChannelWidth::Mhz(80),
+                5290,
+            ),
+            vec![
+                Nl80211Attr::IfIndex(7),
+                Nl80211Attr::WiphyFreq(5260),
+                Nl80211Attr::ChannelWidth(
+                    wl_nl80211::Nl80211ChannelWidth::Mhz(80)
+                ),
+                Nl80211Attr::CenterFreq1(5290),
+            ]
+        );
     }
 
     #[test]

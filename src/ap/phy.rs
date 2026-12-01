@@ -12,13 +12,13 @@ use wl_nl80211::{
     Ieee80211HeMcsNssSupp, Ieee80211HePhyCapInfo,
     Ieee80211HePpeThreshold, Ieee80211HtCaps, Ieee80211HtMcsInfo,
     Ieee80211VhtCapInfo, Ieee80211VhtMcsInfo,
-    Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo,
+    Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo, Nl80211BandType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
     Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211IfType,
 };
 
 use crate::{
-    config::{ChannelWidth, RadioConfig},
+    config::{ChannelWidth, RadioBand, RadioConfig},
     ies, nl,
 };
 
@@ -150,6 +150,9 @@ pub(crate) struct FrequencyCapability {
     pub(crate) no_160mhz: bool,
     pub(crate) no_320mhz: bool,
     pub(crate) no_he: bool,
+    pub(crate) no_eht: bool,
+    pub(crate) no_20mhz: bool,
+    pub(crate) dfs_cac_time_ms: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,6 +209,12 @@ impl PhyIes {
             return Err(WifiError::new(
                 ErrorKind::NoSupport,
                 "the selected channel does not permit AP beaconing",
+            ));
+        }
+        if capabilities.frequency.radar && !radio.ieee80211h {
+            return Err(WifiError::new(
+                ErrorKind::NoSupport,
+                "the selected channel requires DFS; enable ieee80211h",
             ));
         }
         match (radio.channel_width, radio.secondary_channel) {
@@ -384,6 +393,12 @@ impl PhyIes {
                 "the selected 6 GHz channel does not permit HE beaconing",
             ));
         }
+        if capabilities.frequency.radar && !radio.ieee80211h {
+            return Err(WifiError::new(
+                ErrorKind::NoSupport,
+                "the selected 6 GHz channel unexpectedly requires DFS",
+            ));
+        }
         if radio.channel_width == ChannelWidth::Mhz80
             && capabilities.frequency.no_80mhz
         {
@@ -481,6 +496,112 @@ impl PhyIes {
 }
 
 /// Read the selected frequency's HT capabilities and regulatory flags.
+pub(crate) async fn select_acs_channel(
+    handle: &mut Nl80211Handle,
+    wiphy: u32,
+    radio: &RadioConfig,
+) -> Result<u32, WifiError> {
+    let target_kind = match radio.band {
+        RadioBand::Ghz2 => Nl80211BandType::Band2GHz,
+        RadioBand::Ghz5 => Nl80211BandType::Band5GHz,
+        RadioBand::Ghz6 => Nl80211BandType::Band6GHz,
+        RadioBand::Auto if radio.hw_mode == "a" => Nl80211BandType::Band5GHz,
+        RadioBand::Auto => Nl80211BandType::Band2GHz,
+    };
+    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut matching_wiphy = false;
+    let mut bands = Vec::new();
+    while let Some(message) = dump.try_next().await? {
+        if message.payload.cmd != Nl80211Command::NewWiphy {
+            continue;
+        }
+        let attrs = &message.payload.attributes;
+        if let Some(index) = attrs.iter().find_map(|attr| match attr {
+            Nl80211Attr::Wiphy(index) => Some(*index),
+            _ => None,
+        }) {
+            matching_wiphy = index == wiphy;
+        }
+        if !matching_wiphy {
+            continue;
+        }
+        for attr in attrs {
+            if let Nl80211Attr::WiphyBands(message_bands) = attr {
+                bands.extend_from_slice(message_bands);
+            }
+        }
+    }
+
+    let mut selected: Option<u32> = None;
+    for band in bands.iter().filter(|band| band.kind == target_kind) {
+        for info in &band.info {
+            let Nl80211BandInfo::Freqs(entries) = info else {
+                continue;
+            };
+            for entry in entries {
+                let Some(freq) = entry.info.iter().find_map(|info| match info {
+                    Nl80211FrequencyInfo::Freq(freq) => Some(*freq),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let mut flags = FrequencyCapability::default();
+                for info in &entry.info {
+                    apply_frequency_flag(&mut flags, info);
+                }
+                if flags.disabled || flags.no_ir || (flags.radar && !radio.ieee80211h)
+                {
+                    continue;
+                }
+                if radio.ieee80211ax && flags.no_he
+                    || radio.ieee80211be && flags.no_eht
+                    || radio.channel_width == ChannelWidth::Mhz20
+                        && flags.no_20mhz
+                    || radio.channel_width == ChannelWidth::Mhz40
+                        && match radio.secondary_channel {
+                            Some(-1) => flags.no_ht40_minus,
+                            Some(1) => flags.no_ht40_plus,
+                            _ => true,
+                        }
+                    || radio.channel_width == ChannelWidth::Mhz80
+                        && flags.no_80mhz
+                {
+                    continue;
+                }
+                let Some(channel) = frequency_channel(freq, target_kind) else {
+                    continue;
+                };
+                selected = Some(selected.map_or(channel, |current| current.min(channel)));
+            }
+        }
+    }
+    selected.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::NoSupport,
+            format!(
+                "ACS found no usable channel in {:?} for {:?}",
+                target_kind, radio.channel_width
+            ),
+        )
+    })
+}
+
+fn frequency_channel(freq: u32, band: Nl80211BandType) -> Option<u32> {
+    match band {
+        Nl80211BandType::Band2GHz if freq == 2484 => Some(14),
+        Nl80211BandType::Band2GHz if (2412..=2472).contains(&freq) => {
+            Some((freq - 2407) / 5)
+        }
+        Nl80211BandType::Band5GHz if (5000..6000).contains(&freq) => {
+            Some((freq - 5000) / 5)
+        }
+        Nl80211BandType::Band6GHz if (5950..=7115).contains(&freq) => {
+            Some((freq - 5950) / 5)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) async fn read_band_capabilities(
     handle: &mut Nl80211Handle,
     wiphy: u32,
@@ -567,6 +688,10 @@ fn merge_band_capabilities(
     target.frequency.no_160mhz |= source.frequency.no_160mhz;
     target.frequency.no_320mhz |= source.frequency.no_320mhz;
     target.frequency.no_he |= source.frequency.no_he;
+    target.frequency.no_eht |= source.frequency.no_eht;
+    target.frequency.no_20mhz |= source.frequency.no_20mhz;
+    target.frequency.dfs_cac_time_ms =
+        target.frequency.dfs_cac_time_ms.max(source.frequency.dfs_cac_time_ms);
 }
 
 fn band_supports_frequency(band: &wl_nl80211::Nl80211Band, freq: u32) -> bool {
@@ -783,6 +908,12 @@ fn apply_frequency_flag(
         Nl80211FrequencyInfo::No160Mhz => capability.no_160mhz = true,
         Nl80211FrequencyInfo::No320Mhz => capability.no_320mhz = true,
         Nl80211FrequencyInfo::NoHe => capability.no_he = true,
+        Nl80211FrequencyInfo::NoEht => capability.no_eht = true,
+        Nl80211FrequencyInfo::No20Mhz => capability.no_20mhz = true,
+        Nl80211FrequencyInfo::DfsCacTime(value) => {
+            capability.dfs_cac_time_ms =
+                capability.dfs_cac_time_ms.max(*value);
+        }
         _ => {}
     }
 }
@@ -862,6 +993,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.msg.contains("HT40-"));
+    }
+
+    #[test]
+    fn radar_channel_requires_dfs_policy() {
+        let mut capabilities = ht_capabilities();
+        capabilities.frequency.radar = true;
+        let radio = RadioConfig {
+            channel: 52,
+            hw_mode: "a".to_string(),
+            ieee80211n: true,
+            ..Default::default()
+        };
+        let error = PhyIes::new(&radio, 5260, &capabilities).unwrap_err();
+        assert!(error.msg.contains("ieee80211h"));
     }
 
     #[test]

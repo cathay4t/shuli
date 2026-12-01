@@ -495,6 +495,18 @@ fn open_5ghz_ap_config() -> ApConfig {
     config
 }
 
+fn acs_5ghz_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-ACS");
+    let radio = &mut config.radios[0];
+    radio.channel = 149;
+    radio.hw_mode = "a".to_string();
+    radio.band = shuli_ap::RadioBand::Ghz5;
+    radio.country = Some("CN".to_string());
+    radio.ieee80211d = true;
+    radio.acs = true;
+    config
+}
+
 fn ht40_ap_config() -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-HT40");
     let radio = &mut config.radios[0];
@@ -1173,6 +1185,32 @@ async fn wifi_client_ht40_connect() {
         output.contains("width: 40 MHz"),
         "the station did not negotiate HT40:\n{output}"
     );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_acs_selects_a_usable_channel() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_acs_selects_a_usable_channel: test binary \
+             not running as root (`.cargo/config.toml` runs tests via \
+             `sudo`, so plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(acs_5ghz_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-ACS", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("connected BSS metadata");
+    assert_eq!(info.freq_mhz, 5180);
+    ping_ap_via(TEST_NIC);
     client.shutdown().await;
 }
 
