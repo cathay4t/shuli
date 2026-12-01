@@ -36,8 +36,8 @@ use tokio::{
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
-    Nl80211Message, Nl80211MulticastGroup, Nl80211StartAp, Nl80211StationInfo,
-    Nl80211StopAp, Nl80211WpaVersions,
+    Nl80211HtWiphyChannelType, Nl80211Message, Nl80211MulticastGroup,
+    Nl80211StartAp, Nl80211StationInfo, Nl80211StopAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -262,6 +262,229 @@ pub struct ApDaemon {
 }
 
 type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NeighborBand {
+    Ghz2,
+    Ghz5,
+    Ghz6,
+}
+
+fn neighbor_band(bss: &BssRuntime) -> NeighborBand {
+    if bss.radio.is_6ghz() {
+        NeighborBand::Ghz6
+    } else if bss.legacy_band.is_24ghz() {
+        NeighborBand::Ghz2
+    } else {
+        NeighborBand::Ghz5
+    }
+}
+
+fn neighbor_report_element(
+    current: &BssRuntime,
+    neighbor: &BssRuntime,
+) -> Option<Vec<u8>> {
+    let channel = u8::try_from(neighbor.channel).ok()?;
+    let band = neighbor_band(neighbor);
+    let width = neighbor
+        .phy_ies
+        .channel_width()
+        .unwrap_or(Nl80211ChannelWidth::Mhz(20));
+    let secondary = neighbor.phy_ies.channel_type();
+    let operating_class =
+        neighbor_operating_class(band, neighbor.channel, width, secondary)?;
+    let phy_type = neighbor_phy_type(
+        band,
+        neighbor.legacy_band.uses_erp(),
+        !neighbor.phy_ies.ht_capability.is_empty(),
+        !neighbor.phy_ies.vht_capability.is_empty(),
+        !neighbor.phy_ies.he_capability.is_empty()
+            || !neighbor.phy_ies.he_6ghz_capability.is_empty(),
+    );
+    let mut element = Vec::with_capacity(18);
+    element.extend_from_slice(&neighbor.bssid);
+    element.extend_from_slice(
+        &neighbor_bssid_info(current, neighbor).to_le_bytes(),
+    );
+    element.push(operating_class);
+    element.push(channel);
+    element.push(phy_type);
+    if let Some(subelement) = neighbor_wide_bandwidth_subelement(neighbor, band)
+    {
+        element.extend_from_slice(&subelement);
+    }
+    let mut out = Vec::with_capacity(element.len() + 2);
+    out.push(EID_NEIGHBOR_REPORT);
+    out.push(element.len() as u8);
+    out.extend_from_slice(&element);
+    Some(out)
+}
+
+fn neighbor_operating_class(
+    band: NeighborBand,
+    channel: u32,
+    width: Nl80211ChannelWidth,
+    secondary: Option<Nl80211HtWiphyChannelType>,
+) -> Option<u8> {
+    let width = match width {
+        Nl80211ChannelWidth::NoHt20 => 20,
+        Nl80211ChannelWidth::Mhz(width) => width,
+        Nl80211ChannelWidth::Mhz80Plus80 => {
+            return match band {
+                NeighborBand::Ghz5 => Some(130),
+                NeighborBand::Ghz6 => Some(135),
+                NeighborBand::Ghz2 => None,
+            };
+        }
+        Nl80211ChannelWidth::Other(_) => return None,
+    };
+    match (band, width) {
+        (NeighborBand::Ghz2, 20) => Some(81),
+        (NeighborBand::Ghz2, 40) => match secondary {
+            Some(Nl80211HtWiphyChannelType::Ht40Plus) => Some(83),
+            Some(Nl80211HtWiphyChannelType::Ht40Minus) => Some(84),
+            _ => None,
+        },
+        (NeighborBand::Ghz5, 20) => match channel {
+            36..=48 => Some(115),
+            52..=64 => Some(118),
+            100..=144 if channel.is_multiple_of(4) => Some(121),
+            149..=161 => Some(124),
+            165..=177 => Some(125),
+            _ => None,
+        },
+        (NeighborBand::Ghz5, 40) => match channel {
+            36 | 44 => Some(116),
+            40 | 48 => Some(117),
+            52 | 60 => Some(119),
+            56 | 64 => Some(120),
+            100 | 108 | 116 | 124 | 132 | 140 => Some(122),
+            104 | 112 | 120 | 128 | 136 | 144 => Some(123),
+            149 | 157 | 165 | 173 => Some(126),
+            153 | 161 | 169 | 177 => Some(127),
+            _ => None,
+        },
+        (NeighborBand::Ghz5, 80) => Some(128),
+        (NeighborBand::Ghz5, 160) => Some(129),
+        (NeighborBand::Ghz6, 20) => match channel {
+            2 => Some(136),
+            1..=233 if channel % 4 == 1 => Some(131),
+            _ => None,
+        },
+        (NeighborBand::Ghz6, 40) => Some(132),
+        (NeighborBand::Ghz6, 80) => Some(133),
+        (NeighborBand::Ghz6, 160) => Some(134),
+        _ => None,
+    }
+}
+
+fn neighbor_phy_type(
+    band: NeighborBand,
+    uses_erp: bool,
+    ht: bool,
+    vht: bool,
+    he: bool,
+) -> u8 {
+    if he {
+        14
+    } else if vht {
+        9
+    } else if ht {
+        7
+    } else {
+        match band {
+            NeighborBand::Ghz2 if uses_erp => 6,
+            NeighborBand::Ghz2 => 5,
+            NeighborBand::Ghz5 => 4,
+            NeighborBand::Ghz6 => 14,
+        }
+    }
+}
+
+fn neighbor_bssid_info(current: &BssRuntime, neighbor: &BssRuntime) -> u32 {
+    // AP Reachability (bits 0-1): reachable.
+    let mut info = 3u32;
+    if same_security_provisioning(
+        &current.config.security,
+        &neighbor.config.security,
+    ) {
+        info |= 1 << 2; // Security
+    }
+    if current.wiphy == neighbor.wiphy {
+        info |= 1 << 3; // Key Scope: same authenticator
+    }
+    if neighbor.radio.ieee80211h {
+        info |= 1 << 4; // Spectrum Management
+    }
+    if neighbor.config.wmm_enabled {
+        info |= 1 << 5; // QoS
+    }
+    if neighbor.config.wmm_uapsd {
+        info |= 1 << 6; // APSD
+    }
+    if neighbor.config.rrm_neighbor_report {
+        info |= 1 << 7; // Radio Measurement
+    }
+    if neighbor.config.security.ft.is_some() {
+        info |= 1 << 10; // Mobility Domain
+    }
+    if !neighbor.phy_ies.ht_capability.is_empty() {
+        info |= 1 << 12; // High Throughput
+    }
+    if !neighbor.phy_ies.vht_capability.is_empty() {
+        info |= 1 << 13; // Very High Throughput
+    }
+    info
+}
+
+fn same_security_provisioning(
+    left: &SecurityConfig,
+    right: &SecurityConfig,
+) -> bool {
+    left.mode == right.mode
+        && left.passphrase == right.passphrase
+        && left.sae_password == right.sae_password
+        && left.sae_password_id == right.sae_password_id
+        && left.sae_pwe == right.sae_pwe
+        && left.sae_groups == right.sae_groups
+        && left.pmf == right.pmf
+        && left.pairwise_cipher == right.pairwise_cipher
+        && left.group_cipher == right.group_cipher
+        && left.group_mgmt_cipher == right.group_mgmt_cipher
+        && left.transition_disable == right.transition_disable
+        && left.extended_key_id == right.extended_key_id
+        && left.eap.is_some() == right.eap.is_some()
+        && left.ft.is_some() == right.ft.is_some()
+}
+
+fn neighbor_wide_bandwidth_subelement(
+    bss: &BssRuntime,
+    band: NeighborBand,
+) -> Option<Vec<u8>> {
+    let width = bss.phy_ies.channel_width()?;
+    let width_code = match width {
+        Nl80211ChannelWidth::Mhz(40) => 1,
+        Nl80211ChannelWidth::Mhz(80) => 2,
+        Nl80211ChannelWidth::Mhz(160) => 3,
+        Nl80211ChannelWidth::Mhz80Plus80 => 4,
+        _ => return None,
+    };
+    let center = channel_number(band, bss.phy_ies.center_frequency_mhz()?)?;
+    Some(vec![6, 3, width_code, center, 0])
+}
+
+fn channel_number(band: NeighborBand, freq_mhz: u32) -> Option<u8> {
+    let base = match band {
+        NeighborBand::Ghz2 => 2407,
+        NeighborBand::Ghz5 => 5000,
+        NeighborBand::Ghz6 => 5950,
+    };
+    let channel = freq_mhz.checked_sub(base)? / 5;
+    if freq_mhz != base + channel * 5 {
+        return None;
+    }
+    u8::try_from(channel).ok()
+}
 
 const BTM_REQ_PREFERRED_CANDIDATE_LIST: u8 = 1 << 0;
 const BTM_REQ_ABRIDGED: u8 = 1 << 1;
@@ -1162,18 +1385,21 @@ impl ApDaemon {
 
     fn neighbor_report_elements(&self, current: usize) -> Vec<u8> {
         let mut out = Vec::new();
+        let current_bss = &self.bss[current];
         for (i, bss) in self.bss.iter().enumerate() {
             if i == current {
                 continue;
             }
-            let mut element = Vec::with_capacity(13);
-            element.extend_from_slice(&bss.bssid);
-            element.extend_from_slice(&0u32.to_le_bytes());
-            element.push(81); // 2.4 GHz operating class
-            element.push(bss.channel as u8);
-            element.push(7); // ERP PHY type
-            out.push(52);
-            out.push(13);
+            let Some(element) = neighbor_report_element(current_bss, bss)
+            else {
+                log::warn!(
+                    "{}: omitting neighbor {} from the report: unsupported \
+                     band or channel",
+                    current_bss.iface,
+                    format_mac(bss.bssid)
+                );
+                continue;
+            };
             out.extend_from_slice(&element);
         }
         out
@@ -4336,10 +4562,11 @@ mod tests {
     use super::{
         BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
         BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
-        BtmRequest, NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
-        association_capacity_available, bind_control_socket,
+        BtmRequest, NL80211_ATTR_AP_ISOLATE, NeighborBand, ap_isolate_attr,
+        association_capacity_available, bind_control_socket, channel_number,
         deleted_station_attrs, ft_assoc_ies, inactivity_timeout,
-        nl80211_hidden_ssid_mode, should_answer_probe, start_ap_security_attrs,
+        neighbor_operating_class, neighbor_phy_type, nl80211_hidden_ssid_mode,
+        should_answer_probe, start_ap_security_attrs,
         station_blocks_group_rekey, station_inactive_time,
     };
     use crate::{
@@ -4497,6 +4724,134 @@ mod tests {
                 "accepted malformed BTM arguments {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn neighbor_report_operating_classes_follow_the_band() {
+        use wl_nl80211::{Nl80211ChannelWidth, Nl80211HtWiphyChannelType};
+
+        let width = Nl80211ChannelWidth::Mhz(20);
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz2, 6, width, None),
+            Some(81)
+        );
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz5, 36, width, None),
+            Some(115)
+        );
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz5, 100, width, None),
+            Some(121)
+        );
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz5, 149, width, None),
+            Some(124)
+        );
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz5, 165, width, None),
+            Some(125)
+        );
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz6, 233, width, None),
+            Some(131)
+        );
+        assert_eq!(
+            neighbor_operating_class(NeighborBand::Ghz6, 2, width, None),
+            Some(136)
+        );
+
+        assert_eq!(
+            neighbor_operating_class(
+                NeighborBand::Ghz2,
+                6,
+                Nl80211ChannelWidth::Mhz(40),
+                Some(Nl80211HtWiphyChannelType::Ht40Plus),
+            ),
+            Some(83)
+        );
+        assert_eq!(
+            neighbor_operating_class(
+                NeighborBand::Ghz2,
+                6,
+                Nl80211ChannelWidth::Mhz(40),
+                Some(Nl80211HtWiphyChannelType::Ht40Minus),
+            ),
+            Some(84)
+        );
+        assert_eq!(
+            neighbor_operating_class(
+                NeighborBand::Ghz5,
+                40,
+                Nl80211ChannelWidth::Mhz(40),
+                None,
+            ),
+            Some(117)
+        );
+        assert_eq!(
+            neighbor_operating_class(
+                NeighborBand::Ghz5,
+                36,
+                Nl80211ChannelWidth::Mhz(80),
+                None,
+            ),
+            Some(128)
+        );
+        assert_eq!(
+            neighbor_operating_class(
+                NeighborBand::Ghz6,
+                37,
+                Nl80211ChannelWidth::Mhz(80),
+                None,
+            ),
+            Some(133)
+        );
+        assert_eq!(
+            neighbor_operating_class(
+                NeighborBand::Ghz6,
+                37,
+                Nl80211ChannelWidth::Mhz(160),
+                None,
+            ),
+            Some(134)
+        );
+    }
+
+    #[test]
+    fn neighbor_report_phy_type_prefers_the_newest_phy() {
+        assert_eq!(
+            neighbor_phy_type(NeighborBand::Ghz2, true, false, false, false),
+            6
+        );
+        assert_eq!(
+            neighbor_phy_type(NeighborBand::Ghz2, false, false, false, false),
+            5
+        );
+        assert_eq!(
+            neighbor_phy_type(NeighborBand::Ghz5, false, false, false, false),
+            4
+        );
+        assert_eq!(
+            neighbor_phy_type(NeighborBand::Ghz5, false, true, false, false),
+            7
+        );
+        assert_eq!(
+            neighbor_phy_type(NeighborBand::Ghz5, false, true, true, false),
+            9
+        );
+        assert_eq!(
+            neighbor_phy_type(NeighborBand::Ghz6, false, false, false, true),
+            14
+        );
+    }
+
+    #[test]
+    fn neighbor_report_converts_center_frequencies_to_channel_numbers() {
+        assert_eq!(channel_number(NeighborBand::Ghz2, 2412), Some(1));
+        assert_eq!(channel_number(NeighborBand::Ghz5, 5180), Some(36));
+        assert_eq!(channel_number(NeighborBand::Ghz5, 5210), Some(42));
+        assert_eq!(channel_number(NeighborBand::Ghz6, 5955), Some(1));
+        assert_eq!(channel_number(NeighborBand::Ghz6, 7115), Some(233));
+        assert_eq!(channel_number(NeighborBand::Ghz5, 5181), None);
     }
 
     #[test]

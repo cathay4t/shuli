@@ -46,6 +46,14 @@ impl LegacyBand {
             },
         }
     }
+
+    pub(crate) fn is_24ghz(self) -> bool {
+        self.is_24ghz
+    }
+
+    pub(crate) fn uses_erp(self) -> bool {
+        self.uses_erp
+    }
 }
 
 pub(crate) fn ie(element_id: u8, body: &[u8]) -> Vec<u8> {
