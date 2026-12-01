@@ -107,6 +107,17 @@ struct GroupRekeyPending {
     attempts: u8,
 }
 
+fn station_blocks_group_rekey(station: &Station) -> bool {
+    let initial_4way_pending = station.auth.is_some()
+        && !station
+            .wpa
+            .as_ref()
+            .is_some_and(|handshake| handshake.keys_installed);
+    initial_4way_pending
+        || station.ptk_rekey.is_some()
+        || station.group_rekey.is_some()
+}
+
 struct FtSession {
     pmk_r1: PmkR1,
     anonce: [u8; 32],
@@ -2424,7 +2435,7 @@ impl ApDaemon {
                     && !bss
                         .stations
                         .values()
-                        .any(|station| station.ptk_rekey.is_some()))
+                        .any(station_blocks_group_rekey))
                 .then_some(index)
             })
             .collect();
@@ -3676,9 +3687,9 @@ mod tests {
         NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
         association_capacity_available, deleted_station_attrs, ft_assoc_ies,
         inactivity_timeout, nl80211_hidden_ssid_mode, should_answer_probe,
-        station_inactive_time,
+        station_blocks_group_rekey, station_inactive_time,
     };
-    use crate::{config::IgnoreBroadcastSsid, ies};
+    use crate::{config::IgnoreBroadcastSsid, ies, wpa};
 
     #[test]
     fn ft_association_ies_put_rsne_before_mobility_elements() {
@@ -3793,5 +3804,72 @@ mod tests {
         assert_eq!(attr.kind(), NL80211_ATTR_AP_ISOLATE);
         assert_eq!(attr.value(), &[1]);
         assert!(ap_isolate_attr(false).is_none());
+    }
+
+    #[test]
+    fn group_rekey_waits_for_station_key_handshakes() {
+        let station =
+            |auth: bool,
+             keys_installed: bool,
+             ptk_rekey: bool,
+             group_rekey: bool| {
+                let security = crate::config::SecurityConfig::default();
+                let handshake = wpa::StaHandshake {
+                    anonce: [0; 32],
+                    snonce: None,
+                    replay: 1,
+                    ptk: None,
+                    msg1: Vec::new(),
+                    msg3: None,
+                    authorized: false,
+                    keys_installed,
+                };
+                super::Station {
+                    aid: 1,
+                    wpa: Some(handshake),
+                    auth: auth.then(|| {
+                        wpa::PskAuth::from_parts(
+                            &crate::config::BssConfig::new("test"),
+                            [0; 32],
+                            shuli_core::wifi_crypto::handshake4::MicAlg::AesCmac,
+                            2,
+                            false,
+                            &wpa::GroupKeys::new(&security),
+                        )
+                    }),
+                    eap: None,
+                    ptk: None,
+                    eapol_replay: 0,
+                    ptk_rekey: ptk_rekey.then(|| super::PtkRekeyPending {
+                        deadline: tokio::time::Instant::now(),
+                        attempts: 0,
+                        awaiting_msg4: false,
+                    }),
+                    group_rekey: group_rekey.then(|| {
+                        super::GroupRekeyPending {
+                            replay: 1,
+                            message: Vec::new(),
+                            deadline: tokio::time::Instant::now(),
+                            attempts: 1,
+                        }
+                    }),
+                }
+            };
+
+        assert!(station_blocks_group_rekey(&station(
+            true, false, false, false
+        )));
+        assert!(station_blocks_group_rekey(&station(
+            false, false, true, false
+        )));
+        assert!(station_blocks_group_rekey(&station(
+            false, false, false, true
+        )));
+        assert!(!station_blocks_group_rekey(&station(
+            true, true, false, false
+        )));
+        assert!(!station_blocks_group_rekey(&station(
+            false, false, false, false
+        )));
     }
 }
