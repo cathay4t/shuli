@@ -405,6 +405,9 @@ impl Case {
             .clone()
             .or_else(|| self.supported_rates.clone())
             .unwrap_or_else(|| default_supported_rates(hw_mode));
+        let require_ht = options.require_ht.unwrap_or(self.require_ht);
+        let require_vht = options.require_vht.unwrap_or(self.require_vht);
+        let require_he = options.require_he.unwrap_or(self.require_he);
         let basic = options
             .basic_rates
             .clone()
@@ -418,11 +421,11 @@ impl Case {
             },
             "channel_width_mhz": channel_width,
             "ht": ht,
-            "require_ht": options.require_ht.unwrap_or(self.require_ht),
+            "require_ht": require_ht,
             "vht": vht,
-            "require_vht": options.require_vht.unwrap_or(self.require_vht),
+            "require_vht": require_vht,
             "he": he,
-            "require_he": options.require_he.unwrap_or(self.require_he),
+            "require_he": require_he,
             "eht": eht,
             "require_eht": options.require_eht.unwrap_or(self.require_eht),
             "beacon_interval": options.beacon_int.unwrap_or(self.beacon_int),
@@ -514,6 +517,7 @@ fn all_cases() -> Vec<Case> {
         named("ht20", "HT20 with required HT and data path", ht20()),
         named("ht40", "HT40 with required HT and data path", ht40()),
         named("vht80", "VHT80 with required VHT and data path", vht80()),
+        named("he40", "HE40 with required HE and data path", he40()),
         named("he80", "HE80 with required HE and data path", he80()),
         named(
             "wpa2-psk",
@@ -716,6 +720,28 @@ fn he80() -> Case {
     let mut case = vht80();
     case.ieee80211ax = true;
     case.require_he = true;
+    case.bsses[0].bss_transition = false;
+    case.bsses[0].rrm_neighbor_report = false;
+    case
+}
+
+fn he40() -> Case {
+    let mut case = open();
+    case.channel = 36;
+    case.hw_mode = "a";
+    case.country = Some("CN");
+    case.ieee80211d = true;
+    case.channel_width = 40;
+    case.secondary_channel = Some(1);
+    case.ieee80211n = true;
+    case.require_ht = true;
+    case.ieee80211ac = true;
+    case.require_vht = true;
+    case.ieee80211ax = true;
+    case.require_he = true;
+    case.bsses[0].wmm_enabled = true;
+    case.bsses[0].bss_transition = false;
+    case.bsses[0].rrm_neighbor_report = false;
     case
 }
 
@@ -1368,6 +1394,7 @@ mod tests {
             "ht20",
             "ht40",
             "vht80",
+            "he40",
             "he80",
             "acs-5ghz",
             "wpa2-psk",
@@ -1435,6 +1462,7 @@ mod tests {
             "ht20",
             "ht40",
             "vht80",
+            "he40",
             "he80",
             "acs-5ghz",
             "open-5ghz",
@@ -1489,6 +1517,13 @@ mod tests {
                     assert!(radio.ieee80211ax);
                     assert!(radio.require_he);
                     assert_eq!(radio.channel_width, ChannelWidth::Mhz80);
+                    assert!(radio.bss[0].wmm_enabled);
+                }
+                "he40" => {
+                    assert!(radio.ieee80211ax);
+                    assert!(radio.require_he);
+                    assert_eq!(radio.channel_width, ChannelWidth::Mhz40);
+                    assert_eq!(radio.secondary_channel, Some(1));
                     assert!(radio.bss[0].wmm_enabled);
                 }
                 "open-5ghz" => {
