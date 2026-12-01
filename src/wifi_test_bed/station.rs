@@ -578,7 +578,7 @@ fn init_logger(path: &Path) -> Result<(), String> {
         format!("failed to create {}: {error}", path.display())
     })?;
     let _ = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("debug"),
+        env_logger::Env::default().default_filter_or("info"),
     )
     .target(env_logger::Target::Pipe(Box::new(file)))
     .try_init();

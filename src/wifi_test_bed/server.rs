@@ -3,7 +3,7 @@
 use std::{
     fs::File,
     net::Ipv4Addr,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -189,11 +189,7 @@ async fn run_case(
         None
     };
 
-    let socket = PathBuf::from(format!(
-        "/tmp/wifi_test_bed_{}_{}.sock",
-        std::process::id(),
-        case.name
-    ));
+    let socket = case_dir.join("control.sock");
     let _ = std::fs::remove_file(&socket);
     let mut config = case.ap_config(
         interface,
@@ -759,7 +755,7 @@ fn init_logger(path: &Path) -> Result<(), String> {
         format!("failed to create {}: {error}", path.display())
     })?;
     let _ = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("debug"),
+        env_logger::Env::default().default_filter_or("info"),
     )
     .target(env_logger::Target::Pipe(Box::new(file)))
     .try_init();
