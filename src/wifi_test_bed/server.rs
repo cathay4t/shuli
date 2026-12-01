@@ -298,7 +298,12 @@ async fn run_case(
         }
         stop_case(connection, &socket, daemon_task).await;
         platform::prepare_interface(interface, false)?;
-        return Ok("MAC policy rejected the station".to_string());
+        let detail = if case.bsses.iter().any(|bss| bss.max_num_sta == 0) {
+            "maximum station count rejected the station"
+        } else {
+            "MAC policy rejected the station"
+        };
+        return Ok(detail.to_string());
     }
     let data_ready =
         wait_for_state(connection, case.name, "data_ready", wait, &events_path)

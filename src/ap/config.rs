@@ -414,7 +414,7 @@ pub struct BssConfig {
     #[serde(default)]
     pub wmm_uapsd: bool,
     /// Maximum number of associated stations. Hostapd's default and the
-    /// AID-space limit are 2007.
+    /// AID-space limit are 2007; zero rejects every new association.
     #[serde(default = "default_max_num_sta")]
     pub max_num_sta: u16,
     /// Inactivity timeout in seconds. Zero disables the kernel timer.
@@ -1084,11 +1084,11 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if !(1..=2007).contains(&bss.max_num_sta) {
+                if bss.max_num_sta > 2007 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
-                            "SSID {} has max_num_sta {} outside 1..=2007",
+                            "SSID {} has max_num_sta {} outside 0..=2007",
                             bss.ssid, bss.max_num_sta
                         ),
                     ));
@@ -1715,7 +1715,7 @@ mod tests {
             }],
         };
         config.radios[0].bss[0].max_num_sta = 0;
-        assert!(config.validate().is_err());
+        assert!(config.validate().is_ok());
         config.radios[0].bss[0].max_num_sta = 2008;
         assert!(config.validate().is_err());
         config.radios[0].bss[0].max_num_sta = 2007;

@@ -521,6 +521,11 @@ fn all_cases() -> Vec<Case> {
         named("acl-allow", "MAC allow-list admission", acl_allow()),
         named("acl-deny", "MAC deny-list rejection", acl_deny()),
         named(
+            "max-num-sta",
+            "maximum station count rejection",
+            max_num_sta(),
+        ),
+        named(
             "wpa2-psk-pmf-optional",
             "WPA2-Personal with optional PMF",
             psk("Wpa2Psk", "optional", false),
@@ -734,6 +739,15 @@ fn acl_deny() -> Case {
     case.bsses[0].ssid = "Shuli-TB-ACL-Deny".to_string();
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].mac_acl = Some("deny");
+    case.station.expect_rejection = true;
+    case
+}
+
+fn max_num_sta() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-Max-Sta".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].max_num_sta = 0;
     case.station.expect_rejection = true;
     case
 }
@@ -1340,6 +1354,7 @@ mod tests {
             "open-isolate",
             "acl-allow",
             "acl-deny",
+            "max-num-sta",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",
             "wpa2-psk-file",
@@ -1507,6 +1522,15 @@ mod tests {
                 _ => unreachable!(),
             }
         }
+    }
+
+    #[test]
+    fn max_station_case_rejects_association() {
+        let max_sta = selected(&["max-num-sta".to_string()])
+            .expect("select max station case")
+            .remove(0);
+        assert_eq!(max_sta.bsses[0].max_num_sta, 0);
+        assert!(max_sta.station.expect_rejection);
     }
 
     #[test]
