@@ -365,6 +365,8 @@ lacking of user request:
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENSE). See
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for third-party
+dependencies and the external `wireless-regdb` prerequisite.
 
 [matrix_room_url]: https://app.element.io/#/room/#rust-netlink:fedora.im
