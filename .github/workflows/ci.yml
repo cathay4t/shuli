@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out wl-nl80211 dependency
+        run: |
+          git clone --depth=1 \
+            https://github.com/rust-netlink/wl-nl80211.git \
+            ../netlink/wl-nl80211
+      - name: Install WiFi test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bridge-utils \
+            dnsmasq \
+            iw \
+            hostapd \
+            python3-pytest \
+            wireless-regdb
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Load mac80211_hwsim
+        run: |
+          sudo modprobe mac80211_hwsim radios=2
+          iw dev
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run workspace tests
+        run: cargo test --workspace
