@@ -19,8 +19,11 @@ pub(crate) struct Case {
     pub hw_mode: &'static str,
     pub channel_width: u16,
     pub secondary_channel: Option<i8>,
+    pub center_channel: Option<u32>,
     pub ieee80211n: bool,
     pub require_ht: bool,
+    pub ieee80211ac: bool,
+    pub require_vht: bool,
     pub country: Option<&'static str>,
     pub ieee80211d: bool,
     pub beacon_int: u16,
@@ -276,6 +279,9 @@ impl Case {
                 secondary_channel: options
                     .secondary_channel
                     .or(self.secondary_channel),
+                center_channel: options.center_channel.or(self.center_channel),
+                ieee80211ac: options.ieee80211ac.unwrap_or(self.ieee80211ac),
+                require_vht: options.require_vht.unwrap_or(self.require_vht),
                 bss,
             }],
         }
@@ -382,6 +388,7 @@ impl Case {
             .map(|country| country.to_ascii_uppercase());
         let channel_width = options.channel_width.unwrap_or(self.channel_width);
         let ht = options.ieee80211n.unwrap_or(self.ieee80211n);
+        let vht = options.ieee80211ac.unwrap_or(self.ieee80211ac);
         let supported = options
             .supported_rates
             .clone()
@@ -397,6 +404,8 @@ impl Case {
             "channel_width_mhz": channel_width,
             "ht": ht,
             "require_ht": options.require_ht.unwrap_or(self.require_ht),
+            "vht": vht,
+            "require_vht": options.require_vht.unwrap_or(self.require_vht),
             "beacon_interval": options.beacon_int.unwrap_or(self.beacon_int),
             "dtim_period": options.dtim_period.unwrap_or(primary.dtim_period),
             "supported_rates_100kbps": supported,
@@ -486,6 +495,7 @@ fn all_cases() -> Vec<Case> {
         named("open", "open authentication and data path", open()),
         named("ht20", "HT20 with required HT and data path", ht20()),
         named("ht40", "HT40 with required HT and data path", ht40()),
+        named("vht80", "VHT80 with required VHT and data path", vht80()),
         named(
             "wpa2-psk",
             "WPA2-Personal CCMP, PMF disabled",
@@ -660,6 +670,22 @@ fn ht40() -> Case {
     let mut case = ht20();
     case.channel_width = 40;
     case.secondary_channel = Some(1);
+    case
+}
+
+fn vht80() -> Case {
+    let mut case = open();
+    case.channel = 36;
+    case.hw_mode = "a";
+    case.country = Some("CN");
+    case.ieee80211d = true;
+    case.channel_width = 80;
+    case.center_channel = Some(42);
+    case.ieee80211n = true;
+    case.require_ht = true;
+    case.ieee80211ac = true;
+    case.require_vht = true;
+    case.bsses[0].wmm_enabled = true;
     case
 }
 
@@ -877,8 +903,11 @@ fn okc_roam() -> Case {
         hw_mode: "g",
         channel_width: 20,
         secondary_channel: None,
+        center_channel: None,
         ieee80211n: false,
         require_ht: false,
+        ieee80211ac: false,
+        require_vht: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -954,8 +983,11 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
         hw_mode: "g",
         channel_width: 20,
         secondary_channel: None,
+        center_channel: None,
         ieee80211n: false,
         require_ht: false,
+        ieee80211ac: false,
+        require_vht: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1052,8 +1084,11 @@ fn single(
         hw_mode: "g",
         channel_width: 20,
         secondary_channel: None,
+        center_channel: None,
         ieee80211n: false,
         require_ht: false,
+        ieee80211ac: false,
+        require_vht: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1211,8 +1246,11 @@ mod tests {
             hw_mode: None,
             channel_width: None,
             secondary_channel: None,
+            center_channel: None,
             ieee80211n: None,
             require_ht: None,
+            ieee80211ac: None,
+            require_vht: None,
             country: None,
             beacon_int: None,
             dtim_period: None,
@@ -1236,6 +1274,7 @@ mod tests {
             "open",
             "ht20",
             "ht40",
+            "vht80",
             "wpa2-psk",
             "open-bridge",
             "open-isolate",
@@ -1297,6 +1336,7 @@ mod tests {
         for name in [
             "ht20",
             "ht40",
+            "vht80",
             "open-5ghz",
             "beacon-dtim",
             "custom-rates",
@@ -1335,6 +1375,14 @@ mod tests {
                         radio.secondary_channel,
                         (name == "ht40").then_some(1)
                     );
+                }
+                "vht80" => {
+                    assert_eq!(radio.channel, 36);
+                    assert_eq!(radio.channel_width, ChannelWidth::Mhz80);
+                    assert_eq!(radio.center_channel, Some(42));
+                    assert!(radio.ieee80211ac);
+                    assert!(radio.require_vht);
+                    assert!(radio.bss[0].wmm_enabled);
                 }
                 "open-5ghz" => {
                     assert_eq!(radio.channel, 36);

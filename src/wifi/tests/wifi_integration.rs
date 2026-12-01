@@ -506,6 +506,23 @@ fn ht40_ap_config() -> ApConfig {
     config
 }
 
+fn vht80_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-VHT80");
+    let radio = &mut config.radios[0];
+    radio.channel = 36;
+    radio.hw_mode = "a".to_string();
+    radio.country = Some("CN".to_string());
+    radio.ieee80211d = true;
+    radio.ieee80211n = true;
+    radio.require_ht = true;
+    radio.ieee80211ac = true;
+    radio.require_vht = true;
+    radio.channel_width = ChannelWidth::Mhz80;
+    radio.center_channel = Some(42);
+    radio.bss[0].wmm_enabled = true;
+    config
+}
+
 fn limited_ap_config(max_num_sta: u16) -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-Limited");
     config.radios[0].bss[0].max_num_sta = max_num_sta;
@@ -1132,6 +1149,46 @@ async fn wifi_client_ht40_connect() {
     assert!(
         output.contains("width: 40 MHz"),
         "the station did not negotiate HT40:\n{output}"
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_vht80_connect() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_vht80_connect: test binary not running as \
+             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(vht80_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-VHT80", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    ping_ap_via(TEST_NIC);
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("connected BSS metadata");
+    assert!(info.ht && info.vht);
+    assert_eq!(info.channel_width_mhz, 80);
+    let output = Command::new("iw")
+        .args(["dev", TEST_NIC, "info"])
+        .output()
+        .expect("iw dev info");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.contains("width: 80 MHz"),
+        "the station did not negotiate VHT80:\n{output}"
     );
     client.shutdown().await;
 }

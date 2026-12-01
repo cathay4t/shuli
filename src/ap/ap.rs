@@ -71,6 +71,7 @@ const WLAN_AUTH_FT: u16 = 2;
 const WLAN_AUTH_SAE: u16 = 3;
 const WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA: u16 = 17;
 const WLAN_STATUS_ASSOC_DENIED_NO_HT: u16 = 27;
+const WLAN_STATUS_ASSOC_DENIED_NO_VHT: u16 = 104;
 
 struct RadioRuntime {
     wiphy: u32,
@@ -86,6 +87,7 @@ struct RadioRuntime {
     country: Option<[u8; 2]>,
     phy_ies: PhyIes,
     require_ht: bool,
+    require_vht: bool,
 }
 
 struct Station {
@@ -174,6 +176,7 @@ struct BssRuntime {
     country: Option<[u8; 2]>,
     phy_ies: PhyIes,
     require_ht: bool,
+    require_vht: bool,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -327,7 +330,7 @@ impl ApDaemon {
             let freq = nl::channel_frequency(radio.channel, &radio.hw_mode)?;
             let band_caps =
                 phy::read_band_capabilities(&mut handle, wiphy, freq).await?;
-            let phy_ies = PhyIes::new(radio, &band_caps)?;
+            let phy_ies = PhyIes::new(radio, freq, &band_caps)?;
             let (rates, basic_rates) = radio.encoded_rate_sets()?;
             radios.push(RadioRuntime {
                 wiphy,
@@ -347,6 +350,7 @@ impl ApDaemon {
                 },
                 phy_ies,
                 require_ht: radio.require_ht,
+                require_vht: radio.require_vht,
             });
             prepare_bsses(
                 &mut handle,
@@ -1312,6 +1316,26 @@ impl ApDaemon {
                 capability,
                 0,
                 WLAN_STATUS_ASSOC_DENIED_NO_HT,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
+        if self.bss[index].require_vht && station_phy.vht.is_none() {
+            log::warn!(
+                "{}: rejecting association from {}: VHT is required",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_ASSOC_DENIED_NO_VHT,
                 &[],
             )
             .await?;
@@ -3318,6 +3342,7 @@ async fn prepare_bsses(
             country: rt.country,
             phy_ies: rt.phy_ies.clone(),
             require_ht: rt.require_ht,
+            require_vht: rt.require_vht,
             created,
             running: false,
             next_aid: 1,
@@ -3518,7 +3543,12 @@ async fn start_bss(
     if let Some(attr) = ap_isolate_attr(bss.config.ap_isolate) {
         attrs = attrs.replace(attr);
     }
-    if let Some(channel_type) = bss.phy_ies.channel_type() {
+    if let Some(channel_width) = bss.phy_ies.channel_width() {
+        attrs = attrs.replace(Nl80211Attr::ChannelWidth(channel_width));
+        if let Some(center) = bss.phy_ies.center_frequency_mhz() {
+            attrs = attrs.replace(Nl80211Attr::CenterFreq1(center));
+        }
+    } else if let Some(channel_type) = bss.phy_ies.channel_type() {
         attrs = attrs.replace(Nl80211Attr::WiphyChannelType(channel_type));
     }
     let attrs = attrs.build();
@@ -3591,6 +3621,9 @@ fn station_phy_capabilities(
     nl::StationPhyCapabilities {
         ht: wl_nl80211::find_ie(assoc_ies, phy::EID_HT_CAPABILITY)
             .filter(|capability| capability.len() >= 26)
+            .map(<[u8]>::to_vec),
+        vht: wl_nl80211::find_ie(assoc_ies, phy::EID_VHT_CAPABILITY)
+            .filter(|capability| capability.len() >= 12)
             .map(<[u8]>::to_vec),
         wmm: wmm_enabled,
     }

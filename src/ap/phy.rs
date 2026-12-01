@@ -6,18 +6,21 @@ use futures_util::TryStreamExt;
 use netlink_packet_core::Emitable;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Ieee80211HtCaps, Ieee80211HtMcsInfo, Nl80211Attr, Nl80211BandInfo,
-    Nl80211Command, Nl80211FrequencyInfo, Nl80211Handle,
-    Nl80211HtWiphyChannelType,
+    Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211VhtCapInfo,
+    Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211BandInfo,
+    Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
+    Nl80211Handle, Nl80211HtWiphyChannelType,
 };
 
 use crate::{
     config::{ChannelWidth, RadioConfig},
-    ies,
+    ies, nl,
 };
 
 pub(crate) const EID_HT_CAPABILITY: u8 = 45;
 const EID_HT_OPERATION: u8 = 61;
+pub(crate) const EID_VHT_CAPABILITY: u8 = 191;
+const EID_VHT_OPERATION: u8 = 192;
 
 #[derive(Debug, Clone)]
 pub(crate) struct HtCapability {
@@ -27,6 +30,12 @@ pub(crate) struct HtCapability {
     pub(crate) ampdu_density: u8,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct VhtCapability {
+    pub(crate) caps: Ieee80211VhtCapInfo,
+    pub(crate) mcs: Ieee80211VhtMcsInfo,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FrequencyCapability {
     pub(crate) disabled: bool,
@@ -34,11 +43,15 @@ pub(crate) struct FrequencyCapability {
     pub(crate) radar: bool,
     pub(crate) no_ht40_minus: bool,
     pub(crate) no_ht40_plus: bool,
+    pub(crate) no_80mhz: bool,
+    pub(crate) no_160mhz: bool,
+    pub(crate) no_320mhz: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BandCapabilities {
     pub(crate) ht: Option<HtCapability>,
+    pub(crate) vht: Option<VhtCapability>,
     pub(crate) frequency: FrequencyCapability,
 }
 
@@ -47,12 +60,17 @@ pub(crate) struct BandCapabilities {
 pub(crate) struct PhyIes {
     pub(crate) ht_capability: Vec<u8>,
     pub(crate) ht_operation: Vec<u8>,
+    pub(crate) vht_capability: Vec<u8>,
+    pub(crate) vht_operation: Vec<u8>,
     channel_type: Option<Nl80211HtWiphyChannelType>,
+    channel_width: Option<Nl80211ChannelWidth>,
+    center_frequency_mhz: Option<u32>,
 }
 
 impl PhyIes {
     pub(crate) fn new(
         radio: &RadioConfig,
+        frequency_mhz: u32,
         capabilities: &BandCapabilities,
     ) -> Result<Self, WifiError> {
         if !radio.ieee80211n {
@@ -92,6 +110,14 @@ impl PhyIes {
                     "the selected channel does not support HT40+",
                 ));
             }
+            (ChannelWidth::Mhz80, _)
+                if capabilities.frequency.no_80mhz =>
+            {
+                return Err(WifiError::new(
+                    ErrorKind::NoSupport,
+                    "the selected channel does not support 80 MHz",
+                ));
+            }
             _ => {}
         }
         let mut ht_capability = Vec::with_capacity(26);
@@ -110,19 +136,73 @@ impl PhyIes {
         let mut operation = vec![radio.channel as u8, ht_param, 0, 0, 0, 0];
         operation.resize(22, 0); // Basic HT-MCS set.
         let ht_operation = ies::ie(EID_HT_OPERATION, &operation);
-        let channel_type = match (radio.channel_width, radio.secondary_channel) {
-            (ChannelWidth::Mhz40, Some(-1)) => {
-                Some(Nl80211HtWiphyChannelType::Ht40Minus)
+        let (vht_capability, vht_operation, channel_type, channel_width) =
+            if radio.ieee80211ac {
+                let vht = capabilities.vht.as_ref().ok_or_else(|| {
+                    WifiError::new(
+                        ErrorKind::NoSupport,
+                        "the selected wiphy band does not support VHT",
+                    )
+                })?;
+                let mut capability = Vec::with_capacity(12);
+                vht.caps.emit_value(&mut capability).map_err(encode_error)?;
+                vht.mcs.emit_value(&mut capability).map_err(encode_error)?;
+                let channel_width = match radio.channel_width {
+                    ChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
+                    ChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
+                    ChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
+                    _ => unreachable!("validated VHT channel width"),
+                };
+                let vht_width = if radio.channel_width == ChannelWidth::Mhz80 {
+                    1
+                } else {
+                    0
+                };
+                let center_channel = radio.center_channel.unwrap_or(0) as u8;
+                (
+                    ies::ie(EID_VHT_CAPABILITY, &capability),
+                    ies::ie(
+                        EID_VHT_OPERATION,
+                        &[vht_width, center_channel, 0, 0, 0],
+                    ),
+                    None,
+                    Some(channel_width),
+                )
+            } else {
+                let channel_type =
+                    match (radio.channel_width, radio.secondary_channel) {
+                        (ChannelWidth::Mhz40, Some(-1)) => {
+                            Some(Nl80211HtWiphyChannelType::Ht40Minus)
+                        }
+                        (ChannelWidth::Mhz40, Some(1)) => {
+                            Some(Nl80211HtWiphyChannelType::Ht40Plus)
+                        }
+                        _ => None,
+                    };
+                (Vec::new(), Vec::new(), channel_type, None)
+            };
+        let center_frequency_mhz = channel_width.map(|_| match radio.channel_width {
+            ChannelWidth::Mhz20 => frequency_mhz,
+            ChannelWidth::Mhz40 => {
+                frequency_mhz.saturating_add_signed(
+                    i32::from(radio.secondary_channel.unwrap_or(0) * 10),
+                )
             }
-            (ChannelWidth::Mhz40, Some(1)) => {
-                Some(Nl80211HtWiphyChannelType::Ht40Plus)
-            }
-            _ => None,
-        };
+            ChannelWidth::Mhz80 => nl::channel_frequency(
+                radio.center_channel.expect("validated center channel"),
+                &radio.hw_mode,
+            )
+            .expect("validated center channel"),
+            _ => unreachable!("validated VHT channel width"),
+        });
         Ok(Self {
             ht_capability: ies::ie(EID_HT_CAPABILITY, &ht_capability),
             ht_operation,
+            vht_capability,
+            vht_operation,
             channel_type,
+            channel_width,
+            center_frequency_mhz,
         })
     }
 
@@ -130,9 +210,19 @@ impl PhyIes {
         self.channel_type
     }
 
+    pub(crate) fn channel_width(&self) -> Option<Nl80211ChannelWidth> {
+        self.channel_width
+    }
+
+    pub(crate) fn center_frequency_mhz(&self) -> Option<u32> {
+        self.center_frequency_mhz
+    }
+
     pub(crate) fn append_to(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.ht_capability);
         out.extend_from_slice(&self.ht_operation);
+        out.extend_from_slice(&self.vht_capability);
+        out.extend_from_slice(&self.vht_operation);
     }
 }
 
@@ -202,11 +292,17 @@ fn merge_band_capabilities(
     if target.ht.is_none() {
         target.ht = source.ht;
     }
+    if target.vht.is_none() {
+        target.vht = source.vht;
+    }
     target.frequency.disabled |= source.frequency.disabled;
     target.frequency.no_ir |= source.frequency.no_ir;
     target.frequency.radar |= source.frequency.radar;
     target.frequency.no_ht40_minus |= source.frequency.no_ht40_minus;
     target.frequency.no_ht40_plus |= source.frequency.no_ht40_plus;
+    target.frequency.no_80mhz |= source.frequency.no_80mhz;
+    target.frequency.no_160mhz |= source.frequency.no_160mhz;
+    target.frequency.no_320mhz |= source.frequency.no_320mhz;
 }
 
 fn band_supports_frequency(band: &wl_nl80211::Nl80211Band, freq: u32) -> bool {
@@ -230,6 +326,8 @@ fn band_capabilities(
     let mut ht_mcs = None;
     let mut ampdu_factor = 0;
     let mut ampdu_density = 0;
+    let mut vht_caps = None;
+    let mut vht_mcs = None;
     for info in &band.info {
         match info {
             Nl80211BandInfo::Freqs(freqs) => {
@@ -260,6 +358,8 @@ fn band_capabilities(
             Nl80211BandInfo::HtAmpduDensity(value) => {
                 ampdu_density = *value;
             }
+            Nl80211BandInfo::VhtCap(caps) => vht_caps = Some(*caps),
+            Nl80211BandInfo::VhtMcsSet(mcs) => vht_mcs = Some(*mcs),
             _ => {}
         }
     }
@@ -270,6 +370,9 @@ fn band_capabilities(
             ampdu_factor,
             ampdu_density,
         });
+    }
+    if let (Some(caps), Some(mcs)) = (vht_caps, vht_mcs) {
+        capabilities.vht = Some(VhtCapability { caps, mcs });
     }
     Ok(capabilities)
 }
@@ -297,6 +400,9 @@ fn apply_frequency_flag(
         Nl80211FrequencyInfo::NoHt40Plus => {
             capability.no_ht40_plus = true;
         }
+        Nl80211FrequencyInfo::No80Mhz => capability.no_80mhz = true,
+        Nl80211FrequencyInfo::No160Mhz => capability.no_160mhz = true,
+        Nl80211FrequencyInfo::No320Mhz => capability.no_320mhz = true,
         _ => {}
     }
 }
@@ -323,6 +429,7 @@ mod tests {
                 ampdu_factor: 3,
                 ampdu_density: 0,
             }),
+            vht: None,
             frequency: FrequencyCapability::default(),
         }
     }
@@ -343,6 +450,7 @@ mod tests {
     fn ht40_elements_encode_width_and_secondary_channel() {
         let phy = PhyIes::new(
             &radio(ChannelWidth::Mhz40, Some(1)),
+            2437,
             &ht_capabilities(),
         )
         .unwrap();
@@ -365,9 +473,46 @@ mod tests {
         capabilities.frequency.no_ht40_minus = true;
         let error = PhyIes::new(
             &radio(ChannelWidth::Mhz40, Some(-1)),
+            2437,
             &capabilities,
         )
         .unwrap_err();
         assert!(error.msg.contains("HT40-"));
+    }
+
+    #[test]
+    fn vht80_elements_and_start_channel_are_encoded() {
+        let mut capabilities = ht_capabilities();
+        capabilities.vht = Some(VhtCapability {
+            caps: Ieee80211VhtCapInfo::ShortGi80
+                | Ieee80211VhtCapInfo::MaxMpduLength11454,
+            mcs: Ieee80211VhtMcsInfo {
+                rx_mcs_map: 0xfffc,
+                rx_highest: 0,
+                tx_mcs_map: 0xfffc,
+                tx_highest: 0,
+            },
+        });
+        let radio = RadioConfig {
+            channel: 36,
+            hw_mode: "a".to_string(),
+            ieee80211n: true,
+            require_ht: true,
+            ieee80211ac: true,
+            require_vht: true,
+            channel_width: ChannelWidth::Mhz80,
+            center_channel: Some(42),
+            ..Default::default()
+        };
+        let phy = PhyIes::new(&radio, 5180, &capabilities).unwrap();
+        assert_eq!(phy.vht_capability[0], EID_VHT_CAPABILITY);
+        assert_eq!(phy.vht_capability[1], 12);
+        assert_eq!(phy.vht_operation[0], EID_VHT_OPERATION);
+        assert_eq!(phy.vht_operation[1], 5);
+        assert_eq!(phy.vht_operation[2], 1);
+        assert_eq!(phy.vht_operation[3], 42);
+        assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(80)));
+        assert_eq!(phy.center_frequency_mhz(), Some(5210));
+        assert!(phy.channel_type().is_none());
     }
 }

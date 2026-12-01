@@ -22,8 +22,11 @@ pub(crate) struct ApOptions {
     pub hw_mode: Option<String>,
     pub channel_width: Option<u16>,
     pub secondary_channel: Option<i8>,
+    pub center_channel: Option<u32>,
     pub ieee80211n: Option<bool>,
     pub require_ht: Option<bool>,
+    pub ieee80211ac: Option<bool>,
+    pub require_vht: Option<bool>,
     pub country: Option<String>,
     pub beacon_int: Option<u16>,
     pub dtim_period: Option<u8>,
@@ -75,8 +78,11 @@ fn parse_ap(
         hw_mode: None,
         channel_width: None,
         secondary_channel: None,
+        center_channel: None,
         ieee80211n: None,
         require_ht: None,
+        ieee80211ac: None,
+        require_vht: None,
         country: None,
         beacon_int: None,
         dtim_period: None,
@@ -137,10 +143,20 @@ fn parse_ap(
                 }
                 options.secondary_channel = Some(secondary);
             }
+            "--center-channel" => {
+                options.center_channel =
+                    Some(next(&mut args, &arg)?.parse().map_err(|error| {
+                        format!("invalid center channel: {error}")
+                    })?)
+            }
             "--ht" => options.ieee80211n = Some(true),
             "--no-ht" => options.ieee80211n = Some(false),
             "--require-ht" => options.require_ht = Some(true),
             "--no-require-ht" => options.require_ht = Some(false),
+            "--vht" => options.ieee80211ac = Some(true),
+            "--no-vht" => options.ieee80211ac = Some(false),
+            "--require-vht" => options.require_vht = Some(true),
+            "--no-require-vht" => options.require_vht = Some(false),
             "--country" => options.country = Some(next(&mut args, &arg)?),
             "--beacon-int" => {
                 options.beacon_int =
@@ -255,9 +271,13 @@ AP options:
   --hw-mode MODE            a, b, or g override
   --channel-width N         20, 40, 80, 160, or 320 MHz override
   --secondary-channel N     HT40 secondary channel: -1 or 1
+  --center-channel N        center channel for 80 MHz operation
   --ht / --no-ht            IEEE 802.11n override
   --require-ht / --no-require-ht
                             require HT at association
+  --vht / --no-vht          IEEE 802.11ac override
+  --require-vht / --no-require-vht
+                            require VHT at association
   --country CODE            regulatory country override
   --beacon-int N            beacon interval override
   --dtim-period N           DTIM period override
@@ -301,8 +321,12 @@ mod tests {
                 "40",
                 "--secondary-channel",
                 "1",
+                "--center-channel",
+                "42",
                 "--ht",
                 "--require-ht",
+                "--vht",
+                "--require-vht",
                 "--country",
                 "cn",
                 "--beacon-int",
@@ -331,8 +355,11 @@ mod tests {
         assert_eq!(options.hw_mode.as_deref(), Some("a"));
         assert_eq!(options.channel_width, Some(40));
         assert_eq!(options.secondary_channel, Some(1));
+        assert_eq!(options.center_channel, Some(42));
         assert_eq!(options.ieee80211n, Some(true));
         assert_eq!(options.require_ht, Some(true));
+        assert_eq!(options.ieee80211ac, Some(true));
+        assert_eq!(options.require_vht, Some(true));
         assert_eq!(options.country.as_deref(), Some("cn"));
         assert_eq!(options.beacon_int, Some(200));
         assert_eq!(options.dtim_period, Some(3));

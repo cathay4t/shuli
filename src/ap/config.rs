@@ -12,6 +12,7 @@ const LEGACY_RATES: [u16; 12] =
     [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540];
 const SUPPORTED_SAE_GROUPS: [u16; 1] = [19];
 const HT_PHY_RATE: u8 = 0xff;
+const VHT_PHY_RATE: u8 = 0xfe;
 
 /// Top-level daemon configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -71,6 +72,15 @@ pub struct RadioConfig {
     /// `1` above the primary channel.
     #[serde(default)]
     pub secondary_channel: Option<i8>,
+    /// Center channel for 80 MHz operation.
+    #[serde(default)]
+    pub center_channel: Option<u32>,
+    /// Enable IEEE 802.11ac (VHT).
+    #[serde(default)]
+    pub ieee80211ac: bool,
+    /// Reject associations from stations without VHT capabilities.
+    #[serde(default)]
+    pub require_vht: bool,
     /// BSSes served by this radio.
     #[serde(default)]
     pub bss: Vec<BssConfig>,
@@ -92,6 +102,9 @@ impl Default for RadioConfig {
             require_ht: false,
             channel_width: ChannelWidth::Mhz20,
             secondary_channel: None,
+            center_channel: None,
+            ieee80211ac: false,
+            require_vht: false,
             bss: Vec::new(),
         }
     }
@@ -176,6 +189,9 @@ impl RadioConfig {
             .collect::<Vec<_>>();
         if self.require_ht {
             supported.push(HT_PHY_RATE);
+        }
+        if self.require_vht {
+            supported.push(VHT_PHY_RATE);
         }
         let basic = basic_100kbps
             .into_iter()
@@ -718,10 +734,28 @@ impl ApConfig {
                     "require_ht requires ieee80211n",
                 ));
             }
+            if radio.require_vht && !radio.ieee80211ac {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "require_vht requires ieee80211ac",
+                ));
+            }
+            if radio.ieee80211ac && !radio.ieee80211n {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "ieee80211ac requires ieee80211n",
+                ));
+            }
             if radio.ieee80211n && radio.hw_mode == "b" {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
                     "ieee80211n is not valid with hw_mode b",
+                ));
+            }
+            if radio.ieee80211ac && radio.hw_mode != "a" {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "ieee80211ac requires hw_mode a",
                 ));
             }
             match radio.channel_width {
@@ -730,6 +764,12 @@ impl ApConfig {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
                             "secondary_channel requires 40 MHz operation",
+                        ));
+                    }
+                    if radio.center_channel.is_some() {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "center_channel requires 80 MHz operation",
                         ));
                     }
                 }
@@ -746,13 +786,39 @@ impl ApConfig {
                             "40 MHz operation requires secondary_channel -1 or 1",
                         ));
                     }
+                    if radio.center_channel.is_some() {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "center_channel requires 80 MHz operation",
+                        ));
+                    }
                 }
-                other => {
+                ChannelWidth::Mhz80 => {
+                    if !radio.ieee80211ac {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "80 MHz operation requires ieee80211ac",
+                        ));
+                    }
+                    if radio.secondary_channel.is_some() {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "80 MHz operation does not use secondary_channel",
+                        ));
+                    }
+                    if radio.center_channel.is_none() {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "80 MHz operation requires center_channel",
+                        ));
+                    }
+                }
+                ChannelWidth::Mhz160 | ChannelWidth::Mhz320 => {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
-                            "{} MHz operation requires VHT",
-                            u16::from(other)
+                            "{} MHz operation is not supported",
+                            u16::from(radio.channel_width)
                         ),
                     ));
                 }
@@ -1067,6 +1133,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
         };
@@ -1101,6 +1170,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1127,6 +1199,9 @@ mod tests {
             require_ht: false,
             channel_width: Default::default(),
             secondary_channel: None,
+            center_channel: None,
+            ieee80211ac: false,
+            require_vht: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.rate_sets().unwrap();
@@ -1157,6 +1232,9 @@ mod tests {
             require_ht: false,
             channel_width: Default::default(),
             secondary_channel: None,
+            center_channel: None,
+            ieee80211ac: false,
+            require_vht: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.encoded_rate_sets().unwrap();
@@ -1189,6 +1267,54 @@ mod tests {
             radios: vec![radio],
         };
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn required_vht_validates_dependencies_and_80mhz_center() {
+        let mut radio = RadioConfig {
+            channel: 36,
+            hw_mode: "a".to_string(),
+            ieee80211n: true,
+            require_ht: true,
+            ieee80211ac: true,
+            require_vht: true,
+            channel_width: ChannelWidth::Mhz80,
+            center_channel: Some(42),
+            bss: vec![bss("vht")],
+            ..Default::default()
+        };
+        radio.bss[0].wmm_enabled = true;
+        let rates = radio.encoded_rate_sets().unwrap().0;
+        assert!(rates.contains(&0xff));
+        assert!(rates.contains(&0xfe));
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio.clone()],
+            }
+            .validate()
+            .is_ok()
+        );
+
+        radio.center_channel = None;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio.clone()],
+            }
+            .validate()
+            .is_err()
+        );
+        radio.center_channel = Some(42);
+        radio.ieee80211ac = false;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio],
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -1227,6 +1353,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1254,6 +1383,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1283,6 +1415,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1313,6 +1448,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1348,6 +1486,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1383,6 +1524,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1418,6 +1562,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1445,6 +1592,9 @@ mod tests {
                 require_ht: false,
                 channel_width: Default::default(),
                 secondary_channel: None,
+                center_channel: None,
+                ieee80211ac: false,
+                require_vht: false,
                 bss: vec![bss("test")],
             }],
         };
