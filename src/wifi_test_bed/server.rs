@@ -327,6 +327,43 @@ async fn run_case(
         platform::prepare_interface(interface, false)?;
         return Err(error);
     }
+    if case.wait_pmksa_expiry {
+        let station_mac = station_mac.ok_or_else(|| {
+            "station did not report its MAC address for PMKSA fallback"
+                .to_string()
+        })?;
+        if let Err(error) = disconnect_station(&socket, station_mac).await {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        if let Err(error) = wait_for_state(
+            connection,
+            case.name,
+            "data_ready",
+            wait,
+            &events_path,
+        )
+        .await
+        {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        if let Err(error) = wait_for_ap_metric(&socket, "pmksa_misses", 1).await
+        {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(error);
+        }
+        if let Err(error) = platform::ping(network_interface, STA_IP) {
+            stop_case(connection, &socket, daemon_task).await;
+            platform::prepare_interface(interface, false)?;
+            return Err(format!(
+                "WiFi data path failed after PMKSA fallback: {error}"
+            ));
+        }
+    }
 
     let roam_detail = if case.expects_roam {
         match run_btm_roam(
@@ -379,7 +416,10 @@ async fn run_case(
             format!("connected, pinged {STA_IP}, OKC roam completed")
         }
         None if case.wait_pmksa_expiry => {
-            format!("connected, pinged {STA_IP}, PMKSA expired")
+            format!(
+                "connected, pinged {STA_IP}, PMKSA expired and reconnect \
+                 required full SAE"
+            )
         }
         None => format!("connected and pinged {STA_IP}"),
     })
@@ -478,6 +518,27 @@ async fn wait_for_pmksa_expiry(socket: &Path) -> Result<(), String> {
             ));
         }
         sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn disconnect_station(
+    socket: &Path,
+    mac: [u8; 6],
+) -> Result<(), String> {
+    let mut client = ApControlClient::connect(socket)
+        .await
+        .map_err(|error| format!("failed to connect AP control: {error}"))?;
+    let response = client
+        .request(&ApControlRequest::Disassociate { mac, reason: 4 })
+        .await
+        .map_err(|error| format!("failed to disconnect station: {error}"))?;
+    if response.ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to disconnect station: {}",
+            response.message
+        ))
     }
 }
 
