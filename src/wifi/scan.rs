@@ -1355,10 +1355,15 @@ fn extract_rates(ies: &[u8]) -> (Vec<u16>, Vec<u16>) {
         }
         if matches!(id, 1 | 50) {
             for encoded in &ies[body..body + len] {
-                let rate = u16::from(encoded & 0x7f) * 5;
-                if rate == 0 {
+                let encoded_rate = encoded & 0x7f;
+                // Values above 108 (54 Mbps) are reserved BSS Membership
+                // Selectors for HT/VHT/HE/EHT, not legacy rates. In
+                // particular, 0xfa..=0xff have bit 7 set and must not be
+                // mistaken for basic rates.
+                if !(1..=108).contains(&encoded_rate) {
                     continue;
                 }
+                let rate = u16::from(encoded_rate) * 5;
                 if !supported.contains(&rate) {
                     supported.push(rate);
                 }
@@ -1718,7 +1723,7 @@ mod tests {
         BssInfo, MAX_SCAN_SSIDS, SecurityType, best_hinted_candidate_filtered,
         best_prefered_candidate_filtered, best_retry_candidate,
         best_scan_candidate, configured_hint_frequencies, extract_phy_metadata,
-        next_scan_ssids,
+        extract_rates, next_scan_ssids,
     };
     use crate::{KnownBss, NetworkConfig};
 
@@ -1747,6 +1752,17 @@ mod tests {
         let phy = extract_phy_metadata(&ies);
         assert!(phy.vht);
         assert_eq!(phy.channel_width_mhz, 40);
+    }
+
+    #[test]
+    fn phy_membership_selectors_are_not_legacy_rates() {
+        let ies = [
+            1, 4, 0x82, 0x84, 0x0b, 0x16, // 1, 2, 5.5, 11 Mbps
+            50, 3, 0xff, 0xfe, 0xfa, // HT, VHT, HE membership selectors
+        ];
+        let (supported, basic) = extract_rates(&ies);
+        assert_eq!(supported, vec![10, 20, 55, 110]);
+        assert_eq!(basic, vec![10, 20]);
     }
 
     #[test]
