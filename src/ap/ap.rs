@@ -72,6 +72,7 @@ const WLAN_AUTH_SAE: u16 = 3;
 const WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA: u16 = 17;
 const WLAN_STATUS_ASSOC_DENIED_NO_HT: u16 = 27;
 const WLAN_STATUS_ASSOC_DENIED_NO_VHT: u16 = 104;
+const WLAN_STATUS_ASSOC_DENIED_NO_HE: u16 = 124;
 
 struct RadioRuntime {
     wiphy: u32,
@@ -88,6 +89,7 @@ struct RadioRuntime {
     phy_ies: PhyIes,
     require_ht: bool,
     require_vht: bool,
+    require_he: bool,
 }
 
 struct Station {
@@ -177,6 +179,7 @@ struct BssRuntime {
     phy_ies: PhyIes,
     require_ht: bool,
     require_vht: bool,
+    require_he: bool,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -351,6 +354,7 @@ impl ApDaemon {
                 phy_ies,
                 require_ht: radio.require_ht,
                 require_vht: radio.require_vht,
+                require_he: radio.require_he,
             });
             prepare_bsses(
                 &mut handle,
@@ -1336,6 +1340,26 @@ impl ApDaemon {
                 capability,
                 0,
                 WLAN_STATUS_ASSOC_DENIED_NO_VHT,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
+        if self.bss[index].require_he && station_phy.he.is_none() {
+            log::warn!(
+                "{}: rejecting association from {}: HE is required",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_ASSOC_DENIED_NO_HE,
                 &[],
             )
             .await?;
@@ -3343,6 +3367,7 @@ async fn prepare_bsses(
             phy_ies: rt.phy_ies.clone(),
             require_ht: rt.require_ht,
             require_vht: rt.require_vht,
+            require_he: rt.require_he,
             created,
             running: false,
             next_aid: 1,
@@ -3625,8 +3650,28 @@ fn station_phy_capabilities(
         vht: wl_nl80211::find_ie(assoc_ies, phy::EID_VHT_CAPABILITY)
             .filter(|capability| capability.len() >= 12)
             .map(<[u8]>::to_vec),
+        he: find_extension_ie(assoc_ies, phy::EXT_ID_HE_CAPABILITY)
+            .filter(|capability| capability.len() >= 17)
+            .map(<[u8]>::to_vec),
         wmm: wmm_enabled,
     }
+}
+
+fn find_extension_ie<'a>(ies: &'a [u8], extension_id: u8) -> Option<&'a [u8]> {
+    let mut offset = 0usize;
+    while offset + 2 <= ies.len() {
+        let id = ies[offset];
+        let len = ies[offset + 1] as usize;
+        let body = offset + 2;
+        if body + len > ies.len() {
+            return None;
+        }
+        if id == 255 && len >= 1 && ies[body] == extension_id {
+            return Some(&ies[body + 1..body + len]);
+        }
+        offset = body + len;
+    }
+    None
 }
 
 fn inactivity_timeout(bss: &BssConfig) -> Option<u16> {

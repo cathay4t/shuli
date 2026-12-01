@@ -24,6 +24,8 @@ pub(crate) struct Case {
     pub require_ht: bool,
     pub ieee80211ac: bool,
     pub require_vht: bool,
+    pub ieee80211ax: bool,
+    pub require_he: bool,
     pub country: Option<&'static str>,
     pub ieee80211d: bool,
     pub beacon_int: u16,
@@ -282,6 +284,8 @@ impl Case {
                 center_channel: options.center_channel.or(self.center_channel),
                 ieee80211ac: options.ieee80211ac.unwrap_or(self.ieee80211ac),
                 require_vht: options.require_vht.unwrap_or(self.require_vht),
+                ieee80211ax: options.ieee80211ax.unwrap_or(self.ieee80211ax),
+                require_he: options.require_he.unwrap_or(self.require_he),
                 bss,
             }],
         }
@@ -389,6 +393,7 @@ impl Case {
         let channel_width = options.channel_width.unwrap_or(self.channel_width);
         let ht = options.ieee80211n.unwrap_or(self.ieee80211n);
         let vht = options.ieee80211ac.unwrap_or(self.ieee80211ac);
+        let he = options.ieee80211ax.unwrap_or(self.ieee80211ax);
         let supported = options
             .supported_rates
             .clone()
@@ -406,6 +411,8 @@ impl Case {
             "require_ht": options.require_ht.unwrap_or(self.require_ht),
             "vht": vht,
             "require_vht": options.require_vht.unwrap_or(self.require_vht),
+            "he": he,
+            "require_he": options.require_he.unwrap_or(self.require_he),
             "beacon_interval": options.beacon_int.unwrap_or(self.beacon_int),
             "dtim_period": options.dtim_period.unwrap_or(primary.dtim_period),
             "supported_rates_100kbps": supported,
@@ -496,6 +503,7 @@ fn all_cases() -> Vec<Case> {
         named("ht20", "HT20 with required HT and data path", ht20()),
         named("ht40", "HT40 with required HT and data path", ht40()),
         named("vht80", "VHT80 with required VHT and data path", vht80()),
+        named("he80", "HE80 with required HE and data path", he80()),
         named(
             "wpa2-psk",
             "WPA2-Personal CCMP, PMF disabled",
@@ -686,6 +694,13 @@ fn vht80() -> Case {
     case.ieee80211ac = true;
     case.require_vht = true;
     case.bsses[0].wmm_enabled = true;
+    case
+}
+
+fn he80() -> Case {
+    let mut case = vht80();
+    case.ieee80211ax = true;
+    case.require_he = true;
     case
 }
 
@@ -908,6 +923,8 @@ fn okc_roam() -> Case {
         require_ht: false,
         ieee80211ac: false,
         require_vht: false,
+        ieee80211ax: false,
+        require_he: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -988,6 +1005,8 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
         require_ht: false,
         ieee80211ac: false,
         require_vht: false,
+        ieee80211ax: false,
+        require_he: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1089,6 +1108,8 @@ fn single(
         require_ht: false,
         ieee80211ac: false,
         require_vht: false,
+        ieee80211ax: false,
+        require_he: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1251,6 +1272,8 @@ mod tests {
             require_ht: None,
             ieee80211ac: None,
             require_vht: None,
+            ieee80211ax: None,
+            require_he: None,
             country: None,
             beacon_int: None,
             dtim_period: None,
@@ -1275,6 +1298,7 @@ mod tests {
             "ht20",
             "ht40",
             "vht80",
+            "he80",
             "wpa2-psk",
             "open-bridge",
             "open-isolate",
@@ -1337,6 +1361,7 @@ mod tests {
             "ht20",
             "ht40",
             "vht80",
+            "he80",
             "open-5ghz",
             "beacon-dtim",
             "custom-rates",
@@ -1382,6 +1407,12 @@ mod tests {
                     assert_eq!(radio.center_channel, Some(42));
                     assert!(radio.ieee80211ac);
                     assert!(radio.require_vht);
+                    assert!(radio.bss[0].wmm_enabled);
+                }
+                "he80" => {
+                    assert!(radio.ieee80211ax);
+                    assert!(radio.require_he);
+                    assert_eq!(radio.channel_width, ChannelWidth::Mhz80);
                     assert!(radio.bss[0].wmm_enabled);
                 }
                 "open-5ghz" => {

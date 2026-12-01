@@ -20,6 +20,7 @@ const NL80211_ATTR_REG_ALPHA2: u16 = 33;
 const NL80211_ATTR_ACL_POLICY: u16 = 165;
 const NL80211_ATTR_HT_CAPABILITY: u16 = 31;
 const NL80211_ATTR_VHT_CAPABILITY: u16 = 157;
+const NL80211_ATTR_HE_CAPABILITY: u16 = 269;
 
 /// Drain a request stream to its ACK/response.
 pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
@@ -655,6 +656,7 @@ pub(crate) const NL80211_STA_FLAG_ASSOCIATED: u32 = 1 << 7;
 pub(crate) struct StationPhyCapabilities {
     pub(crate) ht: Option<Vec<u8>>,
     pub(crate) vht: Option<Vec<u8>>,
+    pub(crate) he: Option<Vec<u8>>,
     pub(crate) wmm: bool,
 }
 
@@ -716,6 +718,12 @@ pub(crate) async fn add_station(
         attrs.push(Nl80211Attr::Other(DefaultNla::new(
             NL80211_ATTR_VHT_CAPABILITY,
             vht.clone(),
+        )));
+    }
+    if let Some(he) = &phy.he {
+        attrs.push(Nl80211Attr::Other(DefaultNla::new(
+            NL80211_ATTR_HE_CAPABILITY,
+            he.clone(),
         )));
     }
     match drain(handle.station_add(attrs.clone()).execute().await).await {

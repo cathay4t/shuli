@@ -27,6 +27,8 @@ pub(crate) struct ApOptions {
     pub require_ht: Option<bool>,
     pub ieee80211ac: Option<bool>,
     pub require_vht: Option<bool>,
+    pub ieee80211ax: Option<bool>,
+    pub require_he: Option<bool>,
     pub country: Option<String>,
     pub beacon_int: Option<u16>,
     pub dtim_period: Option<u8>,
@@ -83,6 +85,8 @@ fn parse_ap(
         require_ht: None,
         ieee80211ac: None,
         require_vht: None,
+        ieee80211ax: None,
+        require_he: None,
         country: None,
         beacon_int: None,
         dtim_period: None,
@@ -157,6 +161,10 @@ fn parse_ap(
             "--no-vht" => options.ieee80211ac = Some(false),
             "--require-vht" => options.require_vht = Some(true),
             "--no-require-vht" => options.require_vht = Some(false),
+            "--he" => options.ieee80211ax = Some(true),
+            "--no-he" => options.ieee80211ax = Some(false),
+            "--require-he" => options.require_he = Some(true),
+            "--no-require-he" => options.require_he = Some(false),
             "--country" => options.country = Some(next(&mut args, &arg)?),
             "--beacon-int" => {
                 options.beacon_int =
@@ -278,6 +286,9 @@ AP options:
   --vht / --no-vht          IEEE 802.11ac override
   --require-vht / --no-require-vht
                             require VHT at association
+  --he / --no-he            IEEE 802.11ax override
+  --require-he / --no-require-he
+                            require HE at association
   --country CODE            regulatory country override
   --beacon-int N            beacon interval override
   --dtim-period N           DTIM period override
@@ -327,6 +338,8 @@ mod tests {
                 "--require-ht",
                 "--vht",
                 "--require-vht",
+                "--he",
+                "--require-he",
                 "--country",
                 "cn",
                 "--beacon-int",
@@ -360,6 +373,8 @@ mod tests {
         assert_eq!(options.require_ht, Some(true));
         assert_eq!(options.ieee80211ac, Some(true));
         assert_eq!(options.require_vht, Some(true));
+        assert_eq!(options.ieee80211ax, Some(true));
+        assert_eq!(options.require_he, Some(true));
         assert_eq!(options.country.as_deref(), Some("cn"));
         assert_eq!(options.beacon_int, Some(200));
         assert_eq!(options.dtim_period, Some(3));
