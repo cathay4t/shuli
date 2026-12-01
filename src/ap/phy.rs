@@ -110,7 +110,7 @@ fn eht_mcs_len(
 
 fn eht_ppe_len(header: u16) -> usize {
     let ru_count = (header & 0x01f0).count_ones() as usize;
-    let nss = usize::from(header & 0x000f);
+    let nss = usize::from(header & 0x000f) + 1;
     let padded = ru_count * nss * 3 * 2 + 9;
     padded.div_ceil(8).clamp(1, 32)
 }
@@ -138,7 +138,7 @@ impl HeCapability {
 
 fn he_ppe_len(header: u8) -> usize {
     let ru_count = (header & 0x78).count_ones() as usize;
-    let nss = usize::from(header & 0x07);
+    let nss = usize::from(header & 0x07) + 1;
     let padded = ru_count * nss * 3 * 2 + 7;
     padded.div_ceil(8).clamp(1, 25)
 }
@@ -1088,7 +1088,7 @@ fn he_capability_ie(capability: &HeCapability) -> Result<Vec<u8>, WifiError> {
 
 fn he_operation_ie(radio: &RadioConfig, six_ghz: bool) -> Vec<u8> {
     let mut operation = Vec::with_capacity(if six_ghz { 11 } else { 6 });
-    let parameters = if six_ghz { 1u32 << 17 } else { 0 };
+    let parameters = if six_ghz { 1u32 << 17 } else { 0x8000_3ff0 };
     operation.extend_from_slice(&parameters.to_le_bytes());
     operation.extend_from_slice(&0xfffcu16.to_le_bytes());
     if six_ghz {
@@ -1194,6 +1194,12 @@ mod tests {
             secondary_channel: secondary,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn ppe_threshold_length_counts_one_based_nss() {
+        assert_eq!(he_ppe_len(0x79), 7);
+        assert_eq!(eht_ppe_len(0x0011), 3);
     }
 
     #[test]
@@ -1426,6 +1432,8 @@ mod tests {
         assert_eq!(phy.he_operation[0], EID_EXTENSION);
         assert_eq!(phy.he_operation[2], EXT_ID_HE_OPERATION);
         assert_eq!(phy.he_operation[1], 7);
+        assert_eq!(&phy.he_operation[3..7], &[0xf0, 0x3f, 0x00, 0x80]);
+        assert_eq!(&phy.he_operation[7..9], &[0xfc, 0xff]);
     }
 
     #[test]
