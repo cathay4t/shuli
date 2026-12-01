@@ -26,7 +26,8 @@
 //! debugging.
 
 use std::{
-    path::PathBuf,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::LazyLock,
 };
@@ -107,7 +108,47 @@ const TEST_NIC: &str = "test-wlan0";
 const TEST_NIC2: &str = "test-wlan1";
 const AP_NIC: &str = "wifi_ap";
 const AP_NIC2: &str = "wifi_ap2";
-const TEST_NS: &str = "shuli_test";
+struct TestNs(LazyLock<String>);
+
+impl std::fmt::Display for TestNs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for TestNs {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_str()
+    }
+}
+
+impl TestNs {
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+static TEST_NS: TestNs = TestNs(LazyLock::new(|| {
+    format!("shuli-test-{}", std::process::id())
+}));
+
+fn test_dir() -> PathBuf {
+    static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+        let dir = std::env::temp_dir()
+            .join(format!("shuli-rs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create test directory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("restrict test directory permissions");
+        dir
+    });
+    DIR.clone()
+}
+
+fn test_path(name: &str) -> PathBuf {
+    test_dir().join(name)
+}
 const AP_IP: &str = "192.0.2.1";
 const AP_IP2: &str = "192.0.2.2";
 
@@ -203,8 +244,8 @@ impl WifiTestEnv {
         startup_timeout: std::time::Duration,
         wait_for_visibility: bool,
     ) {
-        let socket = PathBuf::from("/tmp/shuli_rs_test_apd.sock");
-        let config_path = PathBuf::from("/tmp/shuli_rs_test_apd.yml");
+        let socket = test_path("apd.sock");
+        let config_path = test_path("apd.yml");
         let _ = std::fs::remove_file(&socket);
         if let Some(bridge) = config
             .radios
@@ -228,14 +269,14 @@ impl WifiTestEnv {
         std::fs::write(&config_path, yaml).expect("write AP config");
 
         let bin = apd_bin();
-        let log = std::fs::File::create("/tmp/shuli_rs_test_apd.log")
-            .expect("create AP log");
+        let log =
+            std::fs::File::create(test_path("apd.log")).expect("create AP log");
         let stderr = log.try_clone().expect("clone AP log");
         let child = Command::new("ip")
             .args([
                 "netns",
                 "exec",
-                TEST_NS,
+                TEST_NS.as_str(),
                 bin.to_str().expect("AP daemon path"),
                 config_path.to_str().expect("AP config path"),
             ])
@@ -274,8 +315,8 @@ impl WifiTestEnv {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
-            .unwrap_or_default();
+        let log =
+            std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
         panic!("shuli-apd did not start:\n{log}");
     }
 }
@@ -315,8 +356,8 @@ impl Drop for WifiTestEnv {
 /// user file for the AP's internal EAP-TLS server.
 #[cfg(feature = "enterprise")]
 fn write_test_certs() {
-    let cert_dir = "/tmp/shuli_rs_test_certs";
-    std::fs::create_dir_all(cert_dir).expect("create cert dir");
+    let cert_dir = test_path("certs");
+    std::fs::create_dir_all(&cert_dir).expect("create cert dir");
     for name in [
         "ca.pem",
         "server.pem",
@@ -328,9 +369,9 @@ fn write_test_certs() {
             "{}/../../testdata/certs/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
-        std::fs::copy(&src, format!("{cert_dir}/{name}")).expect("copy cert");
+        std::fs::copy(&src, cert_dir.join(name)).expect("copy cert");
     }
-    std::fs::write("/tmp/shuli_rs_test_eap_users", "\"shuli-test\" TLS\n")
+    std::fs::write(test_path("eap_users"), "\"shuli-test\" TLS\n")
         .expect("write eap_user_file");
 }
 
@@ -390,8 +431,9 @@ fn apctl_bin() -> PathBuf {
 fn ap_cli(args: &str) {
     let bin = apctl_bin();
     sh_ok(&format!(
-        "{} -p /tmp/shuli_rs_test_apd.sock {args}",
-        bin.display()
+        "{} -p {} {args}",
+        bin.display(),
+        test_path("apd.sock").display()
     ));
 }
 
@@ -408,8 +450,7 @@ fn wait_for_ssid_on(iface: &str, ssid: &str) {
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
-        .unwrap_or_default();
+    let log = std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
     panic!("AP SSID {ssid} never appeared in a scan on {iface}:\n{log}");
 }
 
@@ -463,15 +504,15 @@ fn isolated_ap_config() -> ApConfig {
     config
 }
 
-fn acl_ap_config(accept: bool, file: &str) -> ApConfig {
+fn acl_ap_config(accept: bool, file: &Path) -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-ACL");
     let bss = &mut config.radios[0].bss[0];
     if accept {
         bss.macaddr_acl = shuli_ap::MacAddrAcl::DenyUnlessAccepted;
-        bss.accept_mac_file = Some(file.into());
+        bss.accept_mac_file = Some(file.to_path_buf());
     } else {
         bss.macaddr_acl = shuli_ap::MacAddrAcl::AcceptUnlessDenied;
-        bss.deny_mac_file = Some(file.into());
+        bss.deny_mac_file = Some(file.to_path_buf());
     }
     config
 }
@@ -656,13 +697,13 @@ fn rekey_ap_config(group_rekey: u32, ptk_rekey: u32) -> ApConfig {
 }
 
 fn psk_file_ap_config() -> ApConfig {
-    let path = "/tmp/shuli_rs_test_wpa_psk_file";
-    std::fs::write(path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
+    let path = test_path("wpa_psk_file");
+    std::fs::write(&path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
         .expect("write per-station PSK file");
     let mut bss = BssConfig::new("Test-WIFI-PSK-File");
     bss.security = SecurityConfig {
         mode: SecurityMode::Wpa2Psk,
-        wpa_psk_file: Some(path.into()),
+        wpa_psk_file: Some(path),
         ..Default::default()
     };
     ApConfig {
@@ -704,12 +745,12 @@ fn sha256_psk_ap_config() -> ApConfig {
 /// EAP server credentials shared by the Enterprise test APs.
 #[cfg(feature = "enterprise")]
 fn eap_server_config() -> EapServerConfig {
-    let cert_dir = "/tmp/shuli_rs_test_certs";
+    let cert_dir = test_path("certs").display().to_string();
     EapServerConfig {
         ca_cert: format!("{cert_dir}/ca.pem"),
         server_cert: format!("{cert_dir}/server.pem"),
         private_key: format!("{cert_dir}/server.key"),
-        users: Some("/tmp/shuli_rs_test_eap_users".to_string()),
+        users: Some(test_path("eap_users").display().to_string()),
     }
 }
 
@@ -976,11 +1017,8 @@ async fn run_until_ap_count(
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(12);
     loop {
-        let status = control_request(
-            std::path::Path::new("/tmp/shuli_rs_test_apd.sock"),
-            "status",
-        )
-        .expect("AP status");
+        let status = control_request(test_path("apd.sock").as_path(), "status")
+            .expect("AP status");
         let count = status_metric(&status, counter);
         if count >= minimum {
             return;
@@ -1015,11 +1053,8 @@ async fn run_until_pmksa_expiry(client: &mut WifiClient) {
         tokio::time::Instant::now() + std::time::Duration::from_secs(12);
     let mut seen_entry = false;
     loop {
-        let status = control_request(
-            std::path::Path::new("/tmp/shuli_rs_test_apd.sock"),
-            "status",
-        )
-        .expect("AP status");
+        let status = control_request(test_path("apd.sock").as_path(), "status")
+            .expect("AP status");
         let entries = status_metric(&status, "pmksa_entries");
         seen_entry |= entries > 0;
         if seen_entry && entries == 0 {
@@ -1173,7 +1208,15 @@ async fn wifi_client_ht40_connect() {
     let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ht40_ap_config());
     let ap_info = Command::new("ip")
-        .args(["netns", "exec", TEST_NS, "iw", "dev", AP_NIC, "info"])
+        .args([
+            "netns",
+            "exec",
+            TEST_NS.as_str(),
+            "iw",
+            "dev",
+            AP_NIC,
+            "info",
+        ])
         .output()
         .expect("iw AP info");
     let ap_info = format!(
@@ -1365,7 +1408,14 @@ async fn wifi_client_ap_bridge_attachment() {
     run_until_connected(&mut client, 20).await.expect("connect");
     let output = Command::new("ip")
         .args([
-            "netns", "exec", TEST_NS, "bridge", "link", "show", "dev", AP_NIC,
+            "netns",
+            "exec",
+            TEST_NS.as_str(),
+            "bridge",
+            "link",
+            "show",
+            "dev",
+            AP_NIC,
         ])
         .output()
         .expect("bridge link show");
@@ -1433,10 +1483,10 @@ async fn wifi_client_ap_mac_allow_list() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let path = "/tmp/shuli_rs_test_accept_macs";
-    std::fs::write(path, format!("{HWSIM0_PERM_MAC}\n"))
+    let path = test_path("accept_macs");
+    std::fs::write(&path, format!("{HWSIM0_PERM_MAC}\n"))
         .expect("write accept list");
-    let _env = WifiTestEnv::setup_ap_with_radios(acl_ap_config(true, path), 3);
+    let _env = WifiTestEnv::setup_ap_with_radios(acl_ap_config(true, &path), 3);
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-ACL", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -1470,10 +1520,11 @@ async fn wifi_client_ap_mac_deny_list() {
         return;
     }
     let _guard = WIFI_LOCK.lock().await;
-    let path = "/tmp/shuli_rs_test_deny_macs";
-    std::fs::write(path, format!("{HWSIM2_PERM_MAC}\n"))
+    let path = test_path("deny_macs");
+    std::fs::write(&path, format!("{HWSIM2_PERM_MAC}\n"))
         .expect("write deny list");
-    let _env = WifiTestEnv::setup_ap_with_radios(acl_ap_config(false, path), 3);
+    let _env =
+        WifiTestEnv::setup_ap_with_radios(acl_ap_config(false, &path), 3);
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-ACL", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -1632,7 +1683,7 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
         false,
     );
 
-    let phy = get_phy_id_in_netns(TEST_NS, AP_NIC);
+    let phy = get_phy_id_in_netns(TEST_NS.as_str(), AP_NIC);
     let radar_path = format!(
         "/sys/kernel/debug/ieee80211/phy{phy}/hwsim/dfs_simulate_radar"
     );
@@ -1643,8 +1694,8 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
-            .unwrap_or_default();
+        let log =
+            std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
         if log.contains("DFS recovery completed") {
             break;
         }
@@ -1705,8 +1756,7 @@ async fn wifi_client_ap_rejects_station_over_limit() {
         !link.contains("Connected to"),
         "second station unexpectedly connected:\n{link}"
     );
-    let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
-        .unwrap_or_default();
+    let log = std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
     assert!(
         log.contains("rejecting authentication") && log.contains("status=17"),
         "AP log does not show a status-17 rejection:\n{log}"
@@ -1741,8 +1791,7 @@ async fn wifi_client_ap_rejects_too_large_listen_interval() {
         !link.contains("Connected to"),
         "station unexpectedly connected:\n{link}"
     );
-    let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
-        .unwrap_or_default();
+    let log = std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
     assert!(
         log.contains("listen interval") && log.contains("status=51"),
         "AP log does not show a status-51 rejection:\n{log}"
@@ -1772,11 +1821,8 @@ async fn wifi_client_ap_inactivity_expires_station() {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(12);
     loop {
-        let status = control_request(
-            std::path::Path::new("/tmp/shuli_rs_test_apd.sock"),
-            "status",
-        )
-        .expect("AP status");
+        let status = control_request(test_path("apd.sock").as_path(), "status")
+            .expect("AP status");
         if status.contains("stations=0") {
             break;
         }
@@ -2737,7 +2783,7 @@ async fn wifi_client_wpa2_per_station_psk_file() {
     ));
     ping_ap_via(TEST_NIC);
     client.shutdown().await;
-    let _ = std::fs::remove_file("/tmp/shuli_rs_test_wpa_psk_file");
+    let _ = std::fs::remove_file(test_path("wpa_psk_file"));
 }
 
 /// WPA2-PSK (AKM 00-0F-AC:2) full 4-way handshake against shuli-apd
@@ -3024,7 +3070,7 @@ async fn wifi_client_wpa2_eap_connect() {
     // write_test_certs places the CA/server/client PEMs and the EAP
     // user file the AP's internal EAP-TLS server reads.
     write_test_certs();
-    let cert_dir = "/tmp/shuli_rs_test_certs";
+    let cert_dir = test_path("certs").display().to_string();
 
     let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
@@ -3124,9 +3170,9 @@ async fn wifi_client_wpa3_eap_connect() {
     config.add_network("Test-WIFI-EAP3", None);
     let mut eap = crate::EapConfig::default();
     eap.identity = "shuli-test".to_string();
-    eap.ca_cert = Some("/tmp/shuli_rs_test_certs/ca.pem".into());
-    eap.client_cert = Some("/tmp/shuli_rs_test_certs/client.pem".into());
-    eap.client_key = Some("/tmp/shuli_rs_test_certs/client.key".into());
+    eap.ca_cert = Some(test_path("certs/ca.pem"));
+    eap.client_cert = Some(test_path("certs/client.pem"));
+    eap.client_key = Some(test_path("certs/client.key"));
     eap.server_name = Some("eap-tls.test".to_string());
     config.networks[0].eap = Some(eap);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -4616,13 +4662,13 @@ fn ft_psk_ap_config() -> ApConfig {
 }
 
 fn ft_psk_file_ap_config() -> ApConfig {
-    let path = "/tmp/shuli_rs_test_ft_psk_file";
-    std::fs::write(path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
+    let path = test_path("ft_psk_file");
+    std::fs::write(&path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
         .expect("write FT-PSK file");
     let mut config = ft_psk_ap_config();
     for bss in &mut config.radios[0].bss {
         bss.security.passphrase = None;
-        bss.security.wpa_psk_file = Some(path.into());
+        bss.security.wpa_psk_file = Some(path.clone());
     }
     config
 }
@@ -4658,7 +4704,7 @@ async fn wifi_client_ft_psk_per_station_psk_file() {
     );
     ping_ap_via(TEST_NIC);
     client.shutdown().await;
-    let _ = std::fs::remove_file("/tmp/shuli_rs_test_ft_psk_file");
+    let _ = std::fs::remove_file(test_path("ft_psk_file"));
 }
 
 /// connect to a two-BSS FT-SAE ESS, then let a BSS Transition
@@ -5423,8 +5469,8 @@ impl TwoApEnv {
         } else {
             psk_bss("Test-WIFI-B", None).with_bss_transition()
         };
-        let socket = PathBuf::from("/tmp/shuli_rs_test_apd2.sock");
-        let config_path = PathBuf::from("/tmp/shuli_rs_test_apd2.yml");
+        let socket = test_path("apd2.sock");
+        let config_path = test_path("apd2.yml");
         let _ = std::fs::remove_file(&socket);
         let config = ApConfig {
             control_socket: Some(socket.clone()),
@@ -5450,13 +5496,13 @@ impl TwoApEnv {
         std::fs::write(&config_path, config.to_yaml().unwrap())
             .expect("write two-AP config");
         let bin = apd_bin();
-        let log = std::fs::File::create("/tmp/shuli_rs_test_apd2.log").unwrap();
+        let log = std::fs::File::create(test_path("apd2.log")).unwrap();
         let stderr = log.try_clone().unwrap();
         let child = Command::new("ip")
             .args([
                 "netns",
                 "exec",
-                TEST_NS,
+                TEST_NS.as_str(),
                 bin.to_str().unwrap(),
                 config_path.to_str().unwrap(),
             ])
@@ -5949,7 +5995,7 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
         return;
     }
     write_test_certs();
-    let cert_dir = "/tmp/shuli_rs_test_certs";
+    let cert_dir = test_path("certs").display().to_string();
 
     let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
@@ -5989,7 +6035,7 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
         return;
     }
     write_test_certs();
-    let cert_dir = "/tmp/shuli_rs_test_certs";
+    let cert_dir = test_path("certs").display().to_string();
 
     let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
