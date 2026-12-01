@@ -263,6 +263,285 @@ pub struct ApDaemon {
 
 type ControlCall = (ApControlRequest, oneshot::Sender<ApControlResponse>);
 
+const BTM_REQ_PREFERRED_CANDIDATE_LIST: u8 = 1 << 0;
+const BTM_REQ_ABRIDGED: u8 = 1 << 1;
+const BTM_REQ_DISASSOC_IMMINENT: u8 = 1 << 2;
+const BTM_REQ_BSS_TERMINATION: u8 = 1 << 3;
+const BTM_REQ_ESS_DISASSOC_IMMINENT: u8 = 1 << 4;
+const BTM_CATEGORY_WNM: u8 = 10;
+const BTM_ACTION_REQUEST: u8 = 7;
+const EID_NEIGHBOR_REPORT: u8 = 52;
+const BTM_SUBELEM_CANDIDATE_PREFERENCE: u8 = 3;
+const BTM_SUBELEM_BSS_TERMINATION_DURATION: u8 = 4;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BtmCandidate {
+    bssid: [u8; 6],
+    bssid_info: u32,
+    operating_class: u8,
+    channel: u8,
+    phy_type: u8,
+    preference: Option<u8>,
+    subelements: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BtmRequest {
+    dialog_token: u8,
+    request_mode: u8,
+    disassoc_timer: u16,
+    validity_interval: u8,
+    bss_termination: Option<(u64, u16)>,
+    session_url: Option<Vec<u8>>,
+    candidates: Vec<BtmCandidate>,
+}
+
+impl Default for BtmRequest {
+    fn default() -> Self {
+        Self {
+            dialog_token: 1,
+            request_mode: 0,
+            disassoc_timer: 0,
+            validity_interval: 1,
+            bss_termination: None,
+            session_url: None,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+impl BtmRequest {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut request = Self::default();
+        for arg in args {
+            let Some((key, value)) = arg.split_once('=') else {
+                return Err(format!("malformed BTM argument {arg:?}"));
+            };
+            match key {
+                "pref" => {
+                    set_request_mode_bit(
+                        &mut request.request_mode,
+                        BTM_REQ_PREFERRED_CANDIDATE_LIST,
+                        parse_bool(key, value)?,
+                    );
+                }
+                "abridged" => {
+                    set_request_mode_bit(
+                        &mut request.request_mode,
+                        BTM_REQ_ABRIDGED,
+                        parse_bool(key, value)?,
+                    );
+                }
+                "disassoc_imminent" => {
+                    set_request_mode_bit(
+                        &mut request.request_mode,
+                        BTM_REQ_DISASSOC_IMMINENT,
+                        parse_bool(key, value)?,
+                    );
+                }
+                "disassoc_timer" => {
+                    request.disassoc_timer = parse_number(key, value)?;
+                    if request.disassoc_timer > 0 {
+                        request.request_mode |= BTM_REQ_DISASSOC_IMMINENT;
+                    }
+                }
+                "valid_int" => {
+                    request.validity_interval = parse_number(key, value)?;
+                }
+                "dialog_token" => {
+                    request.dialog_token = parse_number(key, value)?;
+                    if request.dialog_token == 0 {
+                        return Err("dialog_token must not be zero".to_string());
+                    }
+                }
+                "bss_term" => {
+                    let Some((tsf, duration)) = value.split_once(',') else {
+                        return Err(
+                            "bss_term needs a TSF and a duration".to_string()
+                        );
+                    };
+                    let tsf = parse_number::<u64>("bss_term TSF", tsf)?;
+                    let duration =
+                        parse_number::<u16>("bss_term duration", duration)?;
+                    if duration == 0 {
+                        return Err(
+                            "bss_term duration must not be zero".to_string()
+                        );
+                    }
+                    request.bss_termination = Some((tsf, duration));
+                    request.request_mode |= BTM_REQ_BSS_TERMINATION;
+                }
+                "url" => {
+                    if value.len() > usize::from(u8::MAX) {
+                        return Err("session information URL is longer than \
+                                    255 bytes"
+                            .to_string());
+                    }
+                    request.session_url = Some(value.as_bytes().to_vec());
+                    request.request_mode |= BTM_REQ_ESS_DISASSOC_IMMINENT;
+                }
+                "neighbor" => {
+                    if value.is_empty() {
+                        return Err("neighbor list is empty".to_string());
+                    }
+                    for candidate in value.split(';') {
+                        if candidate.is_empty() {
+                            return Err("neighbor list contains an empty \
+                                        entry"
+                                .to_string());
+                        }
+                        request
+                            .candidates
+                            .push(BtmCandidate::parse(candidate)?);
+                    }
+                }
+                other => {
+                    return Err(format!("unknown BTM argument {other:?}"));
+                }
+            }
+        }
+        if request
+            .candidates
+            .iter()
+            .any(|candidate| candidate.preference.is_some())
+        {
+            request.request_mode |= BTM_REQ_PREFERRED_CANDIDATE_LIST;
+        }
+        Ok(request)
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut body = vec![
+            BTM_CATEGORY_WNM,
+            BTM_ACTION_REQUEST,
+            self.dialog_token,
+            self.request_mode,
+        ];
+        body.extend_from_slice(&self.disassoc_timer.to_le_bytes());
+        body.push(self.validity_interval);
+        if let Some((tsf, duration)) = self.bss_termination {
+            body.push(BTM_SUBELEM_BSS_TERMINATION_DURATION);
+            body.push(10);
+            body.extend_from_slice(&tsf.to_le_bytes());
+            body.extend_from_slice(&duration.to_le_bytes());
+        }
+        if let Some(url) = &self.session_url {
+            body.push(url.len() as u8);
+            body.extend_from_slice(url);
+        }
+        for candidate in &self.candidates {
+            let mut element = Vec::with_capacity(13);
+            element.extend_from_slice(&candidate.bssid);
+            element.extend_from_slice(&candidate.bssid_info.to_le_bytes());
+            element.push(candidate.operating_class);
+            element.push(candidate.channel);
+            element.push(candidate.phy_type);
+            element.extend_from_slice(&candidate.subelements);
+            if let Some(preference) = candidate.preference {
+                element.push(BTM_SUBELEM_CANDIDATE_PREFERENCE);
+                element.push(1);
+                element.push(preference);
+            }
+            body.push(EID_NEIGHBOR_REPORT);
+            body.push(element.len() as u8);
+            body.extend_from_slice(&element);
+        }
+        body
+    }
+}
+
+impl BtmCandidate {
+    fn parse(value: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = value.split(',').collect();
+        if fields.len() < 5 {
+            return Err(format!(
+                "neighbor {value:?} needs BSSID, BSSID info, operating class, \
+                 channel and PHY type"
+            ));
+        }
+        if fields.len() > 6 {
+            return Err(format!("neighbor {value:?} has too many fields"));
+        }
+        let bssid = parse_mac_text(fields[0])
+            .map_err(|_| format!("invalid neighbor BSSID {:?}", fields[0]))?;
+        let bssid_info = parse_number::<u32>("BSSID information", fields[1])?;
+        let operating_class = parse_number::<u8>("operating class", fields[2])?;
+        let channel = parse_number::<u8>("channel", fields[3])?;
+        let phy_type = parse_number::<u8>("PHY type", fields[4])?;
+        let mut preference = None;
+        let mut subelements = Vec::new();
+        if let Some(extra) = fields.get(5) {
+            if let Some(value) = extra.strip_prefix("pref=") {
+                preference =
+                    Some(parse_number::<u8>("candidate preference", value)?);
+            } else {
+                subelements = parse_hex(extra)?;
+            }
+        }
+        Ok(Self {
+            bssid,
+            bssid_info,
+            operating_class,
+            channel,
+            phy_type,
+            preference,
+            subelements,
+        })
+    }
+}
+
+fn set_request_mode_bit(mode: &mut u8, bit: u8, enabled: bool) {
+    if enabled {
+        *mode |= bit;
+    } else {
+        *mode &= !bit;
+    }
+}
+
+fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("{key} must be 0 or 1, got {value:?}")),
+    }
+}
+
+fn parse_number<T>(key: &str, value: &str) -> Result<T, String>
+where
+    T: TryFrom<u64>,
+{
+    let (digits, radix) = match value.strip_prefix("0x") {
+        Some(hex) => (hex, 16),
+        None => (value, 10),
+    };
+    if digits.is_empty() {
+        return Err(format!("{key} has no value"));
+    }
+    let number = u64::from_str_radix(digits, radix)
+        .map_err(|_| format!("invalid {key} {value:?}"))?;
+    T::try_from(number).map_err(|_| format!("{key} {value:?} is out of range"))
+}
+
+fn parse_hex(value: &str) -> Result<Vec<u8>, String> {
+    let digits: String = value
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != ':')
+        .collect();
+    if digits.len() % 2 != 0 {
+        return Err(format!(
+            "neighbor subelements need an even number of hex digits, got \
+             {value:?}"
+        ));
+    }
+    let mut bytes = Vec::with_capacity(digits.len() / 2);
+    for index in (0..digits.len()).step_by(2) {
+        bytes.push(u8::from_str_radix(&digits[index..index + 2], 16).map_err(
+            |_| format!("invalid neighbor subelement hex {value:?}"),
+        )?);
+    }
+    Ok(bytes)
+}
+
 impl ApDaemon {
     /// Create the daemon, create/configure its BSSes and start beaconing.
     pub async fn start(config: ApConfig) -> Result<Self, WifiError> {
@@ -910,53 +1189,11 @@ impl ApDaemon {
         else {
             return err("unknown station");
         };
-        let mut preferred = false;
-        let mut candidates = Vec::new();
-        for arg in args {
-            if arg.starts_with("pref=") {
-                preferred = arg != "pref=0";
-            } else if let Some(neighbors) = arg.strip_prefix("neighbor=") {
-                for neighbor in neighbors.split(';') {
-                    let fields: Vec<&str> = neighbor.split(',').collect();
-                    if fields.len() < 4 {
-                        continue;
-                    }
-                    let Ok(bssid) = parse_mac_text(fields[0]) else {
-                        continue;
-                    };
-                    let bssid_info = fields[1].parse::<u32>().unwrap_or(0);
-                    let operating_class = fields[2].parse::<u8>().unwrap_or(81);
-                    let channel = fields[3].parse::<u8>().unwrap_or(1);
-                    let phy_type =
-                        fields.get(4).and_then(|v| v.parse().ok()).unwrap_or(7);
-                    candidates.push((
-                        bssid,
-                        bssid_info,
-                        operating_class,
-                        channel,
-                        phy_type,
-                    ));
-                }
-            }
-        }
-        let mut body = vec![10u8, 7u8, 1u8];
-        body.push(u8::from(preferred)); // Request Mode: preferred list
-        body.extend_from_slice(&0u16.to_le_bytes()); // Disassociation Timer
-        body.push(0); // Validity Interval
-        for (bssid, bssid_info, operating_class, channel, phy_type) in
-            candidates
-        {
-            body.push(52);
-            body.push(if preferred { 14 } else { 13 });
-            body.extend_from_slice(&bssid);
-            body.extend_from_slice(&bssid_info.to_le_bytes());
-            body.push(operating_class);
-            body.push(channel);
-            body.push(phy_type);
-            if preferred {
-                body.push(255); // highest preference
-            }
-        }
+        let request = match BtmRequest::parse(args) {
+            Ok(request) => request,
+            Err(e) => return err(&e),
+        };
+        let body = request.encode();
         let bssid = self.bss[index].bssid;
         let frame = ies::action_frame(mac, bssid, &body);
         let if_index = self.bss[index].if_index;
@@ -4097,7 +4334,9 @@ mod tests {
     use wl_nl80211::Nl80211Attr;
 
     use super::{
-        NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
+        BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
+        BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
+        BtmRequest, NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
         association_capacity_available, bind_control_socket,
         deleted_station_attrs, ft_assoc_ies, inactivity_timeout,
         nl80211_hidden_ssid_mode, should_answer_probe, start_ap_security_attrs,
@@ -4192,6 +4431,72 @@ mod tests {
         assert_eq!(mode, 0o600);
         drop(listener);
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn btm_args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn btm_request_encodes_extended_control_arguments() {
+        let request = BtmRequest::parse(&btm_args(&[
+            "pref=1",
+            "disassoc_timer=20",
+            "valid_int=5",
+            "dialog_token=2",
+            "bss_term=0x1122334455667788,60",
+            "url=https://example.org/session",
+            "neighbor=02:00:00:00:03:00,0x8,115,36,7,pref=200",
+        ]))
+        .expect("parse BTM request");
+        let expected_mode = BTM_REQ_PREFERRED_CANDIDATE_LIST
+            | BTM_REQ_DISASSOC_IMMINENT
+            | BTM_REQ_BSS_TERMINATION
+            | BTM_REQ_ESS_DISASSOC_IMMINENT;
+        assert_eq!(request.request_mode, expected_mode);
+        assert_eq!(request.dialog_token, 2);
+        assert_eq!(request.disassoc_timer, 20);
+        assert_eq!(request.validity_interval, 5);
+        assert_eq!(request.bss_termination, Some((0x1122_3344_5566_7788, 60)));
+
+        let body = request.encode();
+        assert_eq!(&body[..7], &[10, 7, 2, expected_mode, 20, 0, 5]);
+        assert_eq!(
+            &body[7..19],
+            &[4, 10, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 60, 0]
+        );
+        let url = b"https://example.org/session";
+        assert_eq!(body[19], url.len() as u8);
+        assert_eq!(&body[20..20 + url.len()], url);
+        let candidate = &body[20 + url.len()..];
+        assert_eq!(candidate[0], 52);
+        assert_eq!(candidate[1], 16);
+        assert_eq!(&candidate[2..8], &[0x02, 0, 0, 0, 0x03, 0]);
+        assert_eq!(&candidate[8..12], &8u32.to_le_bytes());
+        assert_eq!(&candidate[12..17], &[115, 36, 7, 3, 1]);
+        assert_eq!(candidate[17], 200);
+    }
+
+    #[test]
+    fn btm_request_rejects_malformed_arguments() {
+        for args in [
+            vec!["unknown=1"],
+            vec!["pref=2"],
+            vec!["dialog_token=0"],
+            vec!["valid_int=256"],
+            vec!["disassoc_timer=65536"],
+            vec!["bss_term=10"],
+            vec!["bss_term=10,0"],
+            vec!["neighbor=02:00:00:00:03:00,0,81"],
+            vec!["neighbor=not-a-mac,0,81,1,7"],
+            vec!["neighbor=02:00:00:00:03:00,0,81,1,7,abc"],
+            vec!["neighbor=02:00:00:00:03:00,0,81,1,7,zz"],
+        ] {
+            assert!(
+                BtmRequest::parse(&btm_args(&args)).is_err(),
+                "accepted malformed BTM arguments {args:?}"
+            );
+        }
     }
 
     #[test]
