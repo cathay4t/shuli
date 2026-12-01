@@ -56,3 +56,18 @@
   cached response; RFC 9190 protected success indication is not
   required before accepting EAP-Success. Both need a session-state
   design decision.
+
+## WiFi AP and test-bed improvement tasks
+
+These are beyond the hostapd feature gap table in `test_bed_plan.md`.
+
+- Close remaining AP security parity gaps: add AP-side OCV and beacon
+  protection, more EAP methods, valid 256-bit and other missing cipher
+  suites, and SAE groups beyond P-256 group 19; add PMF and beacon
+  protection negative tests.
+- Address the client and daemon gaps already listed above: link,
+  address, route, and DNS cleanup on roaming or SSID switch;
+  cancellation-safe multi-interface `run()`; generation checks for
+  stale `ASSOCIATED`/`CONNECT` results; IGTK/BIGTK group-rekey
+  handling; DHCPv4 renewal; EAP retransmission caching; and clearer
+  FullMAC SAE/OWE limitations.
