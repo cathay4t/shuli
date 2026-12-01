@@ -328,6 +328,14 @@ async fn send_status(
         );
         extra.insert("wmm".to_string(), json!(info.wmm));
         extra.insert("wmm_uapsd".to_string(), json!(info.wmm_uapsd));
+        extra.insert("ht".to_string(), json!(info.ht));
+        extra.insert("vht".to_string(), json!(info.vht));
+        extra.insert("he".to_string(), json!(info.he));
+        extra.insert("eht".to_string(), json!(info.eht));
+        extra.insert(
+            "channel_width_mhz".to_string(),
+            json!(info.channel_width_mhz),
+        );
         extra.insert("hidden".to_string(), json!(info.hidden));
         extra.insert(
             "country_code".to_string(),
@@ -430,6 +438,28 @@ async fn verify_expected_metadata(
                 "{name} advertisement is {actual}, expected {expected}"
             ));
         }
+    }
+    for (name, actual) in [
+        ("ht", info.ht),
+        ("vht", info.vht),
+        ("he", info.he),
+        ("eht", info.eht),
+    ] {
+        if let Some(expected) = expected.get(name).and_then(Value::as_bool)
+            && actual != expected
+        {
+            return Err(format!(
+                "{name} advertisement is {actual}, expected {expected}"
+            ));
+        }
+    }
+    if let Some(width) = protocol::field_u64(expected, "channel_width_mhz")
+        && u64::from(info.channel_width_mhz) != width
+    {
+        return Err(format!(
+            "channel width {} MHz does not match expected {width} MHz",
+            info.channel_width_mhz
+        ));
     }
     if let Some(expected) = protocol::field_str(expected, "country_code") {
         let actual = info

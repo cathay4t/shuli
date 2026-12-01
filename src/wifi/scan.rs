@@ -157,6 +157,16 @@ pub struct BssInfo {
     /// Whether the AP advertises the Neighbor Report (802.11k)
     /// capability (RM Enabled Capabilities octet 0 bit 1).
     pub rm_neighbor_report: bool,
+    /// Whether the BSS advertises HT capabilities.
+    pub ht: bool,
+    /// Whether the BSS advertises VHT capabilities.
+    pub vht: bool,
+    /// Whether the BSS advertises HE capabilities.
+    pub he: bool,
+    /// Whether the BSS advertises EHT capabilities.
+    pub eht: bool,
+    /// Current channel width in MHz, or zero when unavailable.
+    pub channel_width_mhz: u16,
 }
 
 impl Default for BssInfo {
@@ -180,6 +190,11 @@ impl Default for BssInfo {
             country_code: None,
             btm_support: false,
             rm_neighbor_report: false,
+            ht: false,
+            vht: false,
+            he: false,
+            eht: false,
+            channel_width_mhz: 0,
         }
     }
 }
@@ -932,6 +947,7 @@ impl WifiIface {
             let (supported_rates_100kbps, basic_rates_100kbps) =
                 extract_rates(ies);
             let wmm_qos = extract_wmm(ies);
+            let phy = extract_phy_metadata(ies);
             if bss_security.security != SecurityType::Unsupported
                 && !network.accepts_security(bss_security.security)
             {
@@ -995,6 +1011,11 @@ impl WifiIface {
                     country_code: extract_country(ies),
                     btm_support: ap_supports_btm(ies),
                     rm_neighbor_report: ap_supports_rm_neighbor_report(ies),
+                    ht: phy.ht,
+                    vht: phy.vht,
+                    he: phy.he,
+                    eht: phy.eht,
+                    channel_width_mhz: phy.channel_width_mhz,
                 },
                 network,
             ));
@@ -1391,6 +1412,49 @@ fn extract_country(ies: &[u8]) -> Option<[u8; 2]> {
     None
 }
 
+#[derive(Default)]
+struct PhyMetadata {
+    ht: bool,
+    vht: bool,
+    he: bool,
+    eht: bool,
+    channel_width_mhz: u16,
+}
+
+fn extract_phy_metadata(ies: &[u8]) -> PhyMetadata {
+    let mut metadata = PhyMetadata::default();
+    let mut offset = 0usize;
+    while offset + 2 <= ies.len() {
+        let id = ies[offset];
+        let len = ies[offset + 1] as usize;
+        let body = offset + 2;
+        if body + len > ies.len() {
+            break;
+        }
+        let value = &ies[body..body + len];
+        match id {
+            45 => metadata.ht = true,
+            61 if len >= 2 && value[1] & 0x04 != 0 => {
+                metadata.channel_width_mhz = 40;
+            }
+            191 => metadata.vht = true,
+            192 if len >= 1 => {
+                metadata.channel_width_mhz = match value[0] {
+                    1 => 80,
+                    2 => 160,
+                    3 => 160, // 80+80 uses the same PHY width.
+                    _ => 20,
+                };
+            }
+            255 if len >= 1 && value[0] == 35 => metadata.he = true,
+            255 if len >= 1 && value[0] == 108 => metadata.eht = true,
+            _ => {}
+        }
+        offset = body + len;
+    }
+    metadata
+}
+
 /// Convert a kernel scan dump (the raw `NL80211_CMD_GET_SCAN` BSS list)
 /// into `(BssInfo, raw IE buffer)` entries, one per BSS.
 pub(crate) fn scan_results_from_bss_list(
@@ -1438,6 +1502,7 @@ pub(crate) fn scan_results_from_bss_list(
         let beacon_ies = extract_beacon_ies(bss).unwrap_or(ies);
         let (supported_rates_100kbps, basic_rates_100kbps) = extract_rates(ies);
         let wmm_qos = extract_wmm(ies);
+        let phy = extract_phy_metadata(ies);
         let info = BssInfo {
             bssid,
             freq_mhz,
@@ -1457,6 +1522,11 @@ pub(crate) fn scan_results_from_bss_list(
             country_code: extract_country(ies),
             btm_support: ap_supports_btm(ies),
             rm_neighbor_report: ap_supports_rm_neighbor_report(ies),
+            ht: phy.ht,
+            vht: phy.vht,
+            he: phy.he,
+            eht: phy.eht,
+            channel_width_mhz: phy.channel_width_mhz,
         };
         if seen_bssids.insert(bssid) {
             results.push((info, ies.to_vec()));

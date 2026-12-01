@@ -37,8 +37,9 @@ use netlink_packet_generic::GenlMessage;
 #[cfg(feature = "enterprise")]
 use shuli_ap::EapServerConfig;
 use shuli_ap::{
-    ApConfig, BssConfig, Cipher, FtConfig, IgnoreBroadcastSsid, Pmf, R0khEntry,
-    R1khEntry, RadioConfig, SaePwe, SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, ChannelWidth, Cipher, FtConfig,
+    IgnoreBroadcastSsid, Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe,
+    SecurityConfig, SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -490,6 +491,18 @@ fn open_5ghz_ap_config() -> ApConfig {
     radio.hw_mode = "a".to_string();
     radio.country = Some("CN".to_string());
     radio.ieee80211d = true;
+    config
+}
+
+fn ht40_ap_config() -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-HT40");
+    let radio = &mut config.radios[0];
+    radio.channel = 6;
+    radio.ieee80211n = true;
+    radio.require_ht = true;
+    radio.channel_width = ChannelWidth::Mhz40;
+    radio.secondary_channel = Some(1);
+    radio.bss[0].wmm_enabled = true;
     config
 }
 
@@ -1065,6 +1078,61 @@ async fn wifi_client_open_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ht40_connect() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ht40_connect: test binary not running as \
+             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(ht40_ap_config());
+    let ap_info = Command::new("ip")
+        .args([
+            "netns", "exec", TEST_NS, "iw", "dev", AP_NIC, "info",
+        ])
+        .output()
+        .expect("iw AP info");
+    let ap_info = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ap_info.stdout),
+        String::from_utf8_lossy(&ap_info.stderr)
+    );
+    assert!(
+        ap_info.contains("width: 40 MHz"),
+        "the AP did not start on a 40 MHz channel:\n{ap_info}"
+    );
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-HT40", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    ping_ap_via(TEST_NIC);
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("connected BSS metadata");
+    assert!(info.ht, "the scan result did not advertise HT");
+    assert_eq!(info.channel_width_mhz, 40);
+    let output = Command::new("iw")
+        .args(["dev", TEST_NIC, "info"])
+        .output()
+        .expect("iw dev link");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.contains("width: 40 MHz"),
+        "the station did not negotiate HT40:\n{output}"
+    );
     client.shutdown().await;
 }
 

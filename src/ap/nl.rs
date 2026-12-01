@@ -18,6 +18,7 @@ use wl_nl80211::{
 
 const NL80211_ATTR_REG_ALPHA2: u16 = 33;
 const NL80211_ATTR_ACL_POLICY: u16 = 165;
+const NL80211_ATTR_HT_CAPABILITY: u16 = 31;
 
 /// Drain a request stream to its ACK/response.
 pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
@@ -643,9 +644,17 @@ pub(crate) async fn delete_station(
 }
 
 pub(crate) const NL80211_STA_FLAG_AUTHORIZED: u32 = 1 << 1;
+pub(crate) const NL80211_STA_FLAG_WME: u32 = 1 << 3;
 pub(crate) const NL80211_STA_FLAG_MFP: u32 = 1 << 4;
 pub(crate) const NL80211_STA_FLAG_AUTHENTICATED: u32 = 1 << 5;
 pub(crate) const NL80211_STA_FLAG_ASSOCIATED: u32 = 1 << 7;
+
+/// PHY capabilities copied from a station's association request.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StationPhyCapabilities {
+    pub(crate) ht: Option<Vec<u8>>,
+    pub(crate) wmm: bool,
+}
 
 /// Add an associated station.
 pub(crate) async fn add_station(
@@ -659,6 +668,7 @@ pub(crate) async fn add_station(
     authenticated: bool,
     authorized: bool,
     mfp: bool,
+    phy: &StationPhyCapabilities,
 ) -> Result<(), WifiError> {
     use wl_nl80211::{Nl80211StationAdd, Nl80211StationFlagUpdate};
 
@@ -676,6 +686,10 @@ pub(crate) async fn add_station(
         set |= NL80211_STA_FLAG_MFP;
         mask |= NL80211_STA_FLAG_MFP;
     }
+    if phy.wmm {
+        set |= NL80211_STA_FLAG_WME;
+        mask |= NL80211_STA_FLAG_WME;
+    }
     set |= NL80211_STA_FLAG_ASSOCIATED;
     mask |= NL80211_STA_FLAG_ASSOCIATED;
 
@@ -683,13 +697,19 @@ pub(crate) async fn add_station(
         mask: wl_nl80211::Nl80211StationFlags::from_bits_retain(mask),
         set: wl_nl80211::Nl80211StationFlags::from_bits_retain(set),
     };
-    let attrs = Nl80211StationAdd::new(if_index, mac)
+    let mut attrs = Nl80211StationAdd::new(if_index, mac)
         .aid(aid)
         .listen_interval(listen_interval)
         .capability(capability)
         .supported_rates(supported_rates.to_vec())
         .flags2(flags)
         .build();
+    if let Some(ht) = &phy.ht {
+        attrs.push(Nl80211Attr::Other(DefaultNla::new(
+            NL80211_ATTR_HT_CAPABILITY,
+            ht.clone(),
+        )));
+    }
     match drain(handle.station_add(attrs.clone()).execute().await).await {
         Ok(()) => Ok(()),
         Err(e) if e.msg.contains("File exists") => {

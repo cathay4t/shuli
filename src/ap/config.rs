@@ -11,6 +11,7 @@ use shuli_core::{ErrorKind, WifiError};
 const LEGACY_RATES: [u16; 12] =
     [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540];
 const SUPPORTED_SAE_GROUPS: [u16; 1] = [19];
+const HT_PHY_RATE: u8 = 0xff;
 
 /// Top-level daemon configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +58,19 @@ pub struct RadioConfig {
     /// responses. Requires `country`.
     #[serde(default)]
     pub ieee80211d: bool,
+    /// Enable IEEE 802.11n (HT).
+    #[serde(default)]
+    pub ieee80211n: bool,
+    /// Reject associations from stations without HT capabilities.
+    #[serde(default)]
+    pub require_ht: bool,
+    /// Operating channel width in MHz.
+    #[serde(default)]
+    pub channel_width: ChannelWidth,
+    /// Secondary channel position for 40 MHz operation: `-1` below or
+    /// `1` above the primary channel.
+    #[serde(default)]
+    pub secondary_channel: Option<i8>,
     /// BSSes served by this radio.
     #[serde(default)]
     pub bss: Vec<BssConfig>,
@@ -74,6 +88,10 @@ impl Default for RadioConfig {
             basic_rates: None,
             country: None,
             ieee80211d: false,
+            ieee80211n: false,
+            require_ht: false,
+            channel_width: ChannelWidth::Mhz20,
+            secondary_channel: None,
             bss: Vec::new(),
         }
     }
@@ -144,20 +162,61 @@ impl RadioConfig {
     pub(crate) fn encoded_rate_sets(
         &self,
     ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
-        let (supported, basic) = self.rate_sets()?;
-        let supported = supported
+        let (supported_100kbps, basic_100kbps) = self.rate_sets()?;
+        let mut supported = supported_100kbps
             .into_iter()
             .map(|rate| {
                 let encoded = (rate / 5) as u8;
-                if basic.contains(&rate) {
+                if basic_100kbps.contains(&rate) {
                     encoded | 0x80
                 } else {
                     encoded
                 }
             })
+            .collect::<Vec<_>>();
+        if self.require_ht {
+            supported.push(HT_PHY_RATE);
+        }
+        let basic = basic_100kbps
+            .into_iter()
+            .map(|rate| (rate / 5) as u8)
             .collect();
-        let basic = basic.into_iter().map(|rate| (rate / 5) as u8).collect();
         Ok((supported, basic))
+    }
+}
+
+/// Operating channel width.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(try_from = "u16", into = "u16")]
+pub enum ChannelWidth {
+    #[default]
+    Mhz20 = 20,
+    Mhz40 = 40,
+    Mhz80 = 80,
+    Mhz160 = 160,
+    Mhz320 = 320,
+}
+
+impl TryFrom<u16> for ChannelWidth {
+    type Error = String;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            20 => Ok(Self::Mhz20),
+            40 => Ok(Self::Mhz40),
+            80 => Ok(Self::Mhz80),
+            160 => Ok(Self::Mhz160),
+            320 => Ok(Self::Mhz320),
+            _ => Err(format!("unsupported channel width {value} MHz")),
+        }
+    }
+}
+
+impl From<ChannelWidth> for u16 {
+    fn from(value: ChannelWidth) -> Self {
+        value as u16
     }
 }
 
@@ -653,6 +712,51 @@ impl ApConfig {
                 ));
             }
             crate::nl::channel_frequency(radio.channel, &radio.hw_mode)?;
+            if radio.require_ht && !radio.ieee80211n {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "require_ht requires ieee80211n",
+                ));
+            }
+            if radio.ieee80211n && radio.hw_mode == "b" {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "ieee80211n is not valid with hw_mode b",
+                ));
+            }
+            match radio.channel_width {
+                ChannelWidth::Mhz20 => {
+                    if radio.secondary_channel.is_some() {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "secondary_channel requires 40 MHz operation",
+                        ));
+                    }
+                }
+                ChannelWidth::Mhz40 => {
+                    if !radio.ieee80211n {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "40 MHz operation requires ieee80211n",
+                        ));
+                    }
+                    if !matches!(radio.secondary_channel, Some(-1 | 1)) {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            "40 MHz operation requires secondary_channel -1 or 1",
+                        ));
+                    }
+                }
+                other => {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "{} MHz operation requires VHT",
+                            u16::from(other)
+                        ),
+                    ));
+                }
+            }
             if radio.bss.is_empty() {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -700,6 +804,15 @@ impl ApConfig {
                         ErrorKind::InvalidConfig,
                         format!(
                             "SSID {} enables wmm_uapsd without wmm_enabled",
+                            bss.ssid
+                        ),
+                    ));
+                }
+                if radio.ieee80211n && !bss.wmm_enabled {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} enables HT without WMM",
                             bss.ssid
                         ),
                     ));
@@ -950,6 +1063,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
         };
@@ -980,6 +1097,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1002,6 +1123,10 @@ mod tests {
             basic_rates: Some(vec![120, 240]),
             country: None,
             ieee80211d: false,
+            ieee80211n: false,
+            require_ht: false,
+            channel_width: Default::default(),
+            secondary_channel: None,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.rate_sets().unwrap();
@@ -1028,11 +1153,42 @@ mod tests {
             basic_rates: Some(vec![60, 240]),
             country: None,
             ieee80211d: false,
+            ieee80211n: false,
+            require_ht: false,
+            channel_width: Default::default(),
+            secondary_channel: None,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.encoded_rate_sets().unwrap();
         assert_eq!(supported, vec![0x8c, 0x18, 0xb0]);
         assert_eq!(basic, vec![12, 48]);
+    }
+
+    #[test]
+    fn required_ht_adds_the_phy_selector_and_requires_wmm() {
+        let mut radio = RadioConfig {
+            channel: 6,
+            hw_mode: "g".to_string(),
+            ieee80211n: true,
+            require_ht: true,
+            channel_width: ChannelWidth::Mhz20,
+            bss: vec![bss("test")],
+            ..Default::default()
+        };
+        assert_eq!(radio.encoded_rate_sets().unwrap().0.last(), Some(&0xff));
+
+        let config = ApConfig {
+            control_socket: None,
+            radios: vec![radio.clone()],
+        };
+        assert!(config.validate().is_err());
+
+        radio.bss[0].wmm_enabled = true;
+        let config = ApConfig {
+            control_socket: None,
+            radios: vec![radio],
+        };
+        assert!(config.validate().is_ok());
     }
 
     #[test]
@@ -1067,6 +1223,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1090,6 +1250,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1115,6 +1279,10 @@ mod tests {
                 basic_rates: None,
                 country: Some("cn".to_string()),
                 ieee80211d: true,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1141,6 +1309,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1172,6 +1344,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1203,6 +1379,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1234,6 +1414,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };
@@ -1257,6 +1441,10 @@ mod tests {
                 basic_rates: None,
                 country: None,
                 ieee80211d: false,
+                ieee80211n: false,
+                require_ht: false,
+                channel_width: Default::default(),
+                secondary_channel: None,
                 bss: vec![bss("test")],
             }],
         };

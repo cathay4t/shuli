@@ -209,6 +209,11 @@ impl NetworkConfigHints {
             country_code: None,
             btm_support: self.btm_support.unwrap_or(false),
             rm_neighbor_report: self.rm_neighbor_report.unwrap_or(false),
+            ht: false,
+            vht: false,
+            he: false,
+            eht: false,
+            channel_width_mhz: 0,
         })
     }
 }

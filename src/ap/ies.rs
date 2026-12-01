@@ -5,6 +5,7 @@
 use crate::config::{
     BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, SecurityMode,
 };
+use crate::phy::PhyIes;
 
 pub(crate) const EID_SSID: u8 = 0;
 pub(crate) const EID_SUPPORTED_RATES: u8 = 1;
@@ -197,6 +198,7 @@ pub(crate) fn beacon_tail(
     rates: &[u8],
     legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
+    phy: &PhyIes,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(country) = country {
@@ -213,6 +215,7 @@ pub(crate) fn beacon_tail(
         out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
     }
     out.extend_from_slice(&ft_mdie(bss));
+    phy.append_to(&mut out);
     if bss.bss_transition {
         out.extend_from_slice(&extended_capabilities(true));
     }
@@ -231,6 +234,7 @@ pub(crate) fn probe_resp_body(
     rates: &[u8],
     legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
+    phy: &PhyIes,
 ) -> Vec<u8> {
     let mut body = Vec::with_capacity(256);
     body.extend_from_slice(&[0u8; 8]); // Timestamp
@@ -244,6 +248,7 @@ pub(crate) fn probe_resp_body(
         rates,
         legacy_band,
         country,
+        phy,
     ));
     body
 }
@@ -361,6 +366,7 @@ pub(crate) fn management_ies(
     rates: &[u8],
     legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
+    phy: &PhyIes,
 ) -> Vec<u8> {
     management_ies_for(
         bss,
@@ -369,6 +375,7 @@ pub(crate) fn management_ies(
         rates,
         legacy_band,
         country,
+        phy,
     )
 }
 
@@ -381,6 +388,7 @@ pub(crate) fn management_ies_for(
     rates: &[u8],
     legacy_band: LegacyBand,
     country: Option<[u8; 2]>,
+    phy: &PhyIes,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ie(EID_SSID, ssid));
@@ -403,6 +411,7 @@ pub(crate) fn management_ies_for(
         out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
     }
     out.extend_from_slice(&ft_mdie(bss));
+    phy.append_to(&mut out);
     if bss.bss_transition {
         out.extend_from_slice(&extended_capabilities(true));
     }
@@ -419,12 +428,14 @@ pub(crate) fn management_ies_for(
 pub(crate) fn association_tail(
     bss: &BssConfig,
     security_ies: &[u8],
+    phy: &PhyIes,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     if bss.rrm_neighbor_report {
         out.extend_from_slice(&ie(EID_RM_ENABLED_CAPAB, &[0x02, 0, 0, 0, 0]));
     }
     out.extend_from_slice(security_ies);
+    phy.append_to(&mut out);
     if bss.bss_transition {
         out.extend_from_slice(&extended_capabilities(true));
     }
@@ -531,8 +542,14 @@ mod tests {
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
         );
 
-        let tail =
-            beacon_tail(&bss, 1, &G_RATES, LegacyBand::from_hw_mode("g"), None);
+        let tail = beacon_tail(
+            &bss,
+            1,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+            None,
+            &PhyIes::default(),
+        );
         assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
     }
 
@@ -546,6 +563,7 @@ mod tests {
             &G_RATES,
             LegacyBand::from_hw_mode("g"),
             None,
+            &PhyIes::default(),
         );
         assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
         assert_eq!(
@@ -578,7 +596,8 @@ mod tests {
                 36,
                 &A_RATES,
                 LegacyBand::from_hw_mode("a"),
-                None
+                None,
+                &PhyIes::default(),
             )
             .is_empty()
         );
@@ -590,6 +609,7 @@ mod tests {
             &A_RATES,
             LegacyBand::from_hw_mode("a"),
             None,
+            &PhyIes::default(),
         );
         assert_eq!(ie_ids(&body[12..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
         assert_eq!(
@@ -609,9 +629,20 @@ mod tests {
             ie_ids(&head[36..]),
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
         );
-        assert!(beacon_tail(&bss, 1, &b_rates, band, None).is_empty());
+        assert!(
+            beacon_tail(&bss, 1, &b_rates, band, None, &PhyIes::default())
+                .is_empty()
+        );
 
-        let body = probe_resp_body(&bss, 1, 100, &b_rates, band, None);
+        let body = probe_resp_body(
+            &bss,
+            1,
+            100,
+            &b_rates,
+            band,
+            None,
+            &PhyIes::default(),
+        );
         assert_eq!(
             ie_ids(&body[12..]),
             vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
@@ -637,6 +668,7 @@ mod tests {
             &A_RATES,
             LegacyBand::from_hw_mode("a"),
             Some(*b"CN"),
+            &PhyIes::default(),
         );
         assert_eq!(
             ie_ids(&body[12..]),
@@ -749,8 +781,14 @@ mod tests {
     #[test]
     fn beacon_tail_uses_hostapd_element_order() {
         let bss = configured_order_bss();
-        let tail =
-            beacon_tail(&bss, 1, &G_RATES, LegacyBand::from_hw_mode("g"), None);
+        let tail = beacon_tail(
+            &bss,
+            1,
+            &G_RATES,
+            LegacyBand::from_hw_mode("g"),
+            None,
+            &PhyIes::default(),
+        );
         assert_eq!(
             ie_ids(&tail),
             vec![
@@ -776,6 +814,7 @@ mod tests {
             &G_RATES,
             LegacyBand::from_hw_mode("g"),
             None,
+            &PhyIes::default(),
         );
         assert_eq!(
             ie_ids(&body[12..]),
@@ -802,7 +841,8 @@ mod tests {
         security_ies.extend_from_slice(&ft_mdie(&bss));
         security_ies
             .extend_from_slice(&ie(wl_nl80211::ELEMENT_ID_FTIE, &[0u8; 4]));
-        let response_ies = association_tail(&bss, &security_ies);
+        let response_ies =
+            association_tail(&bss, &security_ies, &PhyIes::default());
         let body = assoc_resp_body(1, 1, &G_RATES, &response_ies);
         assert_eq!(
             ie_ids(&body[6..]),

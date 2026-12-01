@@ -20,6 +20,10 @@ pub(crate) struct ApOptions {
     pub cases: Vec<String>,
     pub channel: Option<u32>,
     pub hw_mode: Option<String>,
+    pub channel_width: Option<u16>,
+    pub secondary_channel: Option<i8>,
+    pub ieee80211n: Option<bool>,
+    pub require_ht: Option<bool>,
     pub country: Option<String>,
     pub beacon_int: Option<u16>,
     pub dtim_period: Option<u8>,
@@ -69,6 +73,10 @@ fn parse_ap(
         cases: vec!["all".to_string()],
         channel: None,
         hw_mode: None,
+        channel_width: None,
+        secondary_channel: None,
+        ieee80211n: None,
+        require_ht: None,
         country: None,
         beacon_int: None,
         dtim_period: None,
@@ -107,6 +115,32 @@ fn parse_ap(
                 )
             }
             "--hw-mode" => options.hw_mode = Some(next(&mut args, &arg)?),
+            "--channel-width" => {
+                let value = next(&mut args, &arg)?;
+                let width = value.parse::<u16>().map_err(|error| {
+                    format!("invalid channel width: {error}")
+                })?;
+                if !matches!(width, 20 | 40 | 80 | 160 | 320) {
+                    return Err(format!("unsupported channel width {width}"));
+                }
+                options.channel_width = Some(width);
+            }
+            "--secondary-channel" => {
+                let value = next(&mut args, &arg)?;
+                let secondary = value.parse::<i8>().map_err(|error| {
+                    format!("invalid secondary channel: {error}")
+                })?;
+                if !matches!(secondary, -1 | 1) {
+                    return Err(
+                        "secondary channel must be -1 or 1".to_string()
+                    );
+                }
+                options.secondary_channel = Some(secondary);
+            }
+            "--ht" => options.ieee80211n = Some(true),
+            "--no-ht" => options.ieee80211n = Some(false),
+            "--require-ht" => options.require_ht = Some(true),
+            "--no-require-ht" => options.require_ht = Some(false),
             "--country" => options.country = Some(next(&mut args, &arg)?),
             "--beacon-int" => {
                 options.beacon_int =
@@ -219,6 +253,11 @@ AP options:
   --case NAME[,NAME...]     cases to run (default: all)
   --channel N               channel override
   --hw-mode MODE            a, b, or g override
+  --channel-width N         20, 40, 80, 160, or 320 MHz override
+  --secondary-channel N     HT40 secondary channel: -1 or 1
+  --ht / --no-ht            IEEE 802.11n override
+  --require-ht / --no-require-ht
+                            require HT at association
   --country CODE            regulatory country override
   --beacon-int N            beacon interval override
   --dtim-period N           DTIM period override
@@ -258,6 +297,12 @@ mod tests {
                 "36",
                 "--hw-mode",
                 "a",
+                "--channel-width",
+                "40",
+                "--secondary-channel",
+                "1",
+                "--ht",
+                "--require-ht",
                 "--country",
                 "cn",
                 "--beacon-int",
@@ -284,6 +329,10 @@ mod tests {
         };
         assert_eq!(options.channel, Some(36));
         assert_eq!(options.hw_mode.as_deref(), Some("a"));
+        assert_eq!(options.channel_width, Some(40));
+        assert_eq!(options.secondary_channel, Some(1));
+        assert_eq!(options.ieee80211n, Some(true));
+        assert_eq!(options.require_ht, Some(true));
         assert_eq!(options.country.as_deref(), Some("cn"));
         assert_eq!(options.beacon_int, Some(200));
         assert_eq!(options.dtim_period, Some(3));

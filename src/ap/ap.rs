@@ -46,7 +46,9 @@ use crate::{
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, RawEapol},
-    ies, nl, pmksa, wpa,
+    ies, nl,
+    phy::{self, PhyIes},
+    pmksa, wpa,
 };
 
 const AID_MAX: u16 = 2007;
@@ -68,6 +70,7 @@ const WLAN_AUTH_OPEN: u16 = 0;
 const WLAN_AUTH_FT: u16 = 2;
 const WLAN_AUTH_SAE: u16 = 3;
 const WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA: u16 = 17;
+const WLAN_STATUS_ASSOC_DENIED_NO_HT: u16 = 27;
 
 struct RadioRuntime {
     wiphy: u32,
@@ -81,6 +84,8 @@ struct RadioRuntime {
     inactivity_timer_supported: bool,
     legacy_band: ies::LegacyBand,
     country: Option<[u8; 2]>,
+    phy_ies: PhyIes,
+    require_ht: bool,
 }
 
 struct Station {
@@ -167,6 +172,8 @@ struct BssRuntime {
     inactivity_timer_supported: bool,
     legacy_band: ies::LegacyBand,
     country: Option<[u8; 2]>,
+    phy_ies: PhyIes,
+    require_ht: bool,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -318,6 +325,9 @@ impl ApDaemon {
                 .clone()
                 .unwrap_or_else(|| format!("shuli_ap{radio_index}"));
             let freq = nl::channel_frequency(radio.channel, &radio.hw_mode)?;
+            let band_caps =
+                phy::read_band_capabilities(&mut handle, wiphy, freq).await?;
+            let phy_ies = PhyIes::new(radio, &band_caps)?;
             let (rates, basic_rates) = radio.encoded_rate_sets()?;
             radios.push(RadioRuntime {
                 wiphy,
@@ -335,6 +345,8 @@ impl ApDaemon {
                 } else {
                     None
                 },
+                phy_ies,
+                require_ht: radio.require_ht,
             });
             prepare_bsses(
                 &mut handle,
@@ -647,6 +659,7 @@ impl ApDaemon {
                 &bss.rates,
                 bss.legacy_band,
                 bss.country,
+                &bss.phy_ies,
             );
             let mut frame =
                 ies::mgmt_header(STYPE_PROBE_RESP, sta, bss.bssid, bss.bssid);
@@ -1275,11 +1288,35 @@ impl ApDaemon {
         let listen_interval =
             u16::from_le_bytes([raw[listen_offset], raw[listen_offset + 1]]);
         let assoc_ies = &raw[24 + fixed_len..];
+        let station_phy = station_phy_capabilities(
+            self.bss[index].config.wmm_enabled,
+            assoc_ies,
+        );
         let resp_subtype = if reassoc {
             STYPE_REASSOC_RESP
         } else {
             STYPE_ASSOC_RESP
         };
+        if self.bss[index].require_ht && station_phy.ht.is_none() {
+            log::warn!(
+                "{}: rejecting association from {}: HT is required",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_ASSOC_DENIED_NO_HT,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
         if !self.bss[index].acl.allows(sta) {
             self.bss[index].acl_rejections += 1;
             log::warn!(
@@ -1663,8 +1700,11 @@ impl ApDaemon {
             secured.extend_from_slice(&security_ies);
             security_ies = secured;
         }
-        security_ies =
-            ies::association_tail(&self.bss[index].config, &security_ies);
+        security_ies = ies::association_tail(
+            &self.bss[index].config,
+            &security_ies,
+            &self.bss[index].phy_ies,
+        );
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         let freq = self.bss[index].freq;
@@ -1689,6 +1729,7 @@ impl ApDaemon {
             true,
             authorized,
             mfp,
+            &station_phy,
         )
         .await
         {
@@ -1900,9 +1941,16 @@ impl ApDaemon {
         let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
         resp_ftie[4..20].copy_from_slice(&resp_mic);
         extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);
-        let response_ies =
-            ies::association_tail(&self.bss[index].config, &resp_rsne);
+        let response_ies = ies::association_tail(
+            &self.bss[index].config,
+            &resp_rsne,
+            &self.bss[index].phy_ies,
+        );
         let if_index = self.bss[index].if_index;
+        let station_phy = station_phy_capabilities(
+            self.bss[index].config.wmm_enabled,
+            assoc_ies,
+        );
         nl::add_station(
             &mut self.handle,
             if_index,
@@ -1914,6 +1962,7 @@ impl ApDaemon {
             true,
             true,
             true,
+            &station_phy,
         )
         .await?;
         nl::install_ptk(&mut self.handle, if_index, sta, &ptk[32..48]).await?;
@@ -3267,6 +3316,8 @@ async fn prepare_bsses(
             inactivity_timer_supported: rt.inactivity_timer_supported,
             legacy_band: rt.legacy_band,
             country: rt.country,
+            phy_ies: rt.phy_ies.clone(),
+            require_ht: rt.require_ht,
             created,
             running: false,
             next_aid: 1,
@@ -3425,6 +3476,7 @@ async fn start_bss(
         &bss.rates,
         bss.legacy_band,
         bss.country,
+        &bss.phy_ies,
     );
     let response_ies = ies::management_ies(
         &bss.config,
@@ -3432,6 +3484,7 @@ async fn start_bss(
         &bss.rates,
         bss.legacy_band,
         bss.country,
+        &bss.phy_ies,
     );
     let hidden = nl80211_hidden_ssid_mode(&bss.config);
     let mut attrs = Nl80211StartAp::new(bss.if_index)
@@ -3464,6 +3517,9 @@ async fn start_bss(
     }
     if let Some(attr) = ap_isolate_attr(bss.config.ap_isolate) {
         attrs = attrs.replace(attr);
+    }
+    if let Some(channel_type) = bss.phy_ies.channel_type() {
+        attrs = attrs.replace(Nl80211Attr::WiphyChannelType(channel_type));
     }
     let attrs = attrs.build();
     log::debug!(
@@ -3526,6 +3582,18 @@ fn association_capacity_available(
     max_num_sta: u16,
 ) -> bool {
     station_already_associated || station_count < usize::from(max_num_sta)
+}
+
+fn station_phy_capabilities(
+    wmm_enabled: bool,
+    assoc_ies: &[u8],
+) -> nl::StationPhyCapabilities {
+    nl::StationPhyCapabilities {
+        ht: wl_nl80211::find_ie(assoc_ies, phy::EID_HT_CAPABILITY)
+            .filter(|capability| capability.len() >= 26)
+            .map(<[u8]>::to_vec),
+        wmm: wmm_enabled,
+    }
 }
 
 fn inactivity_timeout(bss: &BssConfig) -> Option<u16> {
