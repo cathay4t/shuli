@@ -3454,14 +3454,9 @@ async fn start_bss(
                 format!("START_AP on {}: {}", bss.iface, e.msg),
             )
         })?;
-    if bss.acl.needs_kernel_list()
-        && let Err(e) = nl::set_mac_acl(
-            handle,
-            bss.if_index,
-            bss.acl.kernel_policy(),
-            bss.acl.kernel_macs(),
-        )
-        .await
+    if let Some((policy, macs)) = bss.acl.kernel_acl()
+        && let Err(e) =
+            nl::set_mac_acl(handle, bss.if_index, policy, &macs).await
     {
         log::warn!(
             "{}: driver MAC ACL unavailable; userspace enforcement remains \

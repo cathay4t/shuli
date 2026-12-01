@@ -29,28 +29,34 @@ impl MacAcl {
     }
 
     pub(crate) fn allows(&self, mac: [u8; 6]) -> bool {
-        match self.policy {
-            MacAddrAcl::AcceptUnlessDenied => !self.deny.contains(&mac),
-            MacAddrAcl::DenyUnlessAccepted => self.accept.contains(&mac),
+        if self.accept.contains(&mac) {
+            return true;
         }
+        if self.deny.contains(&mac) {
+            return false;
+        }
+        matches!(self.policy, MacAddrAcl::AcceptUnlessDenied)
     }
 
-    pub(crate) fn kernel_policy(&self) -> u32 {
-        match self.policy {
-            MacAddrAcl::AcceptUnlessDenied => 0,
-            MacAddrAcl::DenyUnlessAccepted => 1,
+    /// The equivalent kernel ACL, if one can be expressed without
+    /// contradicting the accept-list precedence used by hostapd.
+    pub(crate) fn kernel_acl(&self) -> Option<(u32, Vec<[u8; 6]>)> {
+        let (policy, macs) = match self.policy {
+            MacAddrAcl::AcceptUnlessDenied => (
+                0,
+                self.deny
+                    .iter()
+                    .copied()
+                    .filter(|mac| !self.accept.contains(mac))
+                    .collect(),
+            ),
+            MacAddrAcl::DenyUnlessAccepted => (1, self.accept.clone()),
+        };
+        if macs.is_empty() {
+            None
+        } else {
+            Some((policy, macs))
         }
-    }
-
-    pub(crate) fn kernel_macs(&self) -> &[[u8; 6]] {
-        match self.policy {
-            MacAddrAcl::AcceptUnlessDenied => &self.deny,
-            MacAddrAcl::DenyUnlessAccepted => &self.accept,
-        }
-    }
-
-    pub(crate) fn needs_kernel_list(&self) -> bool {
-        !self.kernel_macs().is_empty()
     }
 }
 
@@ -124,6 +130,33 @@ mod tests {
         assert!(denied.allows([1; 6]));
         assert!(!denied.allows([2; 6]));
         assert!(denied.allows([3; 6]));
+    }
+
+    #[test]
+    fn accept_list_overrides_both_default_policies() {
+        let denied_by_default = MacAcl {
+            policy: MacAddrAcl::AcceptUnlessDenied,
+            accept: vec![[1; 6]],
+            deny: vec![[1; 6], [2; 6]],
+        };
+        assert!(denied_by_default.allows([1; 6]));
+        assert!(!denied_by_default.allows([2; 6]));
+        assert!(denied_by_default.allows([3; 6]));
+        assert_eq!(
+            denied_by_default.kernel_acl(),
+            Some((0, vec![[2; 6]]))
+        );
+
+        let allowed_by_default = MacAcl {
+            policy: MacAddrAcl::DenyUnlessAccepted,
+            accept: vec![[1; 6]],
+            deny: vec![[1; 6]],
+        };
+        assert!(allowed_by_default.allows([1; 6]));
+        assert_eq!(
+            allowed_by_default.kernel_acl(),
+            Some((1, vec![[1; 6]]))
+        );
     }
 
     #[test]
