@@ -849,7 +849,7 @@ fn default_pmksa_cache_lifetime() -> u32 {
 }
 
 fn default_wpa_group_rekey() -> u32 {
-    86400
+    600
 }
 
 fn default_sae_groups() -> Vec<u16> {
