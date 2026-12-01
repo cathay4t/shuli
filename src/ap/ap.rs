@@ -42,7 +42,8 @@ use wl_nl80211::{
 use crate::{
     acl,
     config::{
-        ApConfig, BssConfig, IgnoreBroadcastSsid, RadioConfig, SecurityMode,
+        ApConfig, BssConfig, IgnoreBroadcastSsid, RadioConfig, SecurityConfig,
+        SecurityMode,
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, RawEapol},
@@ -3698,6 +3699,24 @@ fn akm_suite(mode: SecurityMode) -> Ieee80211AkmSuite {
     }
 }
 
+fn start_ap_security_attrs(security: &SecurityConfig) -> Vec<Nl80211Attr> {
+    if security.mode == SecurityMode::Open {
+        return Vec::new();
+    }
+    vec![
+        Nl80211Attr::ControlPort,
+        Nl80211Attr::ControlPortEthertype(
+            netlink_packet_core::EthernetProtocol::Pae,
+        ),
+        Nl80211Attr::WpaVersions(Nl80211WpaVersions::WPA2),
+        Nl80211Attr::AkmSuites(vec![akm_suite(security.mode)]),
+        Nl80211Attr::CiphersPairwise(vec![cipher_suite(
+            security.pairwise_cipher,
+        )]),
+        Nl80211Attr::CipherGroup(cipher_suite(security.group_cipher)),
+    ]
+}
+
 async fn start_bss(
     handle: &mut Nl80211Handle,
     bss: &mut BssRuntime,
@@ -3745,15 +3764,8 @@ async fn start_bss(
     {
         attrs = attrs.inactivity_timeout(timeout);
     }
-    if bss.config.security.mode != SecurityMode::Open {
-        attrs = attrs
-            .control_port(netlink_packet_core::EthernetProtocol::Pae)
-            .wpa_versions(Nl80211WpaVersions::WPA2)
-            .akm_suites(vec![akm_suite(bss.config.security.mode)])
-            .ciphers_pairwise(vec![cipher_suite(
-                bss.config.security.pairwise_cipher,
-            )])
-            .cipher_group(cipher_suite(bss.config.security.group_cipher));
+    for attr in start_ap_security_attrs(&bss.config.security) {
+        attrs = attrs.replace(attr);
     }
     if let Some(attr) = ap_isolate_attr(bss.config.ap_isolate) {
         attrs = attrs.replace(attr);
@@ -4039,14 +4051,34 @@ pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
 #[cfg(test)]
 mod tests {
     use netlink_packet_core::Nla;
+    use wl_nl80211::Nl80211Attr;
 
     use super::{
         NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
         association_capacity_available, deleted_station_attrs, ft_assoc_ies,
         inactivity_timeout, nl80211_hidden_ssid_mode, should_answer_probe,
-        station_blocks_group_rekey, station_inactive_time,
+        start_ap_security_attrs, station_blocks_group_rekey,
+        station_inactive_time,
     };
-    use crate::{config::IgnoreBroadcastSsid, ies, wpa};
+    use crate::{
+        config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
+        ies, wpa,
+    };
+
+    #[test]
+    fn open_bss_does_not_advertise_a_control_port() {
+        assert!(start_ap_security_attrs(&SecurityConfig::default()).is_empty());
+
+        let secured = SecurityConfig {
+            mode: SecurityMode::Wpa2Psk,
+            ..SecurityConfig::default()
+        };
+        let attrs = start_ap_security_attrs(&secured);
+        assert!(attrs.contains(&Nl80211Attr::ControlPort));
+        assert!(attrs.contains(&Nl80211Attr::ControlPortEthertype(
+            netlink_packet_core::EthernetProtocol::Pae
+        )));
+    }
 
     #[test]
     fn ft_association_ies_put_rsne_before_mobility_elements() {
