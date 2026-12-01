@@ -73,6 +73,7 @@ const WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA: u16 = 17;
 const WLAN_STATUS_ASSOC_DENIED_NO_HT: u16 = 27;
 const WLAN_STATUS_ASSOC_DENIED_NO_VHT: u16 = 104;
 const WLAN_STATUS_ASSOC_DENIED_NO_HE: u16 = 124;
+const WLAN_STATUS_ASSOC_DENIED_NO_EHT: u16 = 135;
 
 struct RadioRuntime {
     wiphy: u32,
@@ -90,6 +91,7 @@ struct RadioRuntime {
     require_ht: bool,
     require_vht: bool,
     require_he: bool,
+    require_eht: bool,
 }
 
 struct Station {
@@ -180,6 +182,7 @@ struct BssRuntime {
     require_ht: bool,
     require_vht: bool,
     require_he: bool,
+    require_eht: bool,
     created: bool,
     running: bool,
     next_aid: u16,
@@ -355,6 +358,7 @@ impl ApDaemon {
                 require_ht: radio.require_ht,
                 require_vht: radio.require_vht,
                 require_he: radio.require_he,
+                require_eht: radio.require_eht,
             });
             prepare_bsses(
                 &mut handle,
@@ -1360,6 +1364,26 @@ impl ApDaemon {
                 capability,
                 0,
                 WLAN_STATUS_ASSOC_DENIED_NO_HE,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
+        if self.bss[index].require_eht && station_phy.eht.is_none() {
+            log::warn!(
+                "{}: rejecting association from {}: EHT is required",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_ASSOC_DENIED_NO_EHT,
                 &[],
             )
             .await?;
@@ -3368,6 +3392,7 @@ async fn prepare_bsses(
             require_ht: rt.require_ht,
             require_vht: rt.require_vht,
             require_he: rt.require_he,
+            require_eht: rt.require_eht,
             created,
             running: false,
             next_aid: 1,
@@ -3652,6 +3677,9 @@ fn station_phy_capabilities(
             .map(<[u8]>::to_vec),
         he: find_extension_ie(assoc_ies, phy::EXT_ID_HE_CAPABILITY)
             .filter(|capability| capability.len() >= 17)
+            .map(<[u8]>::to_vec),
+        eht: find_extension_ie(assoc_ies, phy::EXT_ID_EHT_CAPABILITY)
+            .filter(|capability| capability.len() >= 11)
             .map(<[u8]>::to_vec),
         wmm: wmm_enabled,
     }

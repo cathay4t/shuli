@@ -27,6 +27,8 @@ pub(crate) struct Case {
     pub require_vht: bool,
     pub ieee80211ax: bool,
     pub require_he: bool,
+    pub ieee80211be: bool,
+    pub require_eht: bool,
     pub country: Option<&'static str>,
     pub ieee80211d: bool,
     pub beacon_int: u16,
@@ -288,6 +290,8 @@ impl Case {
                 require_vht: options.require_vht.unwrap_or(self.require_vht),
                 ieee80211ax: options.ieee80211ax.unwrap_or(self.ieee80211ax),
                 require_he: options.require_he.unwrap_or(self.require_he),
+                ieee80211be: options.ieee80211be.unwrap_or(self.ieee80211be),
+                require_eht: options.require_eht.unwrap_or(self.require_eht),
                 bss,
             }],
         }
@@ -397,6 +401,7 @@ impl Case {
         let ht = options.ieee80211n.unwrap_or(self.ieee80211n);
         let vht = options.ieee80211ac.unwrap_or(self.ieee80211ac);
         let he = options.ieee80211ax.unwrap_or(self.ieee80211ax);
+        let eht = options.ieee80211be.unwrap_or(self.ieee80211be);
         let supported = options
             .supported_rates
             .clone()
@@ -416,6 +421,8 @@ impl Case {
             "require_vht": options.require_vht.unwrap_or(self.require_vht),
             "he": he,
             "require_he": options.require_he.unwrap_or(self.require_he),
+            "eht": eht,
+            "require_eht": options.require_eht.unwrap_or(self.require_eht),
             "beacon_interval": options.beacon_int.unwrap_or(self.beacon_int),
             "dtim_period": options.dtim_period.unwrap_or(primary.dtim_period),
             "supported_rates_100kbps": supported,
@@ -930,6 +937,8 @@ fn okc_roam() -> Case {
         require_vht: false,
         ieee80211ax: false,
         require_he: false,
+        ieee80211be: false,
+        require_eht: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1013,6 +1022,8 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
         require_vht: false,
         ieee80211ax: false,
         require_he: false,
+        ieee80211be: false,
+        require_eht: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1117,6 +1128,8 @@ fn single(
         require_vht: false,
         ieee80211ax: false,
         require_he: false,
+        ieee80211be: false,
+        require_eht: false,
         country: None,
         ieee80211d: false,
         beacon_int: 100,
@@ -1282,6 +1295,8 @@ mod tests {
             require_vht: None,
             ieee80211ax: None,
             require_he: None,
+            ieee80211be: None,
+            require_eht: None,
             country: None,
             beacon_int: None,
             dtim_period: None,

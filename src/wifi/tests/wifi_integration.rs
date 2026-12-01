@@ -532,6 +532,14 @@ fn he80_ap_config() -> ApConfig {
     config
 }
 
+fn eht80_ap_config() -> ApConfig {
+    let mut config = he80_ap_config();
+    config.radios[0].bss[0].ssid = "Test-WIFI-EHT80".to_string();
+    config.radios[0].ieee80211be = true;
+    config.radios[0].require_eht = true;
+    config
+}
+
 fn limited_ap_config(max_num_sta: u16) -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-Limited");
     config.radios[0].bss[0].max_num_sta = max_num_sta;
@@ -1245,6 +1253,33 @@ async fn wifi_client_he80_connect() {
         output.contains("width: 80 MHz"),
         "the station did not negotiate HE80:\n{output}"
     );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_eht80_connect() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_eht80_connect: test binary not running as \
+             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
+             `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(eht80_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-EHT80", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    ping_ap_via(TEST_NIC);
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("connected BSS metadata");
+    assert!(info.ht && info.vht && info.he && info.eht);
+    assert_eq!(info.channel_width_mhz, 80);
     client.shutdown().await;
 }
 

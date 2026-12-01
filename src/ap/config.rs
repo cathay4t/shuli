@@ -91,6 +91,12 @@ pub struct RadioConfig {
     /// Reject associations from stations without HE capabilities.
     #[serde(default)]
     pub require_he: bool,
+    /// Enable IEEE 802.11be (EHT).
+    #[serde(default)]
+    pub ieee80211be: bool,
+    /// Reject associations from stations without EHT capabilities.
+    #[serde(default)]
+    pub require_eht: bool,
     /// BSSes served by this radio.
     #[serde(default)]
     pub bss: Vec<BssConfig>,
@@ -118,6 +124,8 @@ impl Default for RadioConfig {
             require_vht: false,
             ieee80211ax: false,
             require_he: false,
+            ieee80211be: false,
+            require_eht: false,
             bss: Vec::new(),
         }
     }
@@ -820,6 +828,12 @@ impl ApConfig {
                     "require_he requires ieee80211ax",
                 ));
             }
+            if radio.require_eht && !radio.ieee80211be {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "require_eht requires ieee80211be",
+                ));
+            }
             if radio.ieee80211ac && !radio.ieee80211n {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -842,6 +856,12 @@ impl ApConfig {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
                     "6 GHz operation does not use HT or VHT",
+                ));
+            }
+            if radio.ieee80211be && !radio.ieee80211ax {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "ieee80211be requires ieee80211ax",
                 ));
             }
             if radio.ieee80211n && radio.hw_mode == "b" {
@@ -1249,6 +1269,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("Test-WIFI-PSK")],
             }],
         };
@@ -1289,6 +1311,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1321,6 +1345,8 @@ mod tests {
             require_vht: false,
             ieee80211ax: false,
             require_he: false,
+            ieee80211be: false,
+            require_eht: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.rate_sets().unwrap();
@@ -1357,6 +1383,8 @@ mod tests {
             require_vht: false,
             ieee80211ax: false,
             require_he: false,
+            ieee80211be: false,
+            require_eht: false,
             bss: vec![bss("test")],
         };
         let (supported, basic) = radio.encoded_rate_sets().unwrap();
@@ -1517,6 +1545,41 @@ mod tests {
     }
 
     #[test]
+    fn required_eht_requires_ieee80211be_and_he() {
+        let mut radio = RadioConfig {
+            channel: 36,
+            hw_mode: "a".to_string(),
+            ieee80211n: true,
+            ieee80211ac: true,
+            ieee80211ax: true,
+            ieee80211be: true,
+            require_eht: true,
+            channel_width: ChannelWidth::Mhz80,
+            center_channel: Some(42),
+            bss: vec![bss("eht")],
+            ..Default::default()
+        };
+        radio.bss[0].wmm_enabled = true;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio.clone()],
+            }
+            .validate()
+            .is_ok()
+        );
+        radio.ieee80211ax = false;
+        assert!(
+            ApConfig {
+                control_socket: None,
+                radios: vec![radio],
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
     fn hidden_ssid_modes_accept_hostapd_numbers_and_legacy_boolean() {
         let bss: BssConfig =
             rmsd_yaml::from_str("ssid: hidden\nignore_broadcast_ssid: 2\n")
@@ -1558,6 +1621,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1591,6 +1656,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1626,6 +1693,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1662,6 +1731,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1703,6 +1774,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1744,6 +1817,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1785,6 +1860,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
@@ -1818,6 +1895,8 @@ mod tests {
                 require_vht: false,
                 ieee80211ax: false,
                 require_he: false,
+                ieee80211be: false,
+                require_eht: false,
                 bss: vec![bss("test")],
             }],
         };
