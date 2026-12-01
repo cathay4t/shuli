@@ -630,7 +630,27 @@ impl BtmRequest {
         {
             request.request_mode |= BTM_REQ_PREFERRED_CANDIDATE_LIST;
         }
+        if request.encoded_len() + 24 > 2304 {
+            return Err("BSS transition request is too large".to_string());
+        }
         Ok(request)
+    }
+
+    fn encoded_len(&self) -> usize {
+        let mut len = 7;
+        if self.bss_termination.is_some() {
+            len += 12;
+        }
+        if let Some(url) = &self.session_url {
+            len += 1 + url.len();
+        }
+        for candidate in &self.candidates {
+            len += 2 + 13 + candidate.subelements.len();
+            if candidate.preference.is_some() {
+                len += 3;
+            }
+        }
+        len
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -700,6 +720,14 @@ impl BtmCandidate {
             } else {
                 subelements = parse_hex(extra)?;
             }
+        }
+        let element_len =
+            13 + subelements.len() + if preference.is_some() { 3 } else { 0 };
+        if element_len > usize::from(u8::MAX) {
+            return Err(format!(
+                "neighbor {value:?} needs {element_len} bytes, the maximum is \
+                 255"
+            ));
         }
         Ok(Self {
             bssid,
@@ -4746,6 +4774,11 @@ mod tests {
                 "accepted malformed BTM arguments {args:?}"
             );
         }
+        let oversized = vec![format!(
+            "neighbor=02:00:00:00:03:00,0,81,1,7,{}",
+            "00".repeat(250)
+        )];
+        assert!(BtmRequest::parse(&oversized).is_err());
     }
 
     #[test]
