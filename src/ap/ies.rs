@@ -123,20 +123,20 @@ pub(crate) fn wmm_parameter_ie(uapsd: bool) -> Vec<u8> {
         0x01,                            // WMM version
         if uapsd { 0x81 } else { 0x01 }, // QoS info, parameter set 1
         0x00,                            // reserved
-        0x30,
-        0x4a,
+        0x03,
+        0xa4,
         0x00,
         0x00, // Best Effort
-        0x71,
-        0x4a,
+        0x27,
+        0xa4,
         0x00,
         0x00, // Background
-        0x22,
-        0x34,
+        0x42,
+        0x43,
         0x5e,
         0x00, // Video
-        0x23,
-        0x23,
+        0x62,
+        0x32,
         0x2f,
         0x00, // Voice
     ];
@@ -742,20 +742,20 @@ mod tests {
                 0x01,
                 0x01,
                 0x00,
-                0x30,
-                0x4a,
+                0x03,
+                0xa4,
                 0x00,
                 0x00,
-                0x71,
-                0x4a,
+                0x27,
+                0xa4,
                 0x00,
                 0x00,
-                0x22,
-                0x34,
+                0x42,
+                0x43,
                 0x5e,
                 0x00,
-                0x23,
-                0x23,
+                0x62,
+                0x32,
                 0x2f,
                 0x00,
             ]
