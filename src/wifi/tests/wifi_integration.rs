@@ -4247,6 +4247,52 @@ fn ft_psk_ap_config() -> ApConfig {
     }
 }
 
+fn ft_psk_file_ap_config() -> ApConfig {
+    let path = "/tmp/shuli_rs_test_ft_psk_file";
+    std::fs::write(path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
+        .expect("write FT-PSK file");
+    let mut config = ft_psk_ap_config();
+    for bss in &mut config.radios[0].bss {
+        bss.security.passphrase = None;
+        bss.security.wpa_psk_file = Some(path.into());
+    }
+    config
+}
+
+/// FT-PSK must select the PMK-R0 input from the per-station PSK file.
+#[tokio::test]
+async fn wifi_client_ft_psk_per_station_psk_file() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ft_psk_per_station_psk_file: test binary \
+             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
+             so plain `cargo test` is root)"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(ft_psk_file_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-FT", Some("12345678"));
+    config.networks[0].bssid = Some([0x02, 0, 0, 0, 1, 0]);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    assert!(
+        client.ifaces.values().next().unwrap().link.ft.is_some(),
+        "FT context expected with a file-backed PSK"
+    );
+    ping_ap_via(TEST_NIC);
+    client.shutdown().await;
+    let _ = std::fs::remove_file("/tmp/shuli_rs_test_ft_psk_file");
+}
+
 /// connect to a two-BSS FT-SAE ESS, then let a BSS Transition
 /// Management Request steer the client to the other BSS - an
 /// over-the-air Fast BSS Transition, no new SAE exchange.

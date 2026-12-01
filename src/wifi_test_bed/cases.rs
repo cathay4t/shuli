@@ -594,6 +594,11 @@ fn all_cases() -> Vec<Case> {
             ft("FtPsk", "optional"),
         ),
         named(
+            "ft-psk-file",
+            "FT-PSK with a per-station PSK file",
+            ft_psk_file(),
+        ),
+        named(
             "ft-sae-roam",
             "FT-SAE two-BSS BTM roam",
             ft("FtSae", "required"),
@@ -948,6 +953,15 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
     }
 }
 
+fn ft_psk_file() -> Case {
+    let mut case = ft("FtPsk", "optional");
+    for bss in &mut case.bsses {
+        bss.security.passphrase = None;
+        bss.security.psk_file = true;
+    }
+    case
+}
+
 struct StationSpec {
     password: Option<&'static str>,
     hidden: bool,
@@ -1181,6 +1195,7 @@ mod tests {
             "wpa2-eap",
             "wpa3-eap",
             "ft-psk-roam",
+            "ft-psk-file",
             "ft-sae-roam",
             "open-5ghz",
             "beacon-dtim",

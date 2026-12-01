@@ -1024,10 +1024,17 @@ impl ApDaemon {
         let pmk_r0 = if let Some(pmk_r0) = cached_pmk_r0 {
             pmk_r0
         } else if self.bss[index].config.security.mode == SecurityMode::FtPsk {
-            let Some(xxkey) = wpa::psk_pmk(
-                &self.bss[index].config.security,
-                &self.bss[index].config.ssid,
-            ) else {
+            let xxkey = self.bss[index]
+                .psk_file
+                .as_ref()
+                .and_then(|file| file.lookup(sta))
+                .or_else(|| {
+                    wpa::psk_pmk(
+                        &self.bss[index].config.security,
+                        &self.bss[index].config.ssid,
+                    )
+                });
+            let Some(xxkey) = xxkey else {
                 return self
                     .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
                     .await;
@@ -1468,10 +1475,16 @@ impl ApDaemon {
             && let Some((_, mdid)) = self.ft_config(index)
         {
             let xxkey = match mode {
-                SecurityMode::FtPsk => wpa::psk_pmk(
-                    &self.bss[index].config.security,
-                    &self.bss[index].config.ssid,
-                ),
+                SecurityMode::FtPsk => self.bss[index]
+                    .psk_file
+                    .as_ref()
+                    .and_then(|file| file.lookup(sta))
+                    .or_else(|| {
+                        wpa::psk_pmk(
+                            &self.bss[index].config.security,
+                            &self.bss[index].config.ssid,
+                        )
+                    }),
                 SecurityMode::FtSae => cached_pmk,
                 _ => None,
             };

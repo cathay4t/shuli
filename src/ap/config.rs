@@ -736,7 +736,9 @@ impl ApConfig {
                     }
                     if !matches!(
                         bss.security.mode,
-                        SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                        SecurityMode::Wpa2Psk
+                            | SecurityMode::Wpa2PskSha256
+                            | SecurityMode::FtPsk
                     ) {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
@@ -1188,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn psk_file_is_limited_to_wpa2_psk_modes_and_requires_a_path() {
+    fn psk_file_is_limited_to_psk_modes_and_requires_a_path() {
         let mut config = ApConfig {
             control_socket: None,
             radios: vec![RadioConfig {
@@ -1206,6 +1208,8 @@ mod tests {
         };
         config.radios[0].bss[0].security.wpa_psk_file =
             Some(PathBuf::from("station-psks"));
+        assert!(config.validate().is_ok());
+        config.radios[0].bss[0].security.mode = SecurityMode::FtPsk;
         assert!(config.validate().is_ok());
 
         config.radios[0].bss[0].security.wpa_psk_file = Some(PathBuf::new());
