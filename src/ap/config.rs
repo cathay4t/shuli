@@ -420,6 +420,11 @@ pub struct BssConfig {
     /// Inactivity timeout in seconds. Zero disables the kernel timer.
     #[serde(default = "default_ap_max_inactivity")]
     pub ap_max_inactivity: u16,
+    /// Maximum accepted association listen interval. Hostapd's default
+    /// of 65535 accepts every 16-bit value; smaller limits reject
+    /// associations with status 51.
+    #[serde(default = "default_max_listen_interval")]
+    pub max_listen_interval: u16,
     /// Linux bridge master to which the AP interface is attached.
     #[serde(default)]
     pub bridge: Option<String>,
@@ -465,6 +470,7 @@ impl BssConfig {
             wmm_uapsd: false,
             max_num_sta: default_max_num_sta(),
             ap_max_inactivity: default_ap_max_inactivity(),
+            max_listen_interval: default_max_listen_interval(),
             bridge: None,
             ap_isolate: false,
             macaddr_acl: MacAddrAcl::default(),
@@ -1166,6 +1172,10 @@ fn default_ap_max_inactivity() -> u16 {
     300
 }
 
+fn default_max_listen_interval() -> u16 {
+    u16::MAX
+}
+
 fn default_pmksa_cache_lifetime() -> u32 {
     43200
 }
@@ -1238,6 +1248,7 @@ mod tests {
             wmm_uapsd: false,
             max_num_sta: 2007,
             ap_max_inactivity: 300,
+            max_listen_interval: u16::MAX,
             bridge: None,
             ap_isolate: false,
             macaddr_acl: MacAddrAcl::default(),
@@ -1254,6 +1265,18 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[test]
+    fn max_listen_interval_defaults_to_hostapd_limit() {
+        let default: BssConfig =
+            rmsd_yaml::from_str("ssid: test").expect("parse BSS");
+        assert_eq!(default.max_listen_interval, u16::MAX);
+
+        let limited: BssConfig =
+            rmsd_yaml::from_str("ssid: test\nmax_listen_interval: 3")
+                .expect("parse BSS");
+        assert_eq!(limited.max_listen_interval, 3);
     }
 
     #[test]

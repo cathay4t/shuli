@@ -296,6 +296,12 @@ async fn run_case(
         platform::prepare_interface(interface, false)?;
         let detail = if case.bsses.iter().any(|bss| bss.max_num_sta == 0) {
             "maximum station count rejected the station"
+        } else if case
+            .bsses
+            .iter()
+            .any(|bss| bss.max_listen_interval < u16::MAX)
+        {
+            "listen interval rejected the station"
         } else {
             "MAC policy rejected the station"
         };

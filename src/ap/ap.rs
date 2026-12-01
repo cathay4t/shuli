@@ -72,6 +72,7 @@ const WLAN_AUTH_OPEN: u16 = 0;
 const WLAN_AUTH_FT: u16 = 2;
 const WLAN_AUTH_SAE: u16 = 3;
 const WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA: u16 = 17;
+const WLAN_STATUS_ASSOC_DENIED_LISTEN_INT_TOO_LARGE: u16 = 51;
 const WLAN_STATUS_ASSOC_DENIED_NO_HT: u16 = 27;
 const WLAN_STATUS_ASSOC_DENIED_NO_VHT: u16 = 104;
 const WLAN_STATUS_ASSOC_DENIED_NO_HE: u16 = 124;
@@ -1464,6 +1465,29 @@ impl ApDaemon {
         } else {
             STYPE_ASSOC_RESP
         };
+        if listen_interval > self.bss[index].config.max_listen_interval {
+            log::warn!(
+                "{}: rejecting association from {}: listen interval {} > {} \
+                 (status={WLAN_STATUS_ASSOC_DENIED_LISTEN_INT_TOO_LARGE})",
+                self.bss[index].iface,
+                format_mac(sta),
+                listen_interval,
+                self.bss[index].config.max_listen_interval
+            );
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_ASSOC_DENIED_LISTEN_INT_TOO_LARGE,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        }
         if self.bss[index].require_ht && station_phy.ht.is_none() {
             log::warn!(
                 "{}: rejecting association from {}: HT is required",

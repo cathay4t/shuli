@@ -57,6 +57,7 @@ pub(crate) struct Bss {
     pub wmm_uapsd: bool,
     pub max_num_sta: u16,
     pub ap_max_inactivity: u16,
+    pub max_listen_interval: u16,
     pub bridge: bool,
     pub ap_isolate: bool,
     pub mac_acl: Option<&'static str>,
@@ -240,6 +241,7 @@ impl Case {
                     ap_max_inactivity: options
                         .ap_max_inactivity
                         .unwrap_or(bss.ap_max_inactivity),
+                    max_listen_interval: bss.max_listen_interval,
                     bridge: None,
                     ap_isolate: bss.ap_isolate,
                     macaddr_acl: match bss.mac_acl {
@@ -534,6 +536,11 @@ fn all_cases() -> Vec<Case> {
             max_num_sta(),
         ),
         named(
+            "max-listen-interval",
+            "association listen-interval rejection",
+            max_listen_interval(),
+        ),
+        named(
             "ap-inactivity",
             "AP inactivity timeout disconnection",
             ap_inactivity(),
@@ -783,6 +790,15 @@ fn max_num_sta() -> Case {
     case.bsses[0].ssid = "Shuli-TB-Max-Sta".to_string();
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].max_num_sta = 0;
+    case.station.expect_rejection = true;
+    case
+}
+
+fn max_listen_interval() -> Case {
+    let mut case = open();
+    case.bsses[0].ssid = "Shuli-TB-Listen-Interval".to_string();
+    case.station.ssid = case.bsses[0].ssid.clone();
+    case.bsses[0].max_listen_interval = 1;
     case.station.expect_rejection = true;
     case
 }
@@ -1252,6 +1268,7 @@ fn bss(
         wmm_uapsd: false,
         max_num_sta: 2007,
         ap_max_inactivity: 300,
+        max_listen_interval: u16::MAX,
         bridge: false,
         ap_isolate: false,
         mac_acl: None,
@@ -1403,6 +1420,7 @@ mod tests {
             "acl-allow",
             "acl-deny",
             "max-num-sta",
+            "max-listen-interval",
             "ap-inactivity",
             "wpa2-psk-pmf-required",
             "wpa2-psk-sha256",

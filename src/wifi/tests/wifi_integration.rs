@@ -584,6 +584,12 @@ fn inactivity_ap_config(seconds: u16) -> ApConfig {
     config
 }
 
+fn listen_interval_ap_config(max_listen_interval: u16) -> ApConfig {
+    let mut config = open_ap_config("Test-WIFI-Listen");
+    config.radios[0].bss[0].max_listen_interval = max_listen_interval;
+    config
+}
+
 /// WPA2-PSK BSS configuration used by the PSK connect/roam tests.
 fn psk_ap_config(
     ssid: &str,
@@ -1701,6 +1707,41 @@ async fn wifi_client_ap_rejects_station_over_limit() {
         "AP log does not show a status-17 rejection:\n{log}"
     );
     client.shutdown().await;
+}
+
+#[tokio::test]
+async fn wifi_client_ap_rejects_too_large_listen_interval() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_ap_rejects_too_large_listen_interval: test \
+             binary not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
+
+    Command::new("iw")
+        .args(["dev", TEST_NIC, "connect", "Test-WIFI-Listen", "2412"])
+        .output()
+        .expect("station connect");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let link = Command::new("iw")
+        .args(["dev", TEST_NIC, "link"])
+        .output()
+        .expect("station link status");
+    let link = String::from_utf8_lossy(&link.stdout);
+    assert!(
+        !link.contains("Connected to"),
+        "station unexpectedly connected:\n{link}"
+    );
+    let log = std::fs::read_to_string("/tmp/shuli_rs_test_apd.log")
+        .unwrap_or_default();
+    assert!(
+        log.contains("listen interval") && log.contains("status=51"),
+        "AP log does not show a status-51 rejection:\n{log}"
+    );
 }
 
 #[tokio::test]
