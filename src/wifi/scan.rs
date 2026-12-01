@@ -1422,7 +1422,13 @@ struct PhyMetadata {
 }
 
 fn extract_phy_metadata(ies: &[u8]) -> PhyMetadata {
-    let mut metadata = PhyMetadata::default();
+    let mut metadata = PhyMetadata {
+        // A BSS with no HT/VHT/HE operation element is a legacy 20 MHz
+        // channel. The zero value is reserved for metadata that was never
+        // extracted from a beacon or probe response.
+        channel_width_mhz: 20,
+        ..PhyMetadata::default()
+    };
     let mut offset = 0usize;
     while offset + 2 <= ies.len() {
         let id = ies[offset];
@@ -1440,6 +1446,7 @@ fn extract_phy_metadata(ies: &[u8]) -> PhyMetadata {
             191 => metadata.vht = true,
             192 if len >= 1 => {
                 metadata.channel_width_mhz = match value[0] {
+                    0 if metadata.channel_width_mhz == 40 => 40,
                     1 => 80,
                     2 => 160,
                     3 => 160, // 80+80 uses the same PHY width.
@@ -1717,6 +1724,29 @@ mod tests {
 
     fn ssids(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn legacy_ssid_without_phy_operation_is_twenty_mhz() {
+        let ies = [0, 4, b't', b'e', b's', b't', 1, 1, 6];
+        let phy = extract_phy_metadata(&ies);
+        assert!(!phy.ht);
+        assert!(!phy.vht);
+        assert!(!phy.he);
+        assert!(!phy.eht);
+        assert_eq!(phy.channel_width_mhz, 20);
+    }
+
+    #[test]
+    fn vht_operation_width_zero_preserves_ht40() {
+        let mut ies = vec![61, 22, 36, 5];
+        ies.resize(2 + 22, 0);
+        ies.extend_from_slice(&[191, 12]);
+        ies.resize(ies.len() + 12, 0);
+        ies.extend_from_slice(&[192, 5, 0, 40, 0, 0xfc, 0xff]);
+        let phy = extract_phy_metadata(&ies);
+        assert!(phy.vht);
+        assert_eq!(phy.channel_width_mhz, 40);
     }
 
     #[test]

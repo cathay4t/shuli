@@ -261,7 +261,17 @@ impl PhyIes {
             .emit_value(&mut ht_capability)
             .map_err(encode_error)?;
         ht_capability.resize(26, 0);
-        let secondary = radio.secondary_channel.unwrap_or(0);
+        let secondary = radio.secondary_channel.unwrap_or_else(|| {
+            if radio.channel_width == ChannelWidth::Mhz80 {
+                match radio.center_channel {
+                    Some(center) if radio.channel < center => 1,
+                    Some(center) if radio.channel > center => -1,
+                    _ => 0,
+                }
+            } else {
+                0
+            }
+        });
         let ht_param = match secondary {
             1 => 0x01 | 0x04,
             -1 => 0x03 | 0x04,
@@ -292,12 +302,25 @@ impl PhyIes {
                 } else {
                     0
                 };
-                let center_channel = radio.center_channel.unwrap_or(0) as u8;
+                let center_channel = match radio.channel_width {
+                    ChannelWidth::Mhz20 => radio.channel,
+                    ChannelWidth::Mhz40 => {
+                        radio.center_channel.unwrap_or_else(|| {
+                            radio
+                                .channel
+                                .saturating_add_signed(i32::from(secondary) * 4)
+                        })
+                    }
+                    ChannelWidth::Mhz80 => {
+                        radio.center_channel.expect("validated center channel")
+                    }
+                    _ => unreachable!("validated VHT channel width"),
+                } as u8;
                 (
                     ies::ie(EID_VHT_CAPABILITY, &capability),
                     ies::ie(
                         EID_VHT_OPERATION,
-                        &[vht_width, center_channel, 0, 0, 0],
+                        &[vht_width, center_channel, 0, 0xfc, 0xff],
                     ),
                     None,
                     Some(channel_width),
@@ -1380,9 +1403,39 @@ mod tests {
         assert_eq!(phy.vht_operation[1], 5);
         assert_eq!(phy.vht_operation[2], 1);
         assert_eq!(phy.vht_operation[3], 42);
+        assert_eq!(&phy.vht_operation[5..7], &[0xfc, 0xff]);
+        assert_eq!(phy.ht_operation[3], 5); // 40 MHz subchannel above.
         assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(80)));
         assert_eq!(phy.center_frequency_mhz(), Some(5210));
         assert!(phy.channel_type().is_none());
+    }
+
+    #[test]
+    fn vht40_derives_the_secondary_center_channel() {
+        let mut capabilities = ht_capabilities();
+        capabilities.vht = Some(VhtCapability {
+            caps: Ieee80211VhtCapInfo::ShortGi80,
+            mcs: Ieee80211VhtMcsInfo {
+                rx_mcs_map: 0xfffc,
+                rx_highest: 0,
+                tx_mcs_map: 0xfffc,
+                tx_highest: 0,
+            },
+        });
+        let radio = RadioConfig {
+            channel: 36,
+            hw_mode: "a".to_string(),
+            ieee80211n: true,
+            ieee80211ac: true,
+            channel_width: ChannelWidth::Mhz40,
+            secondary_channel: Some(1),
+            ..Default::default()
+        };
+        let phy = PhyIes::new(&radio, 5180, &capabilities).unwrap();
+        assert_eq!(phy.ht_operation[3], 5);
+        assert_eq!(phy.vht_operation[2], 0);
+        assert_eq!(phy.vht_operation[3], 40);
+        assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(40)));
     }
 
     #[test]
