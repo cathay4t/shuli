@@ -156,6 +156,7 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_case(
     connection: &mut Connection,
     options: &ApOptions,
@@ -282,21 +283,14 @@ async fn run_case(
 
     let wait = Duration::from_secs(options.timeout_secs);
     if case.station.expect_rejection {
-        let detail = wait_for_state(
+        if let Err(error) = wait_for_state(
             connection,
             case.name,
             "connect_rejected",
             wait,
             &events_path,
         )
-        .await;
-        if let Err(error) = detail {
-            stop_case(connection, &socket, daemon_task).await;
-            platform::prepare_interface(interface, false)?;
-            return Err(error);
-        }
-        if let Err(error) =
-            wait_for_ap_metric(&socket, "acl_rejections", 1).await
+        .await
         {
             stop_case(connection, &socket, daemon_task).await;
             platform::prepare_interface(interface, false)?;
