@@ -165,21 +165,36 @@ pub(crate) fn set_country(country: &str) -> Result<(), String> {
 }
 
 pub(crate) fn ping(interface: &str, address: Ipv4Addr) -> Result<(), String> {
-    let output = Command::new("ping")
-        .args(["-I", interface, "-c", "3", "-W", "1", &address.to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|error| format!("failed to run ping: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "ping to {address} failed:\n{}{}",
+    let mut last_error = None;
+    for _ in 0..10 {
+        let output = Command::new("ping")
+            .args([
+                "-I",
+                interface,
+                "-c",
+                "1",
+                "-W",
+                "1",
+                &address.to_string(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|error| format!("failed to run ping: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        last_error = Some(format!(
+            "{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
-        ))
+        ));
+        thread::sleep(Duration::from_millis(500));
     }
+    Err(format!(
+        "ping to {address} failed:\n{}",
+        last_error.unwrap_or_default()
+    ))
 }
 
 pub(crate) fn wait_interface(interface: &str) -> Result<(), String> {

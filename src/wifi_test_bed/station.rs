@@ -118,6 +118,10 @@ async fn run_case(
         .unwrap_or("192.168.188.2")
         .parse::<Ipv4Addr>()
         .map_err(|error| format!("invalid station IP: {error}"))?;
+    let ap_ip = protocol::field_str(message, "ap_ip")
+        .unwrap_or("192.168.188.1")
+        .parse::<Ipv4Addr>()
+        .map_err(|error| format!("invalid AP IP: {error}"))?;
     let wait_secs = protocol::field_u64(message, "timeout_secs").unwrap_or(45);
     let country = protocol::field_str(message, "country");
 
@@ -183,6 +187,14 @@ async fn run_case(
                                         station,
                                     )
                                     .await?;
+                                    platform::ping(interface, ap_ip).map_err(
+                                        |error| {
+                                            format!(
+                                                "station-to-AP data path \
+                                                 failed: {error}"
+                                            )
+                                        },
+                                    )?;
                                     send_status(
                                         connection,
                                         case,
