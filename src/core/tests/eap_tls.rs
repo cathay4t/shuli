@@ -514,9 +514,8 @@ fn test_large_tls_message_is_read_incrementally() {
         if !server_tx.is_empty() {
             let request = build_tls_message(&server_tx);
             server_tx.clear();
-            let response = client
-                .handle_request(1, &request)
-                .expect("server flight");
+            let response =
+                client.handle_request(1, &request).expect("server flight");
             let (_, tls_data) =
                 parse_tls_message(&response).expect("parse response");
             if !tls_data.is_empty() {

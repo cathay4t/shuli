@@ -183,8 +183,9 @@ impl OweAuth {
         let mut pmk = [0u8; PMK_LEN];
         kdf::hkdf_expand(&prk, b"OWE Key Generation", &mut pmk);
         self.pmk = Some(pmk);
-        let mut hash_data =
-            Vec::with_capacity(sta_pubkey_raw.len() + self.our_pubkey_raw.len());
+        let mut hash_data = Vec::with_capacity(
+            sta_pubkey_raw.len() + self.our_pubkey_raw.len(),
+        );
         hash_data.extend_from_slice(sta_pubkey_raw);
         hash_data.extend_from_slice(&self.our_pubkey_raw);
         let hash = Sha256::digest(&hash_data);

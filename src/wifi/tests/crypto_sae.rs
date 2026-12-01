@@ -434,24 +434,12 @@ fn test_full_sae_exchange() {
 fn test_sae_confirm_retransmission_increments_send_confirm() {
     let mut rng = getrandom::SysRng;
     let (mac_sta, mac_ap) = test_macs();
-    let mut supp = SaeAuth::new(
-        "12345678",
-        "Test-WIFI",
-        mac_sta,
-        mac_ap,
-        true,
-        false,
-    )
-    .unwrap();
-    let mut ap = SaeAuth::new(
-        "12345678",
-        "Test-WIFI",
-        mac_ap,
-        mac_sta,
-        true,
-        false,
-    )
-    .unwrap();
+    let mut supp =
+        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+            .unwrap();
+    let mut ap =
+        SaeAuth::new("12345678", "Test-WIFI", mac_ap, mac_sta, true, false)
+            .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
     let first = supp.process_commit(&ap_scalar, &ap_elem).unwrap();
@@ -469,24 +457,12 @@ fn test_sae_confirm_retransmission_increments_send_confirm() {
 fn test_duplicate_sae_confirm_is_idempotent() {
     let mut rng = getrandom::SysRng;
     let (mac_sta, mac_ap) = test_macs();
-    let mut supp = SaeAuth::new(
-        "12345678",
-        "Test-WIFI",
-        mac_sta,
-        mac_ap,
-        true,
-        false,
-    )
-    .unwrap();
-    let mut ap = SaeAuth::new(
-        "12345678",
-        "Test-WIFI",
-        mac_ap,
-        mac_sta,
-        true,
-        false,
-    )
-    .unwrap();
+    let mut supp =
+        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+            .unwrap();
+    let mut ap =
+        SaeAuth::new("12345678", "Test-WIFI", mac_ap, mac_sta, true, false)
+            .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
     let _ = supp.process_commit(&ap_scalar, &ap_elem).unwrap();

@@ -227,7 +227,9 @@ fn parse_hex(field: &str, value: &str) -> Result<Vec<u8>, WifiError> {
         ));
     }
     digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let pair = std::str::from_utf8(pair)
                 .expect("ASCII hex digits are valid UTF-8");

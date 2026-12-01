@@ -1538,7 +1538,8 @@ impl Runner {
             if group != suite.dh.transform_id() {
                 return Err(IpsecError::new(
                     IpsecErrorKind::Proposal,
-                    "CREATE_CHILD_SA KE group does not match the selected DH transform",
+                    "CREATE_CHILD_SA KE group does not match the selected DH \
+                     transform",
                 ));
             }
             let private = DhKeyPair::generate(suite.dh)?;

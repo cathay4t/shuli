@@ -238,8 +238,9 @@ pub(crate) fn seal_message(
     let mut message = aad;
     message.push(payloads.first().map(Payload::payload_type).unwrap_or(0));
     message.push(0);
-    message
-        .extend_from_slice(&((4 + iv.len() + ciphertext.len() + icv_len) as u16).to_be_bytes());
+    message.extend_from_slice(
+        &((4 + iv.len() + ciphertext.len() + icv_len) as u16).to_be_bytes(),
+    );
     message.extend_from_slice(&iv);
     message.extend_from_slice(&ciphertext);
     if integrity != IntegrityAlgorithm::None {

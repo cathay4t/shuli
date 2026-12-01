@@ -2,10 +2,10 @@
 
 //! Beacon/probe/association information element construction.
 
-use crate::config::{
-    BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, SecurityMode,
+use crate::{
+    config::{BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, SecurityMode},
+    phy::PhyIes,
 };
-use crate::phy::PhyIes;
 
 pub(crate) const EID_SSID: u8 = 0;
 pub(crate) const EID_SUPPORTED_RATES: u8 = 1;

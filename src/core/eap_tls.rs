@@ -409,8 +409,7 @@ impl EapMethod for EapTlsMethod {
                         Ok(0) => break,
                         Ok(n) => plain.extend_from_slice(&buf[..n]),
                         Err(e)
-                            if e.kind()
-                                == std::io::ErrorKind::WouldBlock =>
+                            if e.kind() == std::io::ErrorKind::WouldBlock =>
                         {
                             break;
                         }
@@ -418,7 +417,9 @@ impl EapMethod for EapTlsMethod {
                     }
                 }
                 if plain == [0] {
-                    log::debug!("received TLS 1.3 protected success indication");
+                    log::debug!(
+                        "received TLS 1.3 protected success indication"
+                    );
                     self.protected_success = true;
                 }
             }

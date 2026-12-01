@@ -385,9 +385,7 @@ impl SaeAuth {
 
     /// Build the next Confirm hash after a retransmission timeout.
     /// Returns the incremented Send-Confirm value and the new CN.
-    pub fn retransmit_confirm(
-        &mut self,
-    ) -> Result<(u16, Vec<u8>), WifiError> {
+    pub fn retransmit_confirm(&mut self) -> Result<(u16, Vec<u8>), WifiError> {
         let kck = self.kck.ok_or_else(|| {
             WifiError::new(ErrorKind::SaeFailed, "no KCK derived")
         })?;

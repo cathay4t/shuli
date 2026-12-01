@@ -1302,8 +1302,8 @@ impl MkaSession {
         let before = self.peers.len();
         let mut expired_scis = Vec::new();
         self.peers.retain(|p| {
-            let keep =
-                now.duration_since(p.last_seen) < Duration::from_secs(MKA_LIFE_SECS);
+            let keep = now.duration_since(p.last_seen)
+                < Duration::from_secs(MKA_LIFE_SECS);
             if !keep && p.sci != [0u8; 8] {
                 expired_scis.push(p.sci);
             }

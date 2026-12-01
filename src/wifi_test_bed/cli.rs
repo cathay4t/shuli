@@ -12,7 +12,7 @@ use shuli_ap::RadioBand;
 pub(crate) enum Command {
     Help,
     List,
-    Ap(ApOptions),
+    Ap(Box<ApOptions>),
     St(StOptions),
 }
 
@@ -63,7 +63,7 @@ pub(crate) fn parse(
     match role.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "--list" | "list" => Ok(Command::List),
-        "ap" => parse_ap(args).map(Command::Ap),
+        "ap" => parse_ap(args).map(|options| Command::Ap(Box::new(options))),
         "st" => parse_st(args).map(Command::St),
         other => Err(format!("unknown role {other}")),
     }
@@ -162,9 +162,7 @@ fn parse_ap(
                     format!("invalid secondary channel: {error}")
                 })?;
                 if !matches!(secondary, -1 | 1) {
-                    return Err(
-                        "secondary channel must be -1 or 1".to_string()
-                    );
+                    return Err("secondary channel must be -1 or 1".to_string());
                 }
                 options.secondary_channel = Some(secondary);
             }
@@ -353,8 +351,9 @@ The command elevates itself through `sudo -E` when not already root.
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, parse};
     use shuli_ap::RadioBand;
+
+    use super::{Command, parse};
 
     #[test]
     fn parses_base_compatibility_overrides() {

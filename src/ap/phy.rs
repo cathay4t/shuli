@@ -6,14 +6,12 @@ use futures_util::TryStreamExt;
 use netlink_packet_core::Emitable;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Ieee80211EhtMacCapInfo, Ieee80211EhtMcsNssSupp,
-    Ieee80211EhtPhyCapInfo, Ieee80211EhtPpeThres,
-    Ieee80211He6GhzCapa, Ieee80211HeMacCapInfo,
-    Ieee80211HeMcsNssSupp, Ieee80211HePhyCapInfo,
-    Ieee80211HePpeThreshold, Ieee80211HtCaps, Ieee80211HtMcsInfo,
-    Ieee80211VhtCapInfo, Ieee80211VhtMcsInfo,
-    Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo, Nl80211BandType,
-    Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
+    Ieee80211EhtMacCapInfo, Ieee80211EhtMcsNssSupp, Ieee80211EhtPhyCapInfo,
+    Ieee80211EhtPpeThres, Ieee80211He6GhzCapa, Ieee80211HeMacCapInfo,
+    Ieee80211HeMcsNssSupp, Ieee80211HePhyCapInfo, Ieee80211HePpeThreshold,
+    Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211VhtCapInfo,
+    Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo,
+    Nl80211BandType, Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
     Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211IfType,
 };
 
@@ -64,7 +62,10 @@ pub(crate) struct EhtCapability {
 }
 
 impl EhtCapability {
-    fn body(&self, he_phy: &Ieee80211HePhyCapInfo) -> Result<Vec<u8>, WifiError> {
+    fn body(
+        &self,
+        he_phy: &Ieee80211HePhyCapInfo,
+    ) -> Result<Vec<u8>, WifiError> {
         let mut out = Vec::new();
         self.mac.emit_value(&mut out).map_err(encode_error)?;
         self.phy.emit_value(&mut out).map_err(encode_error)?;
@@ -203,9 +204,7 @@ impl PhyIes {
                 ),
             )
         })?;
-        if capabilities.frequency.disabled
-            || capabilities.frequency.no_ir
-        {
+        if capabilities.frequency.disabled || capabilities.frequency.no_ir {
             return Err(WifiError::new(
                 ErrorKind::NoSupport,
                 "the selected channel does not permit AP beaconing",
@@ -234,9 +233,7 @@ impl PhyIes {
                     "the selected channel does not support HT40+",
                 ));
             }
-            (ChannelWidth::Mhz80, _)
-                if capabilities.frequency.no_80mhz =>
-            {
+            (ChannelWidth::Mhz80, _) if capabilities.frequency.no_80mhz => {
                 return Err(WifiError::new(
                     ErrorKind::NoSupport,
                     "the selected channel does not support 80 MHz",
@@ -251,11 +248,14 @@ impl PhyIes {
             ));
         }
         let mut ht_capability = Vec::with_capacity(26);
-        ht.caps.emit_value(&mut ht_capability).map_err(encode_error)?;
-        ht_capability.push(
-            (ht.ampdu_factor & 0x03) | ((ht.ampdu_density & 0x07) << 2),
-        );
-        ht.mcs.emit_value(&mut ht_capability).map_err(encode_error)?;
+        ht.caps
+            .emit_value(&mut ht_capability)
+            .map_err(encode_error)?;
+        ht_capability
+            .push((ht.ampdu_factor & 0x03) | ((ht.ampdu_density & 0x07) << 2));
+        ht.mcs
+            .emit_value(&mut ht_capability)
+            .map_err(encode_error)?;
         ht_capability.resize(26, 0);
         let secondary = radio.secondary_channel.unwrap_or(0);
         let ht_param = match secondary {
@@ -311,18 +311,17 @@ impl PhyIes {
                     };
                 (Vec::new(), Vec::new(), channel_type, None)
             };
-        let (he_capability, he_operation) =
-            if radio.ieee80211ax {
-                let he = capabilities.he.as_ref().ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::NoSupport,
-                        "the selected wiphy band does not support HE AP mode",
-                    )
-                })?;
-                (he_capability_ie(he)?, he_operation_ie(radio, false))
-            } else {
-                (Vec::new(), Vec::new())
-            };
+        let (he_capability, he_operation) = if radio.ieee80211ax {
+            let he = capabilities.he.as_ref().ok_or_else(|| {
+                WifiError::new(
+                    ErrorKind::NoSupport,
+                    "the selected wiphy band does not support HE AP mode",
+                )
+            })?;
+            (he_capability_ie(he)?, he_operation_ie(radio, false))
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let (eht_capability, eht_operation) = if radio.ieee80211be {
             let he = capabilities.he.as_ref().ok_or_else(|| {
                 WifiError::new(
@@ -341,28 +340,24 @@ impl PhyIes {
             })?;
             (
                 extended_ie(EXT_ID_EHT_CAPABILITY, &eht.body(&he.phy)?),
-                extended_ie(
-                    EXT_ID_EHT_OPERATION,
-                    &[0, 0x11, 0, 0, 0],
-                ),
+                extended_ie(EXT_ID_EHT_OPERATION, &[0, 0x11, 0, 0, 0]),
             )
         } else {
             (Vec::new(), Vec::new())
         };
-        let center_frequency_mhz = channel_width.map(|_| match radio.channel_width {
-            ChannelWidth::Mhz20 => frequency_mhz,
-            ChannelWidth::Mhz40 => {
-                frequency_mhz.saturating_add_signed(
+        let center_frequency_mhz =
+            channel_width.map(|_| match radio.channel_width {
+                ChannelWidth::Mhz20 => frequency_mhz,
+                ChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
                     i32::from(radio.secondary_channel.unwrap_or(0) * 10),
+                ),
+                ChannelWidth::Mhz80 => nl::channel_frequency(
+                    radio.center_channel.expect("validated center channel"),
+                    &radio.hw_mode,
                 )
-            }
-            ChannelWidth::Mhz80 => nl::channel_frequency(
-                radio.center_channel.expect("validated center channel"),
-                &radio.hw_mode,
-            )
-            .expect("validated center channel"),
-            _ => unreachable!("validated VHT channel width"),
-        });
+                .expect("validated center channel"),
+                _ => unreachable!("validated VHT channel width"),
+            });
         Ok(Self {
             ht_capability: ies::ie(EID_HT_CAPABILITY, &ht_capability),
             ht_operation,
@@ -413,12 +408,13 @@ impl PhyIes {
                 "the selected 6 GHz band has no HE AP capabilities",
             )
         })?;
-        let band_capability = capabilities.he_6ghz.as_ref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::NoSupport,
-                "the selected wiphy has no HE 6 GHz capability",
-            )
-        })?;
+        let band_capability =
+            capabilities.he_6ghz.as_ref().ok_or_else(|| {
+                WifiError::new(
+                    ErrorKind::NoSupport,
+                    "the selected wiphy has no HE 6 GHz capability",
+                )
+            })?;
         let mut band_body = Vec::new();
         band_capability
             .emit_value(&mut band_body)
@@ -438,10 +434,7 @@ impl PhyIes {
             })?;
             (
                 extended_ie(EXT_ID_EHT_CAPABILITY, &eht.body(&he.phy)?),
-                extended_ie(
-                    EXT_ID_EHT_OPERATION,
-                    &[0, 0x11, 0, 0, 0],
-                ),
+                extended_ie(EXT_ID_EHT_OPERATION, &[0, 0x11, 0, 0, 0]),
             )
         } else {
             (Vec::new(), Vec::new())
@@ -539,17 +532,21 @@ pub(crate) async fn select_acs_channel(
                 continue;
             };
             for entry in entries {
-                let Some(freq) = entry.info.iter().find_map(|info| match info {
-                    Nl80211FrequencyInfo::Freq(freq) => Some(*freq),
-                    _ => None,
-                }) else {
+                let Some(freq) =
+                    entry.info.iter().find_map(|info| match info {
+                        Nl80211FrequencyInfo::Freq(freq) => Some(*freq),
+                        _ => None,
+                    })
+                else {
                     continue;
                 };
                 let mut flags = FrequencyCapability::default();
                 for info in &entry.info {
                     apply_frequency_flag(&mut flags, info);
                 }
-                if flags.disabled || flags.no_ir || (flags.radar && !radio.ieee80211h)
+                if flags.disabled
+                    || flags.no_ir
+                    || (flags.radar && !radio.ieee80211h)
                 {
                     continue;
                 }
@@ -571,7 +568,9 @@ pub(crate) async fn select_acs_channel(
                 let Some(channel) = frequency_channel(freq, target_kind) else {
                     continue;
                 };
-                selected = Some(selected.map_or(channel, |current| current.min(channel)));
+                selected = Some(
+                    selected.map_or(channel, |current| current.min(channel)),
+                );
             }
         }
     }
@@ -690,8 +689,10 @@ fn merge_band_capabilities(
     target.frequency.no_he |= source.frequency.no_he;
     target.frequency.no_eht |= source.frequency.no_eht;
     target.frequency.no_20mhz |= source.frequency.no_20mhz;
-    target.frequency.dfs_cac_time_ms =
-        target.frequency.dfs_cac_time_ms.max(source.frequency.dfs_cac_time_ms);
+    target.frequency.dfs_cac_time_ms = target
+        .frequency
+        .dfs_cac_time_ms
+        .max(source.frequency.dfs_cac_time_ms);
 }
 
 fn band_supports_frequency(band: &wl_nl80211::Nl80211Band, freq: u32) -> bool {
@@ -730,16 +731,13 @@ fn band_capabilities(
         match info {
             Nl80211BandInfo::Freqs(freqs) => {
                 for entry in freqs {
-                    let selected = entry
-                        .info
-                        .iter()
-                        .any(|info| {
-                            matches!(
-                                info,
-                                Nl80211FrequencyInfo::Freq(value)
-                                    if *value == freq
-                            )
-                        });
+                    let selected = entry.info.iter().any(|info| {
+                        matches!(
+                            info,
+                            Nl80211FrequencyInfo::Freq(value)
+                                if *value == freq
+                        )
+                    });
                     if !selected {
                         continue;
                     }
@@ -779,9 +777,9 @@ fn band_capabilities(
                             Nl80211BandIftypeAttr::HeCapMcsSet(value) => {
                                 he_mcs = Some(*value);
                             }
-                            Nl80211BandIftypeAttr::HeCapPpeThreshold(
-                                value,
-                            ) => he_ppe = Some(value.clone()),
+                            Nl80211BandIftypeAttr::HeCapPpeThreshold(value) => {
+                                he_ppe = Some(value.clone())
+                            }
                             Nl80211BandIftypeAttr::He6ghzCapa(value) => {
                                 he_6ghz = Some(value.clone());
                             }
@@ -911,8 +909,7 @@ fn apply_frequency_flag(
         Nl80211FrequencyInfo::NoEht => capability.no_eht = true,
         Nl80211FrequencyInfo::No20Mhz => capability.no_20mhz = true,
         Nl80211FrequencyInfo::DfsCacTime(value) => {
-            capability.dfs_cac_time_ms =
-                capability.dfs_cac_time_ms.max(*value);
+            capability.dfs_cac_time_ms = capability.dfs_cac_time_ms.max(*value);
         }
         _ => {}
     }
@@ -920,11 +917,12 @@ fn apply_frequency_flag(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use netlink_packet_core::Parseable;
     use wl_nl80211::{
         Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211HtTxParameter,
     };
+
+    use super::*;
 
     fn ht_capabilities() -> BandCapabilities {
         BandCapabilities {
@@ -1105,8 +1103,8 @@ mod tests {
                     0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ]),
                 mcs: Ieee80211HeMcsNssSupp::parse(&[
-                    0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc,
-                    0xff, 0xfc, 0xff,
+                    0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff,
+                    0xfc, 0xff,
                 ])
                 .unwrap(),
                 ppe: None,
@@ -1133,13 +1131,7 @@ mod tests {
         assert_eq!(&phy.he_operation[9..14], &[37, 2, 47, 0, 6]);
         assert_eq!(
             phy.he_6ghz_capability,
-            vec![
-                EID_EXTENSION,
-                3,
-                EXT_ID_HE_6GHZ_CAPABILITY,
-                0x18,
-                0x38,
-            ]
+            vec![EID_EXTENSION, 3, EXT_ID_HE_6GHZ_CAPABILITY, 0x18, 0x38,]
         );
         assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(80)));
         assert_eq!(phy.center_frequency_mhz(), Some(6185));

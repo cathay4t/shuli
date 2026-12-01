@@ -25,13 +25,10 @@
 //! with XXKey = PMK for both FT-PSK and FT-SAE.
 
 use sha2::{Digest, Sha256};
-use wl_nl80211::Ieee80211FtKeySubelem;
+use wl_nl80211::{ETH_ALEN, Ieee80211FtKeySubelem};
 
 use super::kdf::kdf;
-use crate::{
-    ErrorKind, WifiError, wifi_crypto::handshake4::aes_key_unwrap,
-};
-use wl_nl80211::ETH_ALEN;
+use crate::{ErrorKind, WifiError, wifi_crypto::handshake4::aes_key_unwrap};
 
 pub const FT_PTK_LEN: usize = 48;
 pub const FT_KCK_LEN: usize = 16;

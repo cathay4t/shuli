@@ -1661,8 +1661,7 @@ impl WifiIface {
         if let Some(key_id) = pending.ext_key_id
             && !pending.ptk_rx_done
         {
-            if let Some(tk) =
-                self.link.fourway.as_ref().and_then(|fw| fw.tk())
+            if let Some(tk) = self.link.fourway.as_ref().and_then(|fw| fw.tk())
             {
                 let attrs = Nl80211Key::new_ptk(
                     self.core.nl.if_index,
@@ -1704,8 +1703,7 @@ impl WifiIface {
         }
 
         if !pending.ptk_done {
-            if let Some(tk) =
-                self.link.fourway.as_ref().and_then(|fw| fw.tk())
+            if let Some(tk) = self.link.fourway.as_ref().and_then(|fw| fw.tk())
             {
                 let mut builder = Nl80211Key::new_ptk(
                     self.core.nl.if_index,
@@ -1717,17 +1715,13 @@ impl WifiIface {
                     // unicast TX key.
                     builder = builder
                         .key_index(key_id)
-                        .default_types(vec![
-                            Nl80211KeyDefaultType::Unicast,
-                        ]);
+                        .default_types(vec![Nl80211KeyDefaultType::Unicast]);
                 }
                 self.link.pending_fourway = Some(pending.clone());
                 match self.core.nl.new_key(builder.build()).await {
                     Ok(()) => {
                         if let Some(key_id) = pending.ext_key_id {
-                            log::info!(
-                                "PTK activated (key id {key_id})"
-                            );
+                            log::info!("PTK activated (key id {key_id})");
                         } else {
                             log::info!("PTK installed");
                         }
@@ -1785,10 +1779,7 @@ impl WifiIface {
                 .build();
                 self.link.pending_fourway = Some(pending.clone());
                 match self.core.nl.new_key(attrs).await {
-                    Ok(()) => log::info!(
-                        "IGTK[{}] installed",
-                        igtk.key_index
-                    ),
+                    Ok(()) => log::info!("IGTK[{}] installed", igtk.key_index),
                     Err(e) => log::warn!("install IGTK failed: {e}"),
                 }
             }
@@ -1807,10 +1798,9 @@ impl WifiIface {
                 .build();
                 self.link.pending_fourway = Some(pending.clone());
                 match self.core.nl.new_key(attrs).await {
-                    Ok(()) => log::info!(
-                        "BIGTK[{}] installed",
-                        bigtk.key_index
-                    ),
+                    Ok(()) => {
+                        log::info!("BIGTK[{}] installed", bigtk.key_index)
+                    }
                     Err(e) => log::warn!("install BIGTK failed: {e}"),
                 }
             }
@@ -1839,12 +1829,12 @@ impl WifiIface {
             if self.caps.mlme == MlmeMode::FullMac {
                 self.link.pending_fourway = Some(pending.clone());
                 match self.core.nl.set_station_authorized(bssid).await {
-                    Ok(()) => log::info!(
-                        "station authorized for the data path"
-                    ),
+                    Ok(()) => {
+                        log::info!("station authorized for the data path")
+                    }
                     Err(e) => log::warn!(
-                        "authorizing the station after the 4-way \
-                         handshake failed: {e}"
+                        "authorizing the station after the 4-way handshake \
+                         failed: {e}"
                     ),
                 }
             }

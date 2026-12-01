@@ -227,20 +227,21 @@ async fn apply_child(
 
 /// Source address the kernel would use to reach `remote`.
 fn route_source_ip(remote: IpAddr) -> Result<IpAddr, WifiError> {
-    let bind = if remote.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-    let socket = std::net::UdpSocket::bind(bind).map_err(|e| {
-        ipsec_config_error(&format!("probe local address: {e}"))
-    })?;
+    let bind = if remote.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = std::net::UdpSocket::bind(bind)
+        .map_err(|e| ipsec_config_error(format!("probe local address: {e}")))?;
     // Connecting a UDP socket performs a route lookup without sending.
     socket.connect((remote, 500)).map_err(|e| {
-        ipsec_config_error(&format!("probe local address for {remote}: {e}"))
+        ipsec_config_error(format!("probe local address for {remote}: {e}"))
     })?;
     socket
         .local_addr()
         .map(|address| address.ip())
-        .map_err(|e| {
-            ipsec_config_error(&format!("probe local address: {e}"))
-        })
+        .map_err(|e| ipsec_config_error(format!("probe local address: {e}")))
 }
 
 async fn remove_child(
@@ -386,7 +387,6 @@ fn ipsec_config_error(message: impl Into<String>) -> WifiError {
 fn netlink_error(error: impl std::fmt::Display) -> WifiError {
     WifiError::new(ErrorKind::Nl80211, error.to_string())
 }
-
 
 #[cfg(test)]
 mod tests {

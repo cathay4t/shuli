@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use shuli_ap::{
-    ApConfig, BssConfig, ChannelWidth, Cipher, EapServerConfig, FtConfig,
-    Pmf, R0khEntry, R1khEntry, RadioBand, RadioConfig,
-    SaePwe as ApSaePwe, SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, ChannelWidth, Cipher, EapServerConfig, FtConfig, Pmf,
+    R0khEntry, R1khEntry, RadioBand, RadioConfig, SaePwe as ApSaePwe,
+    SecurityConfig, SecurityMode,
 };
 
 use crate::cli::ApOptions;
@@ -338,10 +338,7 @@ impl Case {
             );
         }
         if station.expect_rejection {
-            object.insert(
-                "expect_rejection".to_string(),
-                Value::Bool(true),
-            );
+            object.insert("expect_rejection".to_string(), Value::Bool(true));
         }
         payload
     }
@@ -359,11 +356,7 @@ impl Case {
         }
     }
 
-    pub(crate) fn configure_bridge(
-        &self,
-        config: &mut ApConfig,
-        bridge: &str,
-    ) {
+    pub(crate) fn configure_bridge(&self, config: &mut ApConfig, bridge: &str) {
         for (index, bss) in self.bsses.iter().enumerate() {
             if bss.bridge {
                 config.radios[0].bss[index].bridge = Some(bridge.to_string());
@@ -371,11 +364,7 @@ impl Case {
         }
     }
 
-    pub(crate) fn configure_mac_acl(
-        &self,
-        config: &mut ApConfig,
-        path: &Path,
-    ) {
+    pub(crate) fn configure_mac_acl(&self, config: &mut ApConfig, path: &Path) {
         for (index, bss) in self.bsses.iter().enumerate() {
             match bss.mac_acl {
                 Some("allow") => {
@@ -502,9 +491,7 @@ impl Security {
             transition_disable: self.transition_disable,
             extended_key_id: self.extended_key_id,
             anti_clogging_threshold: self.anti_clogging_threshold,
-            pmksa_cache_lifetime: self
-                .pmksa_cache_lifetime
-                .unwrap_or(43200),
+            pmksa_cache_lifetime: self.pmksa_cache_lifetime.unwrap_or(43200),
             okc: self.okc,
             ft: self.ft.as_ref().map(ft_config),
             eap: self.eap.then(|| EapServerConfig {
@@ -530,11 +517,7 @@ fn all_cases() -> Vec<Case> {
             psk("Wpa2Psk", "disabled", false),
         ),
         named("open-bridge", "open BSS attached to a bridge", bridge()),
-        named(
-            "open-isolate",
-            "open BSS with AP isolation",
-            isolate(),
-        ),
+        named("open-isolate", "open BSS with AP isolation", isolate()),
         named("acl-allow", "MAC allow-list admission", acl_allow()),
         named("acl-deny", "MAC deny-list rejection", acl_deny()),
         named(
@@ -630,11 +613,7 @@ fn all_cases() -> Vec<Case> {
             custom_rates(),
         ),
         named("wmm", "WMM parameter advertisement", wmm_case()),
-        named(
-            "group-rekey",
-            "GTK and IGTK group-key rekey",
-            group_rekey(),
-        ),
+        named("group-rekey", "GTK and IGTK group-key rekey", group_rekey()),
         named("ptk-rekey", "per-station PTK rekey", ptk_rekey()),
         named(
             "pmksa-lifetime",
@@ -647,11 +626,7 @@ fn all_cases() -> Vec<Case> {
             "open 5 GHz BSS with regulatory country",
             open_5ghz(),
         ),
-        named(
-            "acs-5ghz",
-            "automatic 5 GHz channel selection",
-            acs_5ghz(),
-        ),
+        named("acs-5ghz", "automatic 5 GHz channel selection", acs_5ghz()),
         named(
             "ft-psk-roam",
             "FT-PSK two-BSS BTM roam",
@@ -1501,10 +1476,7 @@ mod tests {
                     assert_eq!(radio.bss[0].wpa_ptk_rekey, 2);
                 }
                 "pmksa-lifetime" => {
-                    assert_eq!(
-                        radio.bss[0].security.pmksa_cache_lifetime,
-                        2
-                    );
+                    assert_eq!(radio.bss[0].security.pmksa_cache_lifetime, 2);
                 }
                 "okc-roam" => {
                     assert_eq!(radio.bss.len(), 2);
@@ -1575,25 +1547,14 @@ mod tests {
             &eap_paths(Path::new("/repo")),
         );
         case.configure_bridge(&mut config, "br-test");
-        assert_eq!(
-            config.radios[0].bss[0].bridge.as_deref(),
-            Some("br-test")
-        );
+        assert_eq!(config.radios[0].bss[0].bridge.as_deref(), Some("br-test"));
     }
 
     #[test]
     fn acl_cases_select_the_matching_file_and_policy() {
         for (name, expected_policy, accept) in [
-            (
-                "acl-allow",
-                shuli_ap::MacAddrAcl::DenyUnlessAccepted,
-                true,
-            ),
-            (
-                "acl-deny",
-                shuli_ap::MacAddrAcl::AcceptUnlessDenied,
-                false,
-            ),
+            ("acl-allow", shuli_ap::MacAddrAcl::DenyUnlessAccepted, true),
+            ("acl-deny", shuli_ap::MacAddrAcl::AcceptUnlessDenied, false),
         ] {
             let case = selected(&[name.to_string()])
                 .expect("select ACL case")

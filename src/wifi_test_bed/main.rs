@@ -49,7 +49,7 @@ fn main() -> ExitCode {
         tokio::task::LocalSet::new()
             .run_until(async {
                 match command {
-                    cli::Command::Ap(options) => server::run(options).await,
+                    cli::Command::Ap(options) => server::run(*options).await,
                     cli::Command::St(options) => station::run(options).await,
                     cli::Command::Help | cli::Command::List => {
                         unreachable!()

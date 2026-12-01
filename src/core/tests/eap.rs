@@ -254,8 +254,9 @@ fn test_nak_lists_the_configured_method() {
     let mut peer = EapPeer::new("user".to_string());
     peer.set_method(Box::new(CountingMethod { calls: 0 }));
     let request = EapPacket::build(CODE_REQUEST, 3, Some(55), b"");
-    let EapAction::Respond(response) =
-        peer.handle_packet(&EapPacket::parse(&request).unwrap()).unwrap()
+    let EapAction::Respond(response) = peer
+        .handle_packet(&EapPacket::parse(&request).unwrap())
+        .unwrap()
     else {
         panic!("expected a Nak");
     };
@@ -273,7 +274,8 @@ fn test_stale_eap_success_is_ignored() {
 
     let stale = EapPacket::build(CODE_SUCCESS, 5, None, b"");
     assert_eq!(
-        peer.handle_packet(&EapPacket::parse(&stale).unwrap()).unwrap(),
+        peer.handle_packet(&EapPacket::parse(&stale).unwrap())
+            .unwrap(),
         EapAction::Wait
     );
 

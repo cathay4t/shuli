@@ -35,8 +35,8 @@ use tokio::{
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
-    Nl80211Message, Nl80211MulticastGroup, Nl80211StartAp,
-    Nl80211StationInfo, Nl80211StopAp, Nl80211WpaVersions,
+    Nl80211Message, Nl80211MulticastGroup, Nl80211StartAp, Nl80211StationInfo,
+    Nl80211StopAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -425,10 +425,10 @@ impl ApDaemon {
             .control_socket
             .clone()
             .unwrap_or_else(|| PathBuf::from("/run/shuli-apd.sock"));
-        if let Some(parent) = control_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
+        if let Some(parent) = control_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::remove_file(&control_path);
         let listener = UnixListener::bind(&control_path).map_err(|e| {
@@ -519,10 +519,10 @@ impl ApDaemon {
                     }
                 }
                 frame = self.eapol_rx.recv() => {
-                    if let Some(frame) = frame {
-                        if let Err(e) = self.handle_eapol(frame).await {
-                            log::warn!("failed to handle EAPOL frame: {e}");
-                        }
+                    if let Some(frame) = frame
+                        && let Err(e) = self.handle_eapol(frame).await
+                    {
+                        log::warn!("failed to handle EAPOL frame: {e}");
                     }
                 }
                 _ = sa_tick.tick() => {
@@ -1288,11 +1288,8 @@ impl ApDaemon {
                         (session.pmk, session.pmkid)
                     {
                         let bss = &self.bss[index];
-                        let lifetime = bss
-                            .config
-                            .security
-                            .pmksa_cache_lifetime
-                            .max(1);
+                        let lifetime =
+                            bss.config.security.pmksa_cache_lifetime.max(1);
                         self.pmksa.insert(pmksa::PmkCacheEntry::new(
                             bss.config.ssid.clone(),
                             bss.bssid,
@@ -1574,8 +1571,7 @@ impl ApDaemon {
                             true,
                             &self.bss[index].group,
                         )),
-                        SecurityMode::Wpa2Psk
-                        | SecurityMode::Wpa2PskSha256 => {
+                        SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256 => {
                             Some(wpa::PskAuth::from_parts(
                                 &self.bss[index].config,
                                 cached.pmk,
@@ -2053,8 +2049,7 @@ impl ApDaemon {
         let mut resp_mic_data = resp_rsne.clone();
         resp_mic_data.extend_from_slice(&resp_mdie);
         resp_mic_data.extend_from_slice(&resp_ftie);
-        resp_mic_data
-            .extend_from_slice(&ies::rsnxe(&self.bss[index].config));
+        resp_mic_data.extend_from_slice(&ies::rsnxe(&self.bss[index].config));
         let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
         resp_ftie[4..20].copy_from_slice(&resp_mic);
         extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);
@@ -2344,22 +2339,22 @@ impl ApDaemon {
                 } else if matches!(
                     mode,
                     SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
-                ) && self.bss[index].config.security.pmksa_cache_lifetime > 0
+                ) && self.bss[index]
+                    .config
+                    .security
+                    .pmksa_cache_lifetime
+                    > 0
                 {
                     let bssid = self.bss[index].bssid;
                     let pmkid = match mode {
                         SecurityMode::Wpa2Psk => {
                             shuli_core::wifi_crypto::kdf::pmkid_sha1(
-                                &auth.pmk,
-                                &bssid,
-                                &sta,
+                                &auth.pmk, &bssid, &sta,
                             )
                         }
                         SecurityMode::Wpa2PskSha256 => {
                             shuli_core::wifi_crypto::kdf::pmkid_sha256(
-                                &auth.pmk,
-                                &bssid,
-                                &sta,
+                                &auth.pmk, &bssid, &sta,
                             )
                         }
                         _ => unreachable!(),
@@ -2392,9 +2387,7 @@ impl ApDaemon {
             else {
                 return Ok(());
             };
-            if let Err(e) =
-                wpa::process_group_msg2(&auth, &ptk, replay, &key)
-            {
+            if let Err(e) = wpa::process_group_msg2(&auth, &ptk, replay, &key) {
                 log::warn!(
                     "Group Message 2 from {} rejected: {e}",
                     format_mac(sta)
@@ -2611,10 +2604,7 @@ impl ApDaemon {
                     && bss
                         .group_rekey_at
                         .is_some_and(|deadline| deadline <= now)
-                    && !bss
-                        .stations
-                        .values()
-                        .any(station_blocks_group_rekey))
+                    && !bss.stations.values().any(station_blocks_group_rekey))
                 .then_some(index)
             })
             .collect();
@@ -2670,7 +2660,10 @@ impl ApDaemon {
         }
     }
 
-    async fn start_group_rekey(&mut self, index: usize) -> Result<(), WifiError> {
+    async fn start_group_rekey(
+        &mut self,
+        index: usize,
+    ) -> Result<(), WifiError> {
         let security = self.bss[index].config.security.clone();
         let next = self.bss[index].group.rotate(&security);
         let if_index = self.bss[index].if_index;
@@ -2697,9 +2690,9 @@ impl ApDaemon {
             .await?;
         }
         self.bss[index].group = next.clone();
-        self.bss[index].group_rekey_at = if security.mode == SecurityMode::Open {
-            None
-        } else if self.bss[index].config.wpa_group_rekey == 0 {
+        self.bss[index].group_rekey_at = if security.mode == SecurityMode::Open
+            || self.bss[index].config.wpa_group_rekey == 0
+        {
             None
         } else {
             Some(
@@ -2721,14 +2714,14 @@ impl ApDaemon {
                 continue;
             };
             auth.group = next.clone();
-            station.eapol_replay = station.eapol_replay.saturating_add(1).max(3);
+            station.eapol_replay =
+                station.eapol_replay.saturating_add(1).max(3);
             match wpa::build_group_msg1(auth, ptk, station.eapol_replay) {
                 Ok(message) => {
                     station.group_rekey = Some(GroupRekeyPending {
                         replay: station.eapol_replay,
                         message: message.clone(),
-                        deadline: now
-                            + std::time::Duration::from_secs(2),
+                        deadline: now + std::time::Duration::from_secs(2),
                         attempts: 1,
                     });
                     messages.push((*mac, message));
@@ -2778,14 +2771,13 @@ impl ApDaemon {
             let _ = self.disassociate(mac, 14).await;
         } else if let Some(message) = message
             && let Some(socket) = &self.bss[index].eapol
+            && let Err(e) = socket.send(mac, &message)
         {
-            if let Err(e) = socket.send(mac, &message) {
-                log::warn!(
-                    "{}: failed to retransmit group rekey to {}: {e}",
-                    self.bss[index].iface,
-                    format_mac(mac)
-                );
-            }
+            log::warn!(
+                "{}: failed to retransmit group rekey to {}: {e}",
+                self.bss[index].iface,
+                format_mac(mac)
+            );
         }
     }
 
@@ -2807,7 +2799,8 @@ impl ApDaemon {
                     ) {
                         Ok(handshake) => {
                             log::info!(
-                                "{}: starting PTK rekey for {} (replay {replay})",
+                                "{}: starting PTK rekey for {} (replay \
+                                 {replay})",
                                 iface,
                                 format_mac(mac)
                             );
@@ -2845,14 +2838,13 @@ impl ApDaemon {
             let _ = self.disassociate(mac, 15).await;
         } else if let Some(message) = message
             && let Some(socket) = &self.bss[index].eapol
+            && let Err(e) = socket.send(mac, &message)
         {
-            if let Err(e) = socket.send(mac, &message) {
-                log::warn!(
-                    "{}: failed to retransmit PTK rekey to {}: {e}",
-                    self.bss[index].iface,
-                    format_mac(mac)
-                );
-            }
+            log::warn!(
+                "{}: failed to retransmit PTK rekey to {}: {e}",
+                self.bss[index].iface,
+                format_mac(mac)
+            );
         }
     }
 
@@ -2970,10 +2962,10 @@ impl ApDaemon {
                 let mut matched = Vec::new();
                 for index in indices {
                     let bss = &mut self.bss[index];
-                    if bss.running {
-                        if let Err(e) = stop_bss(&mut self.handle, bss).await {
-                            return err(&e.to_string());
-                        }
+                    if bss.running
+                        && let Err(e) = stop_bss(&mut self.handle, bss).await
+                    {
+                        return err(&e.to_string());
                     }
                     matched.push(self.bss[index].iface.clone());
                 }
@@ -2987,10 +2979,10 @@ impl ApDaemon {
                 let mut matched = Vec::new();
                 for index in indices {
                     let bss = &mut self.bss[index];
-                    if !bss.running {
-                        if let Err(e) = start_bss(&mut self.handle, bss).await {
-                            return err(&e.to_string());
-                        }
+                    if !bss.running
+                        && let Err(e) = start_bss(&mut self.handle, bss).await
+                    {
+                        return err(&e.to_string());
                     }
                     matched.push(self.bss[index].iface.clone());
                 }
@@ -3360,10 +3352,8 @@ async fn prepare_bsses(
             };
             (if_index, bssid, false)
         } else {
-            let bssid = wants_bssid.unwrap_or_else(|| {
-                // Let the kernel pick a MAC for a new interface.
-                [0u8; 6]
-            });
+            // Let the kernel pick a MAC for a new interface.
+            let bssid = wants_bssid.unwrap_or([0u8; 6]);
             if bssid == [0u8; 6] {
                 create_interface_without_mac(handle, rt.wiphy, &iface).await?;
             } else {
@@ -3520,7 +3510,7 @@ fn set_interface_mac(name: &str, mac: [u8; 6]) -> Result<(), WifiError> {
             cname.as_bytes().len().min(ifr.ifr_name.len() - 1),
         );
         let addr = &mut ifr.ifr_ifru.ifru_hwaddr;
-        addr.sa_family = libc::ARPHRD_ETHER as u16;
+        addr.sa_family = libc::ARPHRD_ETHER;
         for (i, byte) in mac.iter().enumerate() {
             addr.sa_data[i] = *byte as i8;
         }
@@ -3732,7 +3722,7 @@ fn station_phy_capabilities(
     }
 }
 
-fn find_extension_ie<'a>(ies: &'a [u8], extension_id: u8) -> Option<&'a [u8]> {
+fn find_extension_ie(ies: &[u8], extension_id: u8) -> Option<&[u8]> {
     let mut offset = 0usize;
     while offset + 2 <= ies.len() {
         let id = ies[offset];
@@ -3766,15 +3756,16 @@ fn station_mac(message: &Nl80211Message) -> Option<[u8; 6]> {
 
 fn station_inactive_time(message: &Nl80211Message) -> Option<([u8; 6], u32)> {
     let mac = station_mac(message)?;
-    let inactive_ms = message.attributes.iter().find_map(|attr| match attr {
-        Nl80211Attr::StationInfo(info) => {
-            info.iter().find_map(|info| match info {
-                Nl80211StationInfo::InactiveTime(ms) => Some(*ms),
-                _ => None,
-            })
-        }
-        _ => None,
-    })?;
+    let inactive_ms =
+        message.attributes.iter().find_map(|attr| match attr {
+            Nl80211Attr::StationInfo(info) => {
+                info.iter().find_map(|info| match info {
+                    Nl80211StationInfo::InactiveTime(ms) => Some(*ms),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })?;
     Some((mac, inactive_ms))
 }
 
@@ -3815,6 +3806,7 @@ async fn stop_bss(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_assoc_response(
     handle: &mut Nl80211Handle,
     bss: &BssRuntime,
@@ -4030,8 +4022,7 @@ mod tests {
 
     #[test]
     fn ap_isolation_uses_the_nl80211_u8_attribute() {
-        let Some(wl_nl80211::Nl80211Attr::Other(attr)) =
-            ap_isolate_attr(true)
+        let Some(wl_nl80211::Nl80211Attr::Other(attr)) = ap_isolate_attr(true)
         else {
             panic!("expected AP isolation attribute");
         };
@@ -4042,53 +4033,50 @@ mod tests {
 
     #[test]
     fn group_rekey_waits_for_station_key_handshakes() {
-        let station =
-            |auth: bool,
-             keys_installed: bool,
-             ptk_rekey: bool,
-             group_rekey: bool| {
-                let security = crate::config::SecurityConfig::default();
-                let handshake = wpa::StaHandshake {
-                    anonce: [0; 32],
-                    snonce: None,
-                    replay: 1,
-                    ptk: None,
-                    msg1: Vec::new(),
-                    msg3: None,
-                    authorized: false,
-                    keys_installed,
-                };
-                super::Station {
-                    aid: 1,
-                    wpa: Some(handshake),
-                    auth: auth.then(|| {
-                        wpa::PskAuth::from_parts(
-                            &crate::config::BssConfig::new("test"),
-                            [0; 32],
-                            shuli_core::wifi_crypto::handshake4::MicAlg::AesCmac,
-                            2,
-                            false,
-                            &wpa::GroupKeys::new(&security),
-                        )
-                    }),
-                    eap: None,
-                    ptk: None,
-                    eapol_replay: 0,
-                    ptk_rekey: ptk_rekey.then(|| super::PtkRekeyPending {
-                        deadline: tokio::time::Instant::now(),
-                        attempts: 0,
-                        awaiting_msg4: false,
-                    }),
-                    group_rekey: group_rekey.then(|| {
-                        super::GroupRekeyPending {
-                            replay: 1,
-                            message: Vec::new(),
-                            deadline: tokio::time::Instant::now(),
-                            attempts: 1,
-                        }
-                    }),
-                }
+        let station = |auth: bool,
+                       keys_installed: bool,
+                       ptk_rekey: bool,
+                       group_rekey: bool| {
+            let security = crate::config::SecurityConfig::default();
+            let handshake = wpa::StaHandshake {
+                anonce: [0; 32],
+                snonce: None,
+                replay: 1,
+                ptk: None,
+                msg1: Vec::new(),
+                msg3: None,
+                authorized: false,
+                keys_installed,
             };
+            super::Station {
+                aid: 1,
+                wpa: Some(handshake),
+                auth: auth.then(|| {
+                    wpa::PskAuth::from_parts(
+                        &crate::config::BssConfig::new("test"),
+                        [0; 32],
+                        shuli_core::wifi_crypto::handshake4::MicAlg::AesCmac,
+                        2,
+                        false,
+                        &wpa::GroupKeys::new(&security),
+                    )
+                }),
+                eap: None,
+                ptk: None,
+                eapol_replay: 0,
+                ptk_rekey: ptk_rekey.then(|| super::PtkRekeyPending {
+                    deadline: tokio::time::Instant::now(),
+                    attempts: 0,
+                    awaiting_msg4: false,
+                }),
+                group_rekey: group_rekey.then(|| super::GroupRekeyPending {
+                    replay: 1,
+                    message: Vec::new(),
+                    deadline: tokio::time::Instant::now(),
+                    attempts: 1,
+                }),
+            }
+        };
 
         assert!(station_blocks_group_rekey(&station(
             true, false, false, false

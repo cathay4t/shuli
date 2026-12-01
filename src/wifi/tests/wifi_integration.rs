@@ -37,9 +37,9 @@ use netlink_packet_generic::GenlMessage;
 #[cfg(feature = "enterprise")]
 use shuli_ap::EapServerConfig;
 use shuli_ap::{
-    ApConfig, BssConfig, ChannelWidth, Cipher, FtConfig,
-    IgnoreBroadcastSsid, Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe,
-    SecurityConfig, SecurityMode,
+    ApConfig, BssConfig, ChannelWidth, Cipher, FtConfig, IgnoreBroadcastSsid,
+    Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe, SecurityConfig,
+    SecurityMode,
 };
 use tokio::sync::Mutex;
 use wl_nl80211::{
@@ -208,9 +208,7 @@ impl WifiTestEnv {
             sh_ok(&format!(
                 "ip netns exec {TEST_NS} ip link add name {bridge} type bridge"
             ));
-            sh_ok(&format!(
-                "ip netns exec {TEST_NS} ip link set {bridge} up"
-            ));
+            sh_ok(&format!("ip netns exec {TEST_NS} ip link set {bridge} up"));
             sh_ok(&format!(
                 "ip netns exec {TEST_NS} ip addr add {AP_IP}/24 dev {bridge}"
             ));
@@ -243,11 +241,15 @@ impl WifiTestEnv {
             .radios
             .iter()
             .flat_map(|radio| {
-                radio.bss.iter().filter_map(|bss| {
-                    (bss.ignore_broadcast_ssid == IgnoreBroadcastSsid::Visible
-                        && !bss.hidden)
-                        .then(|| bss.ssid.clone())
-                })
+                radio
+                    .bss
+                    .iter()
+                    .filter(|bss| {
+                        bss.ignore_broadcast_ssid
+                            == IgnoreBroadcastSsid::Visible
+                            && !bss.hidden
+                    })
+                    .map(|bss| bss.ssid.clone())
             })
             .collect();
         let deadline =
@@ -626,11 +628,8 @@ fn rekey_ap_config(group_rekey: u32, ptk_rekey: u32) -> ApConfig {
 
 fn psk_file_ap_config() -> ApConfig {
     let path = "/tmp/shuli_rs_test_wpa_psk_file";
-    std::fs::write(
-        path,
-        format!("{HWSIM0_PERM_MAC} 12345678\n"),
-    )
-    .expect("write per-station PSK file");
+    std::fs::write(path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
+        .expect("write per-station PSK file");
     let mut bss = BssConfig::new("Test-WIFI-PSK-File");
     bss.security = SecurityConfig {
         mode: SecurityMode::Wpa2Psk,
@@ -857,12 +856,10 @@ fn okc_ap_config() -> ApConfig {
         .with_bss_transition()
         .with_rrm_neighbor_report();
     primary.security.okc = true;
-    let mut secondary = psk_bss(
-        "Test-WIFI-OKC",
-        Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]),
-    )
-    .with_bss_transition()
-    .with_rrm_neighbor_report();
+    let mut secondary =
+        psk_bss("Test-WIFI-OKC", Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]))
+            .with_bss_transition()
+            .with_rrm_neighbor_report();
     secondary.security.okc = true;
     ApConfig {
         control_socket: None,
@@ -1147,9 +1144,7 @@ async fn wifi_client_ht40_connect() {
     let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ht40_ap_config());
     let ap_info = Command::new("ip")
-        .args([
-            "netns", "exec", TEST_NS, "iw", "dev", AP_NIC, "info",
-        ])
+        .args(["netns", "exec", TEST_NS, "iw", "dev", AP_NIC, "info"])
         .output()
         .expect("iw AP info");
     let ap_info = format!(
@@ -1194,8 +1189,8 @@ async fn wifi_client_acs_selects_a_usable_channel() {
     if !is_root() {
         eprintln!(
             "skipping wifi_client_acs_selects_a_usable_channel: test binary \
-             not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
+             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
+             so plain `cargo test` is root)"
         );
         return;
     }
@@ -1341,14 +1336,7 @@ async fn wifi_client_ap_bridge_attachment() {
     run_until_connected(&mut client, 20).await.expect("connect");
     let output = Command::new("ip")
         .args([
-            "netns",
-            "exec",
-            TEST_NS,
-            "bridge",
-            "link",
-            "show",
-            "dev",
-            AP_NIC,
+            "netns", "exec", TEST_NS, "bridge", "link", "show", "dev", AP_NIC,
         ])
         .output()
         .expect("bridge link show");
@@ -1386,21 +1374,15 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
     sh_ok(&format!(
         "iw dev {TEST_NIC2} connect Test-WIFI-ISOLATE 2412"
     ));
-    sh_ok(&format!(
-        "ip addr add 192.0.2.101/24 dev {TEST_NIC2}"
-    ));
-    sh_ok(&format!(
-        "ping -I {TEST_NIC2} -c 1 -W 2 192.0.2.1"
-    ));
+    sh_ok(&format!("ip addr add 192.0.2.101/24 dev {TEST_NIC2}"));
+    sh_ok(&format!("ping -I {TEST_NIC2} -c 1 -W 2 192.0.2.1"));
     sh_ok(&format!("ip addr add 192.0.2.100/24 dev {TEST_NIC}"));
     let station_to_station = Command::new("ping")
         .args(["-I", TEST_NIC, "-c", "3", "-W", "1", "192.0.2.101"])
         .output()
         .expect("station-to-station ping");
     sh_allow_fail(&format!("ip addr del 192.0.2.100/24 dev {TEST_NIC}"));
-    sh_allow_fail(&format!(
-        "ip addr del 192.0.2.101/24 dev {TEST_NIC2}"
-    ));
+    sh_allow_fail(&format!("ip addr del 192.0.2.101/24 dev {TEST_NIC2}"));
     assert!(
         !station_to_station.status.success(),
         "AP isolation forwarded station-to-station traffic:\n{}{}",
@@ -1425,10 +1407,7 @@ async fn wifi_client_ap_mac_allow_list() {
     let path = "/tmp/shuli_rs_test_accept_macs";
     std::fs::write(path, format!("{HWSIM0_PERM_MAC}\n"))
         .expect("write accept list");
-    let _env = WifiTestEnv::setup_ap_with_radios(
-        acl_ap_config(true, path),
-        3,
-    );
+    let _env = WifiTestEnv::setup_ap_with_radios(acl_ap_config(true, path), 3);
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-ACL", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -1465,8 +1444,7 @@ async fn wifi_client_ap_mac_deny_list() {
     let path = "/tmp/shuli_rs_test_deny_macs";
     std::fs::write(path, format!("{HWSIM2_PERM_MAC}\n"))
         .expect("write deny list");
-    let _env =
-        WifiTestEnv::setup_ap_with_radios(acl_ap_config(false, path), 3);
+    let _env = WifiTestEnv::setup_ap_with_radios(acl_ap_config(false, path), 3);
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-ACL", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -3109,14 +3087,7 @@ async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
         .await
         .expect("reconnect after PMKSA expiry");
     assert!(
-        client
-            .ifaces
-            .values()
-            .next()
-            .unwrap()
-            .auth
-            .method
-            .is_some(),
+        client.ifaces.values().next().unwrap().auth.method.is_some(),
         "the expired PMKID must trigger a full SAE exchange"
     );
     run_until_ap_count(&mut client, "pmksa_misses", 1).await;
@@ -3144,14 +3115,8 @@ async fn wifi_client_wpa2_okc_roam() {
     config.add_network("Test-WIFI-OKC", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
-    let start_bssid = client
-        .ifaces
-        .values()
-        .next()
-        .unwrap()
-        .link
-        .bss_info
-        .bssid;
+    let start_bssid =
+        client.ifaces.values().next().unwrap().link.bss_info.bssid;
     drain_pending_events(&mut client).await;
     let target = client
         .ifaces
@@ -3185,16 +3150,11 @@ async fn wifi_client_wpa2_okc_roam() {
     ap_cli(&format!(
         "BSS_TM_REQ {sta_mac} pref=1 neighbor={target_text},0,81,1,7"
     ));
-    run_until_connected(&mut client, 40).await.expect("OKC roam");
+    run_until_connected(&mut client, 40)
+        .await
+        .expect("OKC roam");
     assert_eq!(
-        client
-            .ifaces
-            .values()
-            .next()
-            .unwrap()
-            .link
-            .bss_info
-            .bssid,
+        client.ifaces.values().next().unwrap().link.bss_info.bssid,
         target
     );
     run_until_ap_count(&mut client, "okc_hits", 1).await;
@@ -3375,7 +3335,9 @@ async fn wifi_client_ft_sae_pmksa_reconnect() {
         .collect::<Vec<_>>()
         .join(":");
     ap_cli(&format!("DISASSOCIATE {sta_mac} reason=4"));
-    run_until_connected(&mut client, 40).await.expect("reconnect");
+    run_until_connected(&mut client, 40)
+        .await
+        .expect("reconnect");
     run_until_ap_count(&mut client, "pmksa_hits", 1).await;
     client.shutdown().await;
 }

@@ -26,9 +26,9 @@ pub(crate) async fn run(options: StOptions) -> Result<(), String> {
         None => platform::detect_interface("station")?,
     };
     platform::reset_driver(&interface)?;
-    let interface_mac = platform::mac_address(&interface)?.map(|byte| {
-        format!("{byte:02x}")
-    }).join(":");
+    let interface_mac = platform::mac_address(&interface)?
+        .map(|byte| format!("{byte:02x}"))
+        .join(":");
     let stream =
         TcpStream::connect(options.connect).await.map_err(|error| {
             format!("failed to connect to {}: {error}", options.connect)

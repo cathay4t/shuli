@@ -319,15 +319,9 @@ fn encrypted_payload_icv_covers_the_sk_header() {
     let key_e = vec![0x42; encryption.key_len() + encryption.salt_len()];
     let key_a = vec![0x24; integrity.output_len()];
 
-    let sealed = seal_message(
-        &header,
-        &payloads,
-        encryption,
-        integrity,
-        &key_e,
-        &key_a,
-    )
-    .unwrap();
+    let sealed =
+        seal_message(&header, &payloads, encryption, integrity, &key_e, &key_a)
+            .unwrap();
     let decoded = codec::Message::decode(&sealed).unwrap();
     let Payload::Encrypted { next, data } = &decoded.payloads[0] else {
         panic!("expected an encrypted payload");

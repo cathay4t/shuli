@@ -168,15 +168,7 @@ pub(crate) fn ping(interface: &str, address: Ipv4Addr) -> Result<(), String> {
     let mut last_error = None;
     for _ in 0..10 {
         let output = Command::new("ping")
-            .args([
-                "-I",
-                interface,
-                "-c",
-                "1",
-                "-W",
-                "1",
-                &address.to_string(),
-            ])
+            .args(["-I", interface, "-c", "1", "-W", "1", &address.to_string()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()

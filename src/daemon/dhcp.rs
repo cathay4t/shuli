@@ -141,47 +141,6 @@ fn dhcp_routes(lease: &DhcpV4Lease) -> Vec<(Ipv4Addr, u8, Ipv4Addr)> {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
-mod tests {
-    use mozim::DhcpV4ClasslessRoute;
-
-    use super::*;
-
-    #[test]
-    fn classless_routes_override_the_router_option() {
-        let mut lease = DhcpV4Lease::default();
-        lease.gateways = Some(vec![Ipv4Addr::new(192, 0, 2, 254)]);
-        assert_eq!(
-            dhcp_routes(&lease),
-            vec![(Ipv4Addr::UNSPECIFIED, 0, Ipv4Addr::new(192, 0, 2, 254))]
-        );
-
-        lease.classless_routes = Some(vec![
-            DhcpV4ClasslessRoute {
-                destination: Ipv4Addr::UNSPECIFIED,
-                prefix_length: 0,
-                router: Ipv4Addr::new(198, 51, 100, 1),
-            },
-            DhcpV4ClasslessRoute {
-                destination: Ipv4Addr::new(10, 0, 0, 0),
-                prefix_length: 8,
-                router: Ipv4Addr::new(198, 51, 100, 2),
-            },
-        ]);
-        assert_eq!(
-            dhcp_routes(&lease),
-            vec![
-                (Ipv4Addr::UNSPECIFIED, 0, Ipv4Addr::new(198, 51, 100, 1)),
-                (
-                    Ipv4Addr::new(10, 0, 0, 0),
-                    8,
-                    Ipv4Addr::new(198, 51, 100, 2)
-                ),
-            ]
-        );
-    }
-}
-
 /// Enable IPv6 Router Advertisement (SLAAC) on the interface by
 /// setting accept_ra=2 and re-enabling IPv6.
 pub(crate) fn enable_ipv6_ra(iface_name: &str) -> Result<(), WifiError> {
@@ -224,4 +183,45 @@ async fn resolve_if_index(
         ErrorKind::InterfaceNotFound,
         format!("interface {iface_name} not found"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use mozim::DhcpV4ClasslessRoute;
+
+    use super::*;
+
+    #[test]
+    fn classless_routes_override_the_router_option() {
+        let mut lease = DhcpV4Lease::default();
+        lease.gateways = Some(vec![Ipv4Addr::new(192, 0, 2, 254)]);
+        assert_eq!(
+            dhcp_routes(&lease),
+            vec![(Ipv4Addr::UNSPECIFIED, 0, Ipv4Addr::new(192, 0, 2, 254))]
+        );
+
+        lease.classless_routes = Some(vec![
+            DhcpV4ClasslessRoute {
+                destination: Ipv4Addr::UNSPECIFIED,
+                prefix_length: 0,
+                router: Ipv4Addr::new(198, 51, 100, 1),
+            },
+            DhcpV4ClasslessRoute {
+                destination: Ipv4Addr::new(10, 0, 0, 0),
+                prefix_length: 8,
+                router: Ipv4Addr::new(198, 51, 100, 2),
+            },
+        ]);
+        assert_eq!(
+            dhcp_routes(&lease),
+            vec![
+                (Ipv4Addr::UNSPECIFIED, 0, Ipv4Addr::new(198, 51, 100, 1)),
+                (
+                    Ipv4Addr::new(10, 0, 0, 0),
+                    8,
+                    Ipv4Addr::new(198, 51, 100, 2)
+                ),
+            ]
+        );
+    }
 }

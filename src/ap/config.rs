@@ -919,7 +919,8 @@ impl ApConfig {
                     if !matches!(radio.secondary_channel, Some(-1 | 1)) {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
-                            "40 MHz operation requires secondary_channel -1 or 1",
+                            "40 MHz operation requires secondary_channel -1 \
+                             or 1",
                         ));
                     }
                     if radio.center_channel.is_some() {
@@ -1016,9 +1017,7 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if (radio.ieee80211n || radio.ieee80211ax)
-                    && !bss.wmm_enabled
-                {
+                if (radio.ieee80211n || radio.ieee80211ax) && !bss.wmm_enabled {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
@@ -1040,10 +1039,7 @@ impl ApConfig {
                     if path.is_some_and(|path| path.as_os_str().is_empty()) {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
-                            format!(
-                                "SSID {} has an empty {field}",
-                                bss.ssid
-                            ),
+                            format!("SSID {} has an empty {field}", bss.ssid),
                         ));
                     }
                 }
@@ -1977,10 +1973,8 @@ mod tests {
     #[test]
     fn mac_acl_policy_and_files_deserialize() {
         let bss: BssConfig = rmsd_yaml::from_str(
-            "ssid: filtered\n\
-             macaddr_acl: 1\n\
-             accept_mac_file: /tmp/accept\n\
-             deny_mac_file: /tmp/deny\n",
+            "ssid: filtered\nmacaddr_acl: 1\naccept_mac_file: \
+             /tmp/accept\ndeny_mac_file: /tmp/deny\n",
         )
         .unwrap();
         assert_eq!(bss.macaddr_acl, MacAddrAcl::DenyUnlessAccepted);
@@ -1988,9 +1982,9 @@ mod tests {
             bss.accept_mac_file.as_deref(),
             Some(Path::new("/tmp/accept"))
         );
-        assert!(rmsd_yaml::from_str::<BssConfig>(
-            "ssid: invalid\nmacaddr_acl: 2\n"
-        )
-        .is_err());
+        assert!(
+            rmsd_yaml::from_str::<BssConfig>("ssid: invalid\nmacaddr_acl: 2\n")
+                .is_err()
+        );
     }
 }

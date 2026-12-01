@@ -241,9 +241,8 @@ mod tests {
     #[test]
     fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
         let local = TrafficSelector::host(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let remote = TrafficSelector::host(IpAddr::V4(Ipv4Addr::new(
-            127, 0, 0, 2,
-        )));
+        let remote =
+            TrafficSelector::host(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
         for mode in [ChildMode::Transport, ChildMode::Tunnel] {
             let record =
                 build(Direction::Out, local, remote, &spec(mode, 42), &child())
@@ -260,9 +259,14 @@ mod tests {
         }
 
         // A zero if_id stays absent, matching the state builder.
-        let record =
-            build(Direction::Out, local, remote, &spec(ChildMode::Transport, 0), &child())
-                .unwrap();
+        let record = build(
+            Direction::Out,
+            local,
+            remote,
+            &spec(ChildMode::Transport, 0),
+            &child(),
+        )
+        .unwrap();
         assert_eq!(record.if_id, 0);
         assert!(
             !record

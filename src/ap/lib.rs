@@ -6,8 +6,8 @@
 //! security responders on top of nl80211. `shuli-apd` is the daemon and
 //! `shuli-apctl` the control client.
 
-mod ap;
 mod acl;
+mod ap;
 mod config;
 mod control;
 mod eapol;

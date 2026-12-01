@@ -11,10 +11,9 @@ use netlink_packet_core::{
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Nl80211Attr, Nl80211AttrsBuilder, Nl80211BandInfo,
-    Nl80211ChannelWidth, Nl80211Command, Nl80211Error, Nl80211Features,
-    Nl80211FrequencyInfo, Nl80211Handle,
-    Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
+    Nl80211Attr, Nl80211AttrsBuilder, Nl80211BandInfo, Nl80211ChannelWidth,
+    Nl80211Command, Nl80211Error, Nl80211Features, Nl80211FrequencyInfo,
+    Nl80211Handle, Nl80211InterfaceType, Nl80211Message, Nl80211NewInterface,
     Nl80211RegisterFrame,
 };
 
@@ -87,12 +86,7 @@ pub(crate) async fn start_radar_detect(
     let mut message =
         NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
             cmd: Nl80211Command::RadarDetect,
-            attributes: radar_detect_attrs(
-                if_index,
-                freq,
-                width,
-                center_freq1,
-            ),
+            attributes: radar_detect_attrs(if_index, freq, width, center_freq1),
         }));
     message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
     let mut responses = handle.request(message).await?;
@@ -494,9 +488,9 @@ pub(crate) fn set_link_up(name: &str, up: bool) -> Result<(), WifiError> {
 
 fn desired_link_flags(flags: i32, up: bool) -> i32 {
     if up {
-        flags | libc::IFF_UP as i32
+        flags | libc::IFF_UP
     } else {
-        flags & !(libc::IFF_UP as i32)
+        flags & !libc::IFF_UP
     }
 }
 
@@ -524,11 +518,8 @@ pub(crate) async fn attach_to_bridge(
         WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
     tokio::spawn(connection);
-    let mut bridge_links = handle
-        .link()
-        .get()
-        .match_name(bridge.to_string())
-        .execute();
+    let mut bridge_links =
+        handle.link().get().match_name(bridge.to_string()).execute();
     let bridge_link = bridge_links
         .try_next()
         .await
@@ -569,13 +560,12 @@ mod tests {
 
     use super::{
         NL80211_ATTR_ACL_POLICY, NL80211_ATTR_REG_ALPHA2, desired_link_flags,
-        mac_acl_attrs, ptk_attrs, radar_detect_attrs,
-        regulatory_country_attrs,
+        mac_acl_attrs, ptk_attrs, radar_detect_attrs, regulatory_country_attrs,
     };
 
     #[test]
     fn link_up_change_preserves_other_flags() {
-        let original = libc::IFF_BROADCAST as i32 | libc::IFF_MULTICAST as i32;
+        let original = libc::IFF_BROADCAST | libc::IFF_MULTICAST;
         let up = desired_link_flags(original, true);
         assert_ne!(up, original);
         assert_eq!(desired_link_flags(up, true), up);
@@ -618,15 +608,13 @@ mod tests {
         let attrs = mac_acl_attrs(7, 1, &macs);
         assert!(attrs.contains(&Nl80211Attr::IfIndex(7)));
         assert!(attrs.contains(&Nl80211Attr::MacAddrs(macs.to_vec())));
-        let Some(Nl80211Attr::Other(policy)) =
-            attrs.iter().find(|attr| {
-                matches!(
-                    attr,
-                    Nl80211Attr::Other(nla)
-                        if nla.kind() == NL80211_ATTR_ACL_POLICY
-                )
-            })
-        else {
+        let Some(Nl80211Attr::Other(policy)) = attrs.iter().find(|attr| {
+            matches!(
+                attr,
+                Nl80211Attr::Other(nla)
+                    if nla.kind() == NL80211_ATTR_ACL_POLICY
+            )
+        }) else {
             panic!("expected ACL policy attribute");
         };
         assert_eq!(policy.value(), &1u32.to_le_bytes());
@@ -635,14 +623,15 @@ mod tests {
     #[test]
     fn pairwise_key_is_the_default_unicast_key() {
         let attrs = ptk_attrs(7, [0x02, 0, 0, 0, 0, 9], &[0x42; 16]);
-        let Some(Nl80211Attr::Key(key)) =
-            attrs.iter().find(|attr| matches!(attr, Nl80211Attr::Key(_)))
+        let Some(Nl80211Attr::Key(key)) = attrs
+            .iter()
+            .find(|attr| matches!(attr, Nl80211Attr::Key(_)))
         else {
             panic!("expected nested key attributes");
         };
-        assert!(key.contains(&wl_nl80211::Nl80211KeyAttr::DefaultTypes(
-            vec![wl_nl80211::Nl80211KeyDefaultType::Unicast],
-        )));
+        assert!(key.contains(&wl_nl80211::Nl80211KeyAttr::DefaultTypes(vec![
+            wl_nl80211::Nl80211KeyDefaultType::Unicast
+        ],)));
     }
 }
 
@@ -798,6 +787,7 @@ pub(crate) struct StationPhyCapabilities {
 }
 
 /// Add an associated station.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn add_station(
     handle: &mut Nl80211Handle,
     if_index: u32,

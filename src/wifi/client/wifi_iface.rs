@@ -33,8 +33,11 @@ impl WifiIface {
         &mut self,
         wait: std::time::Duration,
     ) -> std::time::Duration {
-        self.wait_deadline
-            .remaining(std::time::Instant::now(), self.state, wait)
+        self.wait_deadline.remaining(
+            std::time::Instant::now(),
+            self.state,
+            wait,
+        )
     }
 
     /// Drop the current wait deadline so the next wait arms a fresh one.
@@ -979,19 +982,17 @@ impl WifiIface {
                                     // incremented Send-Confirm: an AP
                                     // enforcing the replay check drops
                                     // a resent identical value.
-                                    let rebuilt = match self
-                                        .auth
-                                        .method
-                                        .as_mut()
-                                    {
-                                        Some(AuthMethod::Sae(sae)) => {
-                                            sae.retransmit_confirm()
-                                        }
-                                        None => Err(WifiError::new(
-                                            ErrorKind::SaeFailed,
-                                            "no SAE state for confirm retransmit",
-                                        )),
-                                    };
+                                    let rebuilt =
+                                        match self.auth.method.as_mut() {
+                                            Some(AuthMethod::Sae(sae)) => {
+                                                sae.retransmit_confirm()
+                                            }
+                                            None => Err(WifiError::new(
+                                                ErrorKind::SaeFailed,
+                                                "no SAE state for confirm \
+                                                 retransmit",
+                                            )),
+                                        };
                                     match rebuilt {
                                         Ok((send_confirm, hash)) => {
                                             let mut auth_data =

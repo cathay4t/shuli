@@ -857,9 +857,7 @@ mod tests {
 
     #[test]
     fn association_results_only_apply_while_authenticating() {
-        assert!(super::association_result_applies(
-            WifiState::Authenticating
-        ));
+        assert!(super::association_result_applies(WifiState::Authenticating));
         for state in [
             WifiState::Init,
             WifiState::Scanning,
@@ -894,7 +892,11 @@ mod tests {
         // the long backoff.
         let fast = Duration::from_millis(100);
         assert_eq!(
-            deadline.remaining(start + Duration::from_secs(2), WifiState::Failed, fast),
+            deadline.remaining(
+                start + Duration::from_secs(2),
+                WifiState::Failed,
+                fast
+            ),
             fast
         );
         // Same duration, different state: fresh arm.

@@ -84,8 +84,8 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     }
     let station_interface =
         protocol::field_str(&hello, "iface").unwrap_or("unknown");
-    let station_mac = protocol::field_str(&hello, "iface_mac")
-        .and_then(cases::parse_mac);
+    let station_mac =
+        protocol::field_str(&hello, "iface_mac").and_then(cases::parse_mac);
     println!(
         "station connected: peer={} iface={station_interface}",
         connection.peer()
@@ -387,7 +387,8 @@ async fn run_case(
     };
     if case.expected_okc_hits > 0
         && let Err(error) =
-            wait_for_ap_metric(&socket, "okc_hits", case.expected_okc_hits).await
+            wait_for_ap_metric(&socket, "okc_hits", case.expected_okc_hits)
+                .await
     {
         stop_case(connection, &socket, daemon_task).await;
         platform::prepare_interface(interface, false)?;
@@ -434,9 +435,8 @@ async fn wait_for_rekey_counts(
     }
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
-        let mut client = ApControlClient::connect(socket)
-            .await
-            .map_err(|error| {
+        let mut client =
+            ApControlClient::connect(socket).await.map_err(|error| {
                 format!("failed to connect AP control: {error}")
             })?;
         let response = client
@@ -452,8 +452,7 @@ async fn wait_for_rekey_counts(
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "rekey did not complete: wanted group>={}, ptk>={}, \
-                 status={}",
+                "rekey did not complete: wanted group>={}, ptk>={}, status={}",
                 case.expected_group_rekeys,
                 case.expected_ptk_rekeys,
                 response.message
@@ -470,9 +469,8 @@ async fn wait_for_ap_metric(
 ) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let mut client = ApControlClient::connect(socket)
-            .await
-            .map_err(|error| {
+        let mut client =
+            ApControlClient::connect(socket).await.map_err(|error| {
                 format!("failed to connect AP control: {error}")
             })?;
         let response = client
@@ -497,9 +495,8 @@ async fn wait_for_pmksa_expiry(socket: &Path) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut seen_entry = false;
     loop {
-        let mut client = ApControlClient::connect(socket)
-            .await
-            .map_err(|error| {
+        let mut client =
+            ApControlClient::connect(socket).await.map_err(|error| {
                 format!("failed to connect AP control: {error}")
             })?;
         let response = client
@@ -521,10 +518,7 @@ async fn wait_for_pmksa_expiry(socket: &Path) -> Result<(), String> {
     }
 }
 
-async fn disconnect_station(
-    socket: &Path,
-    mac: [u8; 6],
-) -> Result<(), String> {
+async fn disconnect_station(socket: &Path, mac: [u8; 6]) -> Result<(), String> {
     let mut client = ApControlClient::connect(socket)
         .await
         .map_err(|error| format!("failed to connect AP control: {error}"))?;
@@ -682,12 +676,8 @@ async fn stop_case(
     stop.insert("type".to_string(), json!("stop"));
     let _ = connection.send(Value::Object(stop)).await;
     let _ = timeout(Duration::from_secs(10), async {
-        loop {
-            if let Ok(message) = connection.recv().await {
-                if protocol::field_str(&message, "type") == Some("stopped") {
-                    break;
-                }
-            } else {
+        while let Ok(message) = connection.recv().await {
+            if protocol::field_str(&message, "type") == Some("stopped") {
                 break;
             }
         }

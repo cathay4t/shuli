@@ -109,7 +109,7 @@ pub(crate) fn psk_pmk(
 fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], WifiError> {
     if psk.len() == 64 && psk.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut pmk = [0u8; 32];
-        for (i, chunk) in psk.as_bytes().chunks_exact(2).enumerate() {
+        for (i, chunk) in psk.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let text = std::str::from_utf8(chunk).map_err(|e| {
                 WifiError::new(ErrorKind::InvalidConfig, e.to_string())
             })?;
@@ -499,7 +499,7 @@ fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
     if auth.extended_key_id {
         plain.extend_from_slice(&key_id_kde(0));
     }
-    while plain.len() % 8 != 0 {
+    while !plain.len().is_multiple_of(8) {
         plain.push(0xdd);
     }
     plain
@@ -513,7 +513,7 @@ fn group_key_data(auth: &PskAuth) -> Vec<u8> {
             auth.group.igtk_index,
         ));
     }
-    while plain.len() % 8 != 0 {
+    while !plain.len().is_multiple_of(8) {
         plain.push(0xdd);
     }
     plain
@@ -547,15 +547,8 @@ pub(crate) fn build_group_msg1(
         | KEY_INFO_ENCRYPTED_DATA
         | auth.desc_version;
     let mut msg1 = Ieee80211EapolKeyFrame::build(
-        key_info,
-        0,
-        replay,
-        &[0u8; 32],
-        &[0u8; 16],
-        &[0u8; 8],
-        &[0u8; 8],
-        &[0u8; 16],
-        &key_data,
+        key_info, 0, replay, &[0u8; 32], &[0u8; 16], &[0u8; 8], &[0u8; 8],
+        &[0u8; 16], &key_data,
     );
     let mic = compute_mic(
         auth.mic_alg,
@@ -778,10 +771,10 @@ pub(crate) fn is_group_msg2(frame: &Ieee80211EapolKeyFrame) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use shuli_core::wifi_crypto::handshake4::aes_key_unwrap;
     use wl_nl80211::parse_key_data_kdes;
 
+    use super::*;
     use crate::config::{BssConfig, SecurityConfig};
 
     fn setup() -> (PskAuth, Vec<u8>) {
@@ -851,11 +844,11 @@ mod tests {
         ));
         std::fs::write(
             &path,
-            "# station-specific\n\
-             02:00:00:00:00:09 12345678\n\
-             00:00:00:00:00:00 \
-             000102030405060708090a0b0c0d0e0f\
-             000102030405060708090a0b0c0d0e0f\n",
+            "# station-specific\n02:00:00:00:00:09 \
+             12345678\n00:00:00:00:00:00 \
+             000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f\\
+             \
+             n",
         )
         .unwrap();
         let file = PskFile::load(&path, "Test-PSK-File").unwrap();
@@ -878,20 +871,13 @@ mod tests {
 
     #[test]
     fn per_station_psk_file_rejects_attributes_and_duplicates() {
-        let path = std::env::temp_dir().join(format!(
-            "shuli-invalid-psk-file-{}",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            "vlanid=7 02:00:00:00:00:09 12345678\n",
-        )
-        .unwrap();
+        let path = std::env::temp_dir()
+            .join(format!("shuli-invalid-psk-file-{}", std::process::id()));
+        std::fs::write(&path, "vlanid=7 02:00:00:00:00:09 12345678\n").unwrap();
         assert!(PskFile::load(&path, "Test").is_err());
         std::fs::write(
             &path,
-            "02:00:00:00:00:09 12345678\n\
-             02:00:00:00:00:09 87654321\n",
+            "02:00:00:00:00:09 12345678\n02:00:00:00:00:09 87654321\n",
         )
         .unwrap();
         assert!(PskFile::load(&path, "Test").is_err());

@@ -338,15 +338,8 @@ fn test_group_rekey_returns_management_keys() {
     let wrapped = aes_key_wrap(&kek, &plain).unwrap();
     let key_info = 0x0100 | 0x0080 | 0x0200 | 0x1000;
     let mut g1 = Ieee80211EapolKeyFrame::build(
-        key_info,
-        16,
-        5,
-        &[0u8; 32],
-        &[0u8; 16],
-        &[0u8; 8],
-        &[0u8; 8],
-        &[0u8; 16],
-        &wrapped,
+        key_info, 16, 5, &[0u8; 32], &[0u8; 16], &[0u8; 8], &[0u8; 8],
+        &[0u8; 16], &wrapped,
     );
     let g1_mic =
         aes_cmac(&kck, &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&g1))

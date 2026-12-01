@@ -18,10 +18,7 @@ use crate::{ErrorKind, WifiError};
 
 /// Validate an OCI KDE against the expected frequency; returns an error
 /// when OCV is enabled but the OCI is missing or mismatched.
-pub fn verify_oci(
-    key_data: &[u8],
-    freq_mhz: u32,
-) -> Result<(), WifiError> {
+pub fn verify_oci(key_data: &[u8], freq_mhz: u32) -> Result<(), WifiError> {
     let Some(oci) = parse_oci_kde(key_data) else {
         return Err(WifiError::new(
             ErrorKind::HandshakeFailed,
