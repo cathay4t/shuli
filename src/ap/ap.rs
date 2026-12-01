@@ -4,7 +4,8 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
 };
 
 use futures_channel::mpsc::UnboundedReceiver;
@@ -443,12 +444,7 @@ impl ApDaemon {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::remove_file(&control_path);
-        let listener = UnixListener::bind(&control_path).map_err(|e| {
-            WifiError::new(
-                ErrorKind::Io,
-                format!("failed to bind {}: {e}", control_path.display()),
-            )
-        })?;
+        let listener = bind_control_socket(&control_path)?;
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         tokio::spawn(run_control_server(listener, control_tx));
 
@@ -3973,6 +3969,29 @@ async fn send_assoc_response(
     nl::send_frame(handle, bss.if_index, bss.freq, frame).await
 }
 
+fn bind_control_socket(path: &Path) -> Result<UnixListener, WifiError> {
+    let listener = UnixListener::bind(path).map_err(|e| {
+        WifiError::new(
+            ErrorKind::Io,
+            format!("failed to bind {}: {e}", path.display()),
+        )
+    })?;
+    // The control protocol can disassociate stations and flush PMKSAs.
+    // Keep it private to the daemon's user instead of inheriting the
+    // umask-derived group/world permissions.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| {
+            WifiError::new(
+                ErrorKind::Io,
+                format!(
+                    "failed to restrict permissions of {}: {e}",
+                    path.display()
+                ),
+            )
+        })?;
+    Ok(listener)
+}
+
 async fn run_control_server(
     listener: UnixListener,
     control_tx: mpsc::UnboundedSender<ControlCall>,
@@ -4055,10 +4074,10 @@ mod tests {
 
     use super::{
         NL80211_ATTR_AP_ISOLATE, ap_isolate_attr,
-        association_capacity_available, deleted_station_attrs, ft_assoc_ies,
-        inactivity_timeout, nl80211_hidden_ssid_mode, should_answer_probe,
-        start_ap_security_attrs, station_blocks_group_rekey,
-        station_inactive_time,
+        association_capacity_available, bind_control_socket,
+        deleted_station_attrs, ft_assoc_ies, inactivity_timeout,
+        nl80211_hidden_ssid_mode, should_answer_probe, start_ap_security_attrs,
+        station_blocks_group_rekey, station_inactive_time,
     };
     use crate::{
         config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
@@ -4128,6 +4147,27 @@ mod tests {
             nl80211_hidden_ssid_mode(&bss),
             wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
         );
+    }
+
+    #[tokio::test]
+    async fn control_socket_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "shuli-ap-control-{}-{}.sock",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = bind_control_socket(&path).expect("bind control socket");
+        let mode = std::fs::metadata(&path)
+            .expect("control socket metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
