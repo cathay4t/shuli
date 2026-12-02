@@ -761,6 +761,9 @@ pub(crate) struct WifiIface {
     /// change, surfaced once to the caller by `run()` (e.g. a
     /// wrong-password rejection). Cleared when reported.
     pub(crate) last_error: Option<WifiError>,
+    /// Surface an explicit AP rejection before trying another BSS or
+    /// starting a fresh scan.
+    pub(crate) retry_after_rejection: bool,
     /// Parsed EAP-TLS configuration of the current network, keyed by the
     /// `EapConfig` it was built from. Re-reading the certificate files
     /// and rebuilding the rustls client configuration on every

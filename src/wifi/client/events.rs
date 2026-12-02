@@ -241,6 +241,20 @@ fn pmksa_rejected_by_deauth(
         && from_ap == Some(true)
 }
 
+fn authentication_rejection_error(status: Ieee80211StatusCode) -> WifiError {
+    WifiError::new(
+        ErrorKind::AuthFailed,
+        format!("authentication rejected by AP: status={status}"),
+    )
+}
+
+fn association_rejection_error(status: Ieee80211StatusCode) -> WifiError {
+    WifiError::new(
+        ErrorKind::ConnectFailed,
+        format!("association rejected by AP: status={status}"),
+    )
+}
+
 impl WifiIface {
     /// Handle an association rejection. Transient statuses retry the
     /// same BSS instead of blacklisting it: an MFP SA Query answer
@@ -725,7 +739,9 @@ impl WifiIface {
                         log::warn!(
                             "open-system AUTHENTICATE failed: status={status}"
                         );
-                        self.state = WifiState::Failed;
+                        self.fail_rejected_connection(
+                            authentication_rejection_error(status),
+                        );
                     }
                 } else if let Some(auth) = frame {
                     // SAE: the auth frame carries the AP's commit
@@ -804,7 +820,13 @@ impl WifiIface {
                              reconnecting"
                         );
                         self.roam.ft_roam = None;
-                        self.state = WifiState::Failed;
+                        self.fail_rejected_connection(
+                            association_rejection_error(status),
+                        );
+                        self.link.pending_connect_failures = self
+                            .link
+                            .pending_connect_failures
+                            .saturating_add(1);
                     }
                 } else if status == Ieee80211StatusCode::Success {
                     self.handle_association_success(ies.as_deref()).await;
@@ -836,7 +858,14 @@ impl WifiIface {
                         self.link.pending_connect_failures.saturating_add(1);
                 } else {
                     log::warn!("ASSOCIATE failed: status={status}");
-                    self.state = WifiState::Failed;
+                    self.fail_rejected_connection(association_rejection_error(
+                        status,
+                    ));
+                    // cfg80211 repeats every association response as a
+                    // trailing CONNECT result. The error above already
+                    // belongs to that association attempt.
+                    self.link.pending_connect_failures =
+                        self.link.pending_connect_failures.saturating_add(1);
                 }
             }
 
@@ -903,7 +932,9 @@ impl WifiIface {
                         self.pmksa_fallback().await;
                     } else {
                         log::warn!("CONNECT failed: status={status}");
-                        self.state = WifiState::Failed;
+                        self.fail_rejected_connection(
+                            association_rejection_error(status),
+                        );
                     }
                 } else if status == Ieee80211StatusCode::Success {
                     log::debug!(
@@ -925,7 +956,9 @@ impl WifiIface {
                     // A same-BSS retry is scheduled.
                 } else {
                     log::warn!("CONNECT failed: status={status}");
-                    self.state = WifiState::Failed;
+                    self.fail_rejected_connection(association_rejection_error(
+                        status,
+                    ));
                 }
             }
 
@@ -2646,6 +2679,18 @@ mod tests {
             None
         );
         assert_eq!(assoc_comeback_delay(None), None);
+    }
+
+    #[test]
+    fn explicit_rejection_errors_preserve_the_status_code() {
+        let status = Ieee80211StatusCode::AssocDeniedListenIntervalTooLarge;
+        let auth = authentication_rejection_error(status);
+        assert_eq!(auth.kind, ErrorKind::AuthFailed);
+        assert!(auth.msg.contains("assoc_denied_listen_interval_too_large"));
+
+        let assoc = association_rejection_error(status);
+        assert_eq!(assoc.kind, ErrorKind::ConnectFailed);
+        assert!(assoc.msg.contains("assoc_denied_listen_interval_too_large"));
     }
 
     #[test]

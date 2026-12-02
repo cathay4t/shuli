@@ -287,6 +287,7 @@ impl WifiIface {
             bssid_ignore: BssidIgnoreList::default(),
             pmksa_cache: PmksaCache::default(),
             last_error: None,
+            retry_after_rejection: false,
             #[cfg(feature = "enterprise")]
             eap_tls_config: None,
             wait_deadline: Default::default(),
@@ -364,6 +365,13 @@ impl WifiIface {
             self.state
         };
         loop {
+            if self.retry_after_rejection {
+                self.retry_after_rejection = false;
+                if self.retry_with_next_bss().await? {
+                    continue;
+                }
+                return Ok(self.state);
+            }
             let prev_state = self.state;
             if let Err(e) = self._run().await {
                 log::warn!("WPA process error: {e}");
@@ -398,6 +406,7 @@ impl WifiIface {
                     self.scan.startup_fast_retry = false;
                     self.assoc_comeback_retries = 0;
                     self.assoc_comeback_delay = None;
+                    self.retry_after_rejection = false;
                     // Connect fast first, optimize slightly later: when
                     // the BSS supports managed roaming, arm the one-shot
                     // best-BSS scan.
@@ -405,6 +414,7 @@ impl WifiIface {
                 }
                 if prev_state == WifiState::Authenticating
                     && self.state == WifiState::Failed
+                    && self.last_error.is_none()
                     && self.assoc_comeback_delay.is_none()
                     && self.retry_with_next_bss().await?
                 {
@@ -558,8 +568,21 @@ impl WifiIface {
         self.fast_reconnect = None;
         self.assoc_comeback_delay = None;
         self.assoc_comeback_retries = 0;
+        self.retry_after_rejection = false;
         self.link.pending_fourway = None;
         self.state = WifiState::FailedAuthentication;
+    }
+
+    /// Record an explicit AP rejection, publish it to the caller, then retry
+    /// another BSS or scan on the next drive cycle.
+    pub(crate) fn fail_rejected_connection(&mut self, error: WifiError) {
+        self.last_error = Some(error);
+        self.fast_reconnect = None;
+        self.assoc_comeback_delay = None;
+        self.assoc_comeback_retries = 0;
+        self.link.pending_fourway = None;
+        self.retry_after_rejection = true;
+        self.state = WifiState::Failed;
     }
 
     pub(crate) async fn _run(&mut self) -> Result<(), WifiError> {
@@ -1806,6 +1829,7 @@ impl WifiIface {
         self.fast_reconnect = None;
         self.assoc_comeback_delay = None;
         self.assoc_comeback_retries = 0;
+        self.retry_after_rejection = false;
         self.scan.scan_retry_interval = RETRY_BACKOFF_INIT_SEC;
         self.state = WifiState::Init;
         log::info!(

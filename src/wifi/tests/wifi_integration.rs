@@ -1819,6 +1819,72 @@ async fn wifi_client_ap_rejects_too_large_listen_interval() {
 }
 
 #[tokio::test]
+async fn wifi_manager_reports_listen_interval_rejection() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_manager_reports_listen_interval_rejection: test \
+             binary not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-Listen", None);
+    let manager = WifiManager::start(vec![config]).await.expect("manager");
+    let mut subscription = manager.subscribe();
+
+    let published_error = |state: &crate::InterfaceState| {
+        (state.name.as_ref() == TEST_NIC && state.link == LinkStatus::Retrying)
+            .then(|| state.last_error.clone())
+            .flatten()
+    };
+    let initial_error = subscription
+        .initial()
+        .iter()
+        .find_map(|state| published_error(state));
+    let error = match initial_error {
+        Some(error) => error,
+        None => {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                loop {
+                    match subscription.recv().await {
+                        Some(Ok(event)) => {
+                            if let crate::WifiSubscriptionEvent::StateChanged {
+                                state,
+                            } = event.as_ref()
+                                && let Some(error) = published_error(state)
+                            {
+                                break error;
+                            }
+                        }
+                        Some(Err(lag)) => {
+                            panic!(
+                                "subscription lagged by {} events while \
+                                 waiting for rejection",
+                                lag.skipped
+                            );
+                        }
+                        None => panic!("subscription closed before rejection"),
+                    }
+                }
+            })
+            .await
+            .expect("listen-interval rejection was not surfaced")
+        }
+    };
+
+    assert_eq!(error.kind, ErrorKind::ConnectFailed);
+    assert!(
+        error.msg.contains("assoc_denied_listen_interval_too_large"),
+        "{error}"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn wifi_client_ap_inactivity_expires_station() {
     init_logger();
     if !is_root() {
