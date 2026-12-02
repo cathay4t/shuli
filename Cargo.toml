@@ -16,8 +16,9 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
-documentation = "https://github.com/cathay4t/shuli"
-repository = "https://github.com/cathay4t/shuli"
+authors = ["Gris Ge <cnfourt@gmail.com>"]
+documentation = "https://github.com/nispor/shuli"
+repository = "https://github.com/nispor/shuli"
 
 [workspace.dependencies]
 shuli-core = { path = "src/core", default-features = false }
