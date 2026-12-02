@@ -8,9 +8,9 @@ use wl_nl80211::{
     wpa2_psk_ie_with_pmkid_cipher, wpa2_psk_sha256_ie_with_pmkid_cipher,
 };
 
-use super::{ControlPortMode, MicAlg, PmksaEntry, WifiIface, kdf};
+use super::{ControlPortMode, MicAlg, PmksaEntry, WifiIface, WifiState, kdf};
 use crate::{
-    SecurityType, WifiError, WifiState, crypto::handshake4::FourWayState,
+    SecurityType, WifiError, crypto::handshake4::FourWayState,
     nl80211::extract_rsn_from_ies,
 };
 
@@ -102,7 +102,7 @@ impl WifiIface {
                 ie.clone()
             };
         let mut builder = Nl80211Associate::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(self.link.bss_info.bssid)
             .frequency(self.link.bss_info.freq_mhz);
         if !ie.is_empty() {

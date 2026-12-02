@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! WPA client core: one `WifiIface` per wifi-phy, multiplexed by the
-//! shared `WifiClient` event dispatcher.
+//! WPA client core: one persistent `WifiIface` worker per wifi-phy,
+//! multiplexed by the shared `WifiClient` event dispatcher.
 //!
 //! The flow is a simple linear walk over [`WifiState`] - Init -> Scanning ->
 //! Authenticating -> Connected - driven by repeated calls to
@@ -50,6 +50,7 @@ pub(crate) type WifiEventReceiver =
 pub(crate) enum WifiEvent {
     Kernel(Nl80211EventMsg),
     Eapol(control_port::RawEapolFrame),
+    Control(IfaceControl),
 }
 
 /// Initial scan-retry backoff (seconds) used while hunting for the
@@ -133,21 +134,31 @@ mod associate;
 mod connect;
 mod control_port;
 mod events;
+mod manager;
 mod state;
 mod wifi_client;
 mod wifi_iface;
 mod wiphy;
 
 pub(crate) use control_port::ControlPort;
-pub use state::WifiState;
+pub use manager::{
+    InterfaceState, LinkInfo, LinkStatus, ScanOperation, WifiClient,
+    WifiEventLag, WifiInterface, WifiInterfaceId, WifiSubscription,
+    WifiSubscriptionEvent,
+};
 pub(crate) use state::{
     AuthSession, BssidIgnoreList, ControlPortMode, FastReconnect,
     FourWayCompletion, IfaceCore, Link, MlmeMode, NetworkUpdate, ResumeAction,
-    RoamEngine, ScanEngine, WifiIface, WiphyCaps, WowlanState,
+    RoamEngine, ScanEngine, WifiIface, WifiState, WiphyCaps, WowlanState,
     association_result_applies, connection_is_live, network_update_action,
     pmksa_stale_ssids, resume_action,
 };
-pub use wifi_client::{StationBssParameters, WifiClient, WifiIfaceState};
+pub use wifi_client::StationBssParameters;
+#[cfg(test)]
+pub(crate) use wifi_client::{WifiDriver, WifiIfaceState};
+pub(crate) use wifi_client::{
+    run_event_dispatcher, station_bss_parameters_from_message,
+};
 #[cfg(test)]
 pub(crate) use wifi_iface::desired_wowlan_triggers;
 pub(crate) use wifi_iface::{
@@ -158,6 +169,39 @@ pub(crate) use wiphy::{
     is_eopnotsupp, next_sched_scan_ssids, wiphy_mlme_caps,
     wiphy_sched_scan_caps, wiphy_wowlan_support,
 };
+
+/// A control operation delivered through the interface's normal event
+/// queue. Keeping controls on the same queue as kernel and EAPOL events
+/// means the interface state machine owns them; a caller cancelling a
+/// command future cannot cancel the operation halfway through.
+#[derive(Debug)]
+pub(crate) enum IfaceControl {
+    UpdateNetworks {
+        networks: Vec<NetworkConfig>,
+        revision: u64,
+        reply: tokio::sync::oneshot::Sender<Result<(), WifiError>>,
+    },
+    ArmWowlan {
+        reply: tokio::sync::oneshot::Sender<Result<bool, WifiError>>,
+    },
+    DisarmWowlan {
+        reply: tokio::sync::oneshot::Sender<Result<(), WifiError>>,
+    },
+    Shutdown {
+        reply: tokio::sync::oneshot::Sender<()>,
+    },
+}
+
+impl IfaceControl {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::UpdateNetworks { .. } => "update-networks",
+            Self::ArmWowlan { .. } => "arm-wowlan",
+            Self::DisarmWowlan { .. } => "disarm-wowlan",
+            Self::Shutdown { .. } => "shutdown",
+        }
+    }
+}
 
 pub(crate) use crate::nl80211::drain_request;
 #[cfg(test)]

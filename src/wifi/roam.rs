@@ -35,8 +35,8 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ETH_ALEN, ErrorKind, NetworkConfig, WifiError, WifiIface, WifiState,
-    client::{MlmeMode, WifiEvent},
+    ETH_ALEN, ErrorKind, NetworkConfig, WifiError, WifiIface,
+    client::{MlmeMode, WifiEvent, WifiState},
     config::SaePwe,
     crypto::{
         ft::{
@@ -824,9 +824,13 @@ impl WifiIface {
                 Ok(Some(WifiEvent::Eapol(frame))) => {
                     self.handle_raw_eapol(frame).await;
                 }
+                Ok(Some(event @ WifiEvent::Control(_))) => {
+                    let _ = Box::pin(self.handle_wifi_event(event)).await;
+                    return;
+                }
                 Ok(Some(WifiEvent::Kernel(raw_msg))) => {
                     let info = self.disconnect_info(&raw_msg);
-                    if let Some(event) = Nl80211Event::parse(raw_msg) {
+                    if let Ok(event) = Nl80211Event::parse(raw_msg) {
                         match event {
                             Nl80211Event::Frame(Ieee80211Frame::Action(
                                 Ieee80211ActionFrame::NeighborReportResponse(
@@ -1110,7 +1114,7 @@ impl WifiIface {
         // FT authentication carries the MDIE + FTIE in NL80211_ATTR_IE;
         // NL80211_ATTR_AUTH_DATA is rejected for AUTHTYPE_FT.
         let attrs = Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(target.bssid)
             .frequency(target.freq_mhz)
             .auth_type(Nl80211AuthType::Ft)
@@ -1353,7 +1357,7 @@ impl WifiIface {
             _ => target.ap_mfp_capable().then_some(Nl80211UseMfp::Required),
         };
         let mut builder = Nl80211Associate::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(target.bssid)
             .prev_bssid(self.link.bss_info.bssid)
             .frequency(target.freq_mhz)
@@ -1759,7 +1763,7 @@ mod tests {
         );
         assert_eq!(
             key_cipher(&attrs),
-            Some(u32::from(Ieee80211CipherSuite::BipGmac256).swap_bytes())
+            Some(u32::from(Ieee80211CipherSuite::BipGmac256))
         );
 
         let attrs = ft_bigtk_attrs(
@@ -1771,7 +1775,7 @@ mod tests {
         );
         assert_eq!(
             key_cipher(&attrs),
-            Some(u32::from(Ieee80211CipherSuite::BipCmac256).swap_bytes())
+            Some(u32::from(Ieee80211CipherSuite::BipCmac256))
         );
     }
 

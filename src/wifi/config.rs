@@ -252,7 +252,7 @@ mod group_mgmt_cipher_serde {
 /// WiFi connection configuration for [`WifiClient`](crate::WifiClient).
 ///
 /// Create one `WifiConfig` per wifi-phy interface and pass all of them
-/// to [`WifiClient::init`](crate::WifiClient::init) so a
+/// to [`WifiClient::start`](crate::WifiClient::start) so a
 /// single client manages every interface in the network namespace.
 ///
 /// No serde — the daemon layer deserializes its own `ShuliConfig` and

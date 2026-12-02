@@ -1,5 +1,12 @@
 # Changelog
 ## [Unreleased]
+### Breaking changes
+- Replace the polled multi-interface `WifiClient::run()` API with a
+  manager and per-interface actor handles. `WifiClient::start()` or
+  `WifiClient::new()` now create persistent workers; interface state is
+  observed through `watch` snapshots and `WifiSubscription`, and
+  commands are issued through `WifiInterface`.
+
 ### New features
  - Add `shuli-ap`, `shuli-apd`, and `shuli-apctl`: a native WiFi access
    point stack with userspace AP MLME, beacon/IE construction, WPA2/WPA3

@@ -14,8 +14,8 @@ use wl_nl80211::{
     Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211VhtCapInfo,
     Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo,
     Nl80211BandType, Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
-    Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211IfType, Nl80211Survey,
-    Nl80211SurveyInfo,
+    Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211InterfaceType,
+    Nl80211Survey, Nl80211SurveyInfo,
 };
 
 use crate::{
@@ -1019,7 +1019,7 @@ fn band_capabilities(
                         matches!(
                             attr,
                             Nl80211BandIftypeAttr::IfTypes(types)
-                                if types.contains(&Nl80211IfType::Ap)
+                                if types.contains(&Nl80211InterfaceType::Ap)
                         )
                     })
                 }) {

@@ -281,16 +281,14 @@ version = "0.3.0"
 ```
 
 A `WifiClient` manages one or more wifi-phy interfaces with a single
-nl80211 socket and a single multicast event subscription. Run **one**
-`WifiClient` per network namespace: creating multiple clients in the
-same namespace would make every client receive the same kernel
-multicast events (scan, MLME and config groups), and the client has no
-way to know an event belongs to another interface.
+nl80211 socket and multicast subscription. Run **one** `WifiClient` per
+network namespace. Each interface has a background state-machine worker,
+so callers do not poll `run()`.
 
 Single interface:
 
 ```rust
-use shuli::{WifiClient, WifiConfig, WifiState};
+use shuli::{LinkStatus, WifiClient, WifiConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), shuli::WifiError> {
@@ -299,28 +297,28 @@ async fn main() -> Result<(), shuli::WifiError> {
         .add_network("Office-WIFI", Some("office-secret"))
         .add_network("Guest-Open", None);
 
-    let mut client = WifiClient::init(vec![config]).await?;
-
-    // Drive the connection: scan -> authenticate -> 4-way handshake.
-    // Failed states retry on the next call; errors are logged and retried.
-    // A wrong password is returned as `ErrorKind::WrongPassword`.
+    let client = WifiClient::start(vec![config]).await?;
+    let iface = client.interface("wlan0").expect("configured interface");
+    let mut state = iface.state();
     loop {
-        match client.run().await {
-            Ok(WifiState::ConnectedWithoutOffloadRekey) |
-            Ok(WifiState::ConnectedWithOffloadRekey) => {
-                println!("WIFI connected");
-            }
-            Ok(s) => println!("WIFI state {s}"),
-            Err(e) => eprintln!("{e}"),
+        let current = state.borrow_and_update().clone();
+        println!("{}: {:?}", current.name, current.link);
+        if current.link == LinkStatus::Connected {
+            break;
         }
+        state.changed().await.expect("interface state channel closed");
     }
+    client.shutdown().await;
+    Ok(())
 }
 ```
 
 Multiple interfaces with one client:
 
 ```rust
-use shuli::{WifiClient, WifiConfig};
+use std::collections::HashSet;
+
+use shuli::{LinkStatus, WifiClient, WifiConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), shuli::WifiError> {
@@ -329,24 +327,51 @@ async fn main() -> Result<(), shuli::WifiError> {
     let mut wlan1 = WifiConfig::new("wlan1");
     wlan1.add_network("Office", Some("office-secret"));
 
-    let mut client = WifiClient::init(vec![wlan0, wlan1]).await?;
+    let client = WifiClient::start(vec![wlan0, wlan1]).await?;
+    let mut subscription = client.subscribe();
+    let mut connected = HashSet::new();
 
-    loop {
-        // Returns the first interface that changed state.
-        let result = client.run_multi().await?;
-        if let Some(e) = result.error {
-            eprintln!("{}: {e}", result.iface_name);
-        }
-        if let Some(ssid) = client.current_ssid_of(&result.iface_name) {
-            println!("{}: {}", result.iface_name, ssid);
+    for state in subscription.initial() {
+        println!("{}: {:?}", state.name, state.link);
+        if state.link == LinkStatus::Connected {
+            connected.insert(state.id);
         }
     }
+    while connected.len() < 2 {
+        let Some(event) = subscription.recv().await else {
+            break;
+        };
+        let event = event.expect("subscriber should not lag");
+        match event.as_ref() {
+            shuli::WifiSubscriptionEvent::StateChanged { state } => {
+                if state.link == LinkStatus::Connected {
+                    connected.insert(state.id);
+                    if let Some(link) = &state.current_link {
+                        println!("{}: {}", state.name, link.ssid);
+                    }
+                }
+            }
+            shuli::WifiSubscriptionEvent::InterfaceError { error, .. } => {
+                eprintln!("{error}");
+            }
+            _ => {}
+        }
+    }
+    client.shutdown().await;
+    Ok(())
 }
 ```
 
-`WifiRunResult` carries the interface name, so callers can tell which
-interface changed. Use `update_networks_of()`, `current_ssid_of()` and
-`current_bssid_of()` when more than one interface is managed.
+Use `WifiInterface::state()` for the authoritative current snapshot.
+`WifiSubscription` provides edge-triggered notifications and reports lag
+instead of blocking interface workers. Commands such as
+`set_networks()`, `arm_wowlan()`, and `disarm_wowlan()` are sent to the
+interface worker and remain valid if the caller stops waiting for the
+completion future.
+
+Interface handles carry a stable `WifiInterfaceId`. Removing and
+re-adding an interface with the same kernel name creates a new identity,
+so late commands on an old handle cannot affect the replacement.
 
 ## Known Limitation
 

@@ -18,7 +18,7 @@ use crate::{EapConfig, eap_tls::EapTlsConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
-pub enum WifiState {
+pub(crate) enum WifiState {
     /// Initial state; the next `process()` call triggers a scan.
     #[default]
     Init,
@@ -426,11 +426,11 @@ pub(crate) struct Link {
 /// Work left after a 4-way Message 3 was accepted and Message 4 was
 /// built, but before the connection was finalized.
 ///
-/// Callers are allowed to drop [`WifiIface::run`](super::WifiIface::run)
-/// at any await (a daemon that multiplexes requests with `select!` does
-/// exactly that). Storing the remaining work on the interface lets the
-/// next `run()` call finish the connection instead of waiting for the
-/// authentication timeout and blacklisting a healthy AP.
+/// A transient test driver may drop
+/// [`WifiIface::run`](super::WifiIface::run) at an await. Storing the
+/// remaining work on the interface lets the next `run()` call finish the
+/// connection instead of waiting for the authentication timeout and
+/// blacklisting a healthy AP.
 ///
 /// The steps run in order and each step flips its `*_done` flag only
 /// after it succeeded, so a cancellation resumes at the interrupted
@@ -771,12 +771,19 @@ pub(crate) struct WifiIface {
     /// Absolute deadline of the wait currently in flight, tagged with the
     /// state and duration that armed it.
     ///
-    /// [`WifiClient::run`](crate::WifiClient::run) polls every interface
-    /// with `select_all`, so one interface completing a state change
-    /// drops the other interfaces' futures mid-wait. Keeping the deadline
-    /// on the interface (rather than in a local of `_run`) lets a resumed
-    /// wait use the remaining time instead of restarting the timer.
+    /// The worker owns the state machine, but a transient test driver may
+    /// still cancel a `run()` future. Keeping the deadline on the
+    /// interface (rather than in a local of `_run`) lets a resumed wait
+    /// use the remaining time instead of restarting the timer.
     pub(crate) wait_deadline: WaitDeadline,
+    /// Set when a control event must make the outer `run()` loop return
+    /// even if the protocol state itself did not change.
+    pub(crate) force_surface: bool,
+    /// Set by an interface shutdown command. The manager worker exits
+    /// after the current `run()` call surfaces.
+    pub(crate) shutdown_requested: bool,
+    /// Revision of the most recently applied network configuration.
+    pub(crate) config_revision: u64,
 }
 
 /// The deadline of the wait a `run()` future is currently blocked on.

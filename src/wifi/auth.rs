@@ -469,7 +469,7 @@ impl WifiIface {
             );
             let attrs =
                 wl_nl80211::Nl80211Authenticate::new(self.core.nl.if_index)
-                    .ssid(&self.link.network.ssid)
+                    .ssid(self.link.network.ssid.as_str())
                     .mac(self.link.bss_info.bssid)
                     .frequency(self.link.bss_info.freq_mhz)
                     .auth_type(wl_nl80211::Nl80211AuthType::OpenSystem)
@@ -523,7 +523,7 @@ impl WifiIface {
 
         let auth_data = self.auth.method.as_mut().unwrap().initial_frame()?;
         let attrs = wl_nl80211::Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(self.link.bss_info.bssid)
             .frequency(self.link.bss_info.freq_mhz)
             .auth_type(wl_nl80211::Nl80211AuthType::Sae)

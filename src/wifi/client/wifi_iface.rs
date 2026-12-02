@@ -290,6 +290,9 @@ impl WifiIface {
             #[cfg(feature = "enterprise")]
             eap_tls_config: None,
             wait_deadline: Default::default(),
+            force_surface: false,
+            shutdown_requested: false,
+            config_revision: 0,
         };
 
         // Receive WNM action frames (BTM Requests) for roaming.  FullMAC
@@ -371,6 +374,10 @@ impl WifiIface {
                     WifiState::Failed
                 };
                 return Err(e);
+            }
+            if self.force_surface {
+                self.force_surface = false;
+                return Ok(self.state);
             }
             let roaming_scan = self.state == WifiState::Scanning
                 && self.roam.pre_roam_state.is_some();
@@ -557,12 +564,26 @@ impl WifiIface {
 
     pub(crate) async fn _run(&mut self) -> Result<(), WifiError> {
         // With no configured networks the client idles: never start a
-        // scan with an empty SSID list. Sleep instead of busy-looping so
-        // a multi-interface `WifiClient` can keep an empty interface
-        // without spinning the runtime.
+        // scan with an empty SSID list. The wait still consumes control
+        // and resume events so a later `set_networks()` can wake the
+        // state machine immediately instead of waiting on a blind sleep.
         if self.core.config.networks.is_empty() {
             self.state = WifiState::Init;
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::select! {
+                event = self.core.event_receiver.next() => {
+                    if let Some(event) = event {
+                        let _ =
+                            Box::pin(self.handle_wifi_event(event)).await;
+                    }
+                }
+                changed = self.resume_rx.changed() => {
+                    if changed.is_err() {
+                        log::debug!("resume channel closed");
+                    }
+                    self.consume_resume();
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+            }
             return Ok(());
         }
         if self.resume_pending() {
@@ -798,9 +819,13 @@ impl WifiIface {
                     Ok(Some(WifiEvent::Eapol(frame))) => {
                         self.handle_raw_eapol(frame).await;
                     }
+                    Ok(Some(event @ WifiEvent::Control(_))) => {
+                        let _ = self.handle_wifi_event(event).await;
+                        return Ok(());
+                    }
                     Ok(Some(WifiEvent::Kernel(raw_msg))) => {
                         let info = self.disconnect_info(&raw_msg);
-                        if let Some(event) = Nl80211Event::parse(raw_msg) {
+                        if let Ok(event) = Nl80211Event::parse(raw_msg) {
                             match event {
                                 Nl80211Event::Unknown(
                                     Nl80211Command::SchedScanResults,
@@ -1274,6 +1299,10 @@ impl WifiIface {
                     match timed {
                         Ok(Some(event)) => {
                             self.handle_wifi_event(event).await;
+                            if self.force_surface {
+                                self.clear_wait_deadline();
+                                return Ok(());
+                            }
                             if !matches!(
                                 self.state,
                                 WifiState::Failed
@@ -1469,7 +1498,7 @@ impl WifiIface {
                     .map(|network| {
                         Nl80211SchedScanMatch(vec![
                             Nl80211SchedScanMatchAttr::Ssid(
-                                network.ssid.clone(),
+                                network.ssid.clone().into(),
                             ),
                         ])
                     })
@@ -1483,7 +1512,9 @@ impl WifiIface {
             Nl80211Attr::IfIndex(self.core.nl.if_index),
             // Active probe for this chunk's hidden SSIDs plus the
             // wildcard entry for visible networks...
-            Nl80211Attr::ScanSsids(ssids.clone()),
+            Nl80211Attr::ScanSsids(
+                ssids.iter().map(|ssid| ssid.as_str().into()).collect(),
+            ),
             Nl80211Attr::SchedScanPlans(vec![Nl80211SchedScanPlan(vec![
                 Nl80211SchedScanPlanAttr::Interval(
                     self.scan.sched_scan_interval_sec,
@@ -1607,6 +1638,7 @@ impl WifiIface {
     /// Before the first scan selects a BSS this is the first configured
     /// network; after a successful scan it is the network whose BSS was
     /// selected (and whose passphrase is used for authentication).
+    #[cfg(test)]
     pub fn current_ssid(&self) -> &str {
         &self.link.network.ssid
     }
@@ -1614,6 +1646,7 @@ impl WifiIface {
     /// BSSID of the BSS the client is currently working toward.
     /// Before the first scan selects a BSS this is all-zero; after a
     /// successful scan it is the selected BSS's BSSID.
+    #[cfg(test)]
     pub fn current_bssid(&self) -> [u8; ETH_ALEN] {
         self.link.bss_info.bssid
     }

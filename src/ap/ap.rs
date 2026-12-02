@@ -1123,7 +1123,7 @@ impl ApDaemon {
             }
             return Ok(());
         }
-        if let Some(event) = Nl80211Event::parse(msg) {
+        if let Ok(event) = Nl80211Event::parse(msg) {
             // A malformed or rejected frame must only drop the frame;
             // tearing the daemon down would let any station (or a stray
             // EAPOL frame) take the AP off the air.
@@ -4286,7 +4286,7 @@ async fn start_bss(
         .beacon_head(head)
         .beacon_tail(tail)
         .basic_rates(bss.basic_rates.clone())
-        .ssid(&bss.config.ssid)
+        .ssid(bss.config.ssid.as_str())
         .hidden_ssid(hidden)
         .privacy(bss.config.security.mode != SecurityMode::Open)
         .auth_type(Nl80211AuthType::OpenSystem)

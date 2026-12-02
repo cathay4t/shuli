@@ -16,7 +16,7 @@ use wl_nl80211::{
 use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
     AuthMethod, ErrorKind, FastReconnect, FourWayCompletion,
-    Ieee80211ReasonCode, Ieee80211StatusCode, MicAlg, MlmeMode,
+    Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MicAlg, MlmeMode,
     Nl80211Authenticate, Nl80211Event, Nl80211EventMsg, Nl80211Key,
     Nl80211KeyDefaultType, Nl80211RekeyOffload, OweAuth,
     RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, SecurityType, WifiError, WifiEvent,
@@ -364,7 +364,7 @@ impl WifiIface {
         match event {
             WifiEvent::Kernel(raw_msg) => {
                 let info = self.disconnect_info(&raw_msg);
-                if let Some(event) = Nl80211Event::parse(raw_msg) {
+                if let Ok(event) = Nl80211Event::parse(raw_msg) {
                     let auth_progress = is_authentication_progress(&event);
                     self.handle_client_event(event, info).await;
                     auth_progress
@@ -375,6 +375,42 @@ impl WifiIface {
             WifiEvent::Eapol(frame) => {
                 self.handle_raw_eapol(frame).await;
                 true
+            }
+            WifiEvent::Control(control) => {
+                self.handle_control(control).await;
+                false
+            }
+        }
+    }
+
+    async fn handle_control(&mut self, control: IfaceControl) {
+        self.force_surface = true;
+        log::debug!("handling interface control: {:?}", control.kind());
+        match control {
+            IfaceControl::UpdateNetworks {
+                networks,
+                revision,
+                reply,
+            } => {
+                let result = self.update_networks(networks).await;
+                if result.is_ok() {
+                    self.config_revision = revision;
+                }
+                log::debug!("interface control update complete: {result:?}");
+                let _ = reply.send(result);
+            }
+            IfaceControl::ArmWowlan { reply } => {
+                let result = self.arm_wowlan().await;
+                let _ = reply.send(result);
+            }
+            IfaceControl::DisarmWowlan { reply } => {
+                let result = self.disarm_wowlan().await;
+                let _ = reply.send(result);
+            }
+            IfaceControl::Shutdown { reply } => {
+                self.shutdown_requested = true;
+                self.shutdown().await;
+                let _ = reply.send(());
             }
         }
     }
@@ -1528,7 +1564,7 @@ impl WifiIface {
     /// (re)sent stays in flight until the AP's commit arrives.
     pub(crate) async fn send_sae_commit(&mut self, auth_data: Vec<u8>) {
         let attrs = Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(self.link.bss_info.bssid)
             .frequency(self.link.bss_info.freq_mhz)
             .auth_type(Nl80211AuthType::Sae)
@@ -1552,7 +1588,7 @@ impl WifiIface {
     /// retransmission has already incremented it).
     pub(crate) async fn send_sae_confirm(&mut self, auth_data: Vec<u8>) {
         let attrs = Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(self.link.bss_info.bssid)
             .frequency(self.link.bss_info.freq_mhz)
             .auth_type(Nl80211AuthType::Sae)

@@ -6,22 +6,32 @@ use std::{
 };
 
 use futures_channel::mpsc::UnboundedReceiver;
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
+#[cfg(test)]
+use futures_util::TryStreamExt;
 use netlink_packet_core::NetlinkPayload;
-use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
+#[cfg(test)]
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211Command, Nl80211Handle, Nl80211Message,
-    Nl80211MulticastGroup, Nl80211StationBssParam, Nl80211StationInfo,
+    Nl80211Attr, Nl80211Command, Nl80211Message, Nl80211StationBssParam,
+    Nl80211StationInfo,
 };
+#[cfg(test)]
+use wl_nl80211::{Nl80211Handle, Nl80211MulticastGroup};
 
-use super::{Nl80211EventMsg, WifiEvent, WifiEventSender, WifiIface};
+use super::{Nl80211EventMsg, WifiEvent, WifiEventSender};
+#[cfg(test)]
+use super::{WifiIface, WifiState};
+#[cfg(test)]
 use crate::{
     BssInfo, ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
-    ShuliNl80211Connection, WifiConfig, WifiError, WifiState,
+    ShuliNl80211Connection, WifiConfig, WifiError,
 };
 
 #[derive(Debug)]
 #[non_exhaustive]
+#[cfg(test)]
 pub struct WifiIfaceState {
     pub iface_name: String,
     pub state: WifiState,
@@ -42,35 +52,37 @@ pub struct StationBssParameters {
 /// interface it belongs to, so concurrent interfaces do not see each
 /// other's scan/auth/disconnect/CQM events.
 ///
-/// The managed interface set is not fixed at [`WifiClient::init`]:
-/// [`WifiClient::add_iface`] and [`WifiClient::remove_iface`] change it
+/// The managed interface set is not fixed at [`WifiDriver::init`]:
+/// [`WifiDriver::add_iface`] and [`WifiDriver::remove_iface`] change it
 /// on the running client without touching the live connections of the
 /// interfaces that stay.
 #[non_exhaustive]
-pub struct WifiClient {
+#[cfg(test)]
+pub(crate) struct WifiDriver {
     pub(crate) ifaces: HashMap<String, WifiIface>,
     /// The shared nl80211 handle every interface (including the ones
-    /// added later by [`WifiClient::add_iface`]) is created from.
+    /// added later by [`WifiDriver::add_iface`]) is created from.
     handle: Nl80211Handle,
     /// Event queue per kernel `if_index`, shared with the dispatcher
     /// task: `add_iface`/`remove_iface` (un)register routes on the fly
     /// while the dispatcher keeps routing the other interfaces.
     iface_tx_by_if_index: Arc<RwLock<HashMap<u32, WifiEventSender>>>,
     dispatcher_shutdown_tx: UnboundedSender<()>,
-    /// Generation counter bumped by [`WifiClient::notify_resume`].
+    /// Generation counter bumped by [`WifiDriver::notify_resume`].
     resume_tx: tokio::sync::watch::Sender<u64>,
 }
 
-impl WifiClient {
+#[cfg(test)]
+impl WifiDriver {
     /// Create one client managing every wifi-phy in `configs`.
     ///
     /// All interfaces share one nl80211 socket and one multicast event
-    /// subscription. Run one `WifiClient` per network namespace.
+    /// subscription. Run one `WifiDriver` per network namespace.
     pub async fn init(configs: Vec<WifiConfig>) -> Result<Self, WifiError> {
         if configs.is_empty() {
             return Err(WifiError::new(
                 ErrorKind::InvalidConfig,
-                "WifiClient::init(): at least one WifiConfig required",
+                "WifiDriver::init(): at least one WifiConfig required",
             ));
         }
         let mut iface_names = std::collections::HashSet::new();
@@ -79,7 +91,7 @@ impl WifiClient {
                 return Err(WifiError::new(
                     ErrorKind::InvalidConfig,
                     format!(
-                        "WifiClient::init(): duplicate interface {}",
+                        "WifiDriver::init(): duplicate interface {}",
                         config.iface_name
                     ),
                 ));
@@ -144,7 +156,7 @@ impl WifiClient {
     /// shared with the interfaces already managed, so adding an
     /// interface never disturbs their live connections: no reconnect,
     /// no rescan and no event flood. The new interface is driven by the
-    /// same [`WifiClient::run`] call as the others.
+    /// same [`WifiDriver::run`] call as the others.
     ///
     /// Fails with [`ErrorKind::InvalidConfig`] when the interface is
     /// already managed, and with [`ErrorKind::InterfaceNotFound`] when
@@ -157,7 +169,7 @@ impl WifiClient {
             return Err(WifiError::new(
                 ErrorKind::InvalidConfig,
                 format!(
-                    "WifiClient::add_iface(): interface {} is already managed",
+                    "WifiDriver::add_iface(): interface {} is already managed",
                     config.iface_name
                 ),
             ));
@@ -241,7 +253,7 @@ impl WifiClient {
         if self.ifaces.is_empty() {
             return Err(WifiError::new(
                 ErrorKind::Config,
-                "WifiClient has no interfaces",
+                "WifiDriver has no interfaces",
             ));
         }
         type IfaceRunFuture<'a> = std::pin::Pin<
@@ -388,19 +400,6 @@ impl WifiClient {
         iface.arm_wowlan().await
     }
 
-    pub async fn disarm_wowlan_of(
-        &mut self,
-        iface_name: &str,
-    ) -> Result<(), WifiError> {
-        let iface = self.ifaces.get_mut(iface_name).ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InterfaceNotFound,
-                format!("wifi interface {iface_name} not found"),
-            )
-        })?;
-        iface.disarm_wowlan().await
-    }
-
     /// Cleanly disconnect every managed interface and stop the event
     /// dispatcher. Call this before dropping the client.
     pub async fn shutdown(&mut self) {
@@ -415,13 +414,14 @@ impl WifiClient {
     }
 }
 
-impl Drop for WifiClient {
+#[cfg(test)]
+impl Drop for WifiDriver {
     fn drop(&mut self) {
         let _ = self.dispatcher_shutdown_tx.send(());
     }
 }
 
-fn run_event_dispatcher(
+pub(crate) fn run_event_dispatcher(
     mut event_receiver: UnboundedReceiver<(
         Nl80211EventMsg,
         netlink_sys::SocketAddr,
@@ -442,18 +442,14 @@ fn run_event_dispatcher(
                         .read()
                         .unwrap_or_else(PoisonError::into_inner);
                     let Some(if_index) = event_if_index(&raw_msg) else {
-                        // A few events may lack IFINDEX; keep the old
-                        // broadcast behaviour for those rare messages.
-                        for tx in routes.values() {
-                            if tx
-                                .unbounded_send(WifiEvent::Kernel(
-                                    raw_msg.clone(),
-                                ))
-                                .is_err()
-                            {
-                                log::debug!("wifi event queue closed");
-                            }
-                        }
+                        // Never broadcast an interface event to every
+                        // state machine. Without an IFINDEX there is no
+                        // safe owner, and duplicate delivery can advance
+                        // the wrong interface's handshake or scan state.
+                        log::debug!(
+                            "dropping nl80211 event without IFINDEX: {:?}",
+                            raw_msg.header
+                        );
                         continue;
                     };
                     if let Some(tx) = routes.get(&if_index)
@@ -483,7 +479,7 @@ fn event_if_index(msg: &Nl80211EventMsg) -> Option<u32> {
     None
 }
 
-fn station_bss_parameters_from_message(
+pub(crate) fn station_bss_parameters_from_message(
     message: &Nl80211Message,
 ) -> Option<StationBssParameters> {
     if message.cmd != Nl80211Command::NewStation {

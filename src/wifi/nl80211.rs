@@ -427,7 +427,7 @@ pub(crate) fn extract_ssid_from_ies(ies: &[u8]) -> Option<String> {
     let elements = Ieee80211Elements::parse(ies).ok()?;
     for element in elements.0 {
         if let Ieee80211Element::Ssid(ssid) = element {
-            return Some(ssid);
+            return ssid.as_str().map(str::to_string);
         }
     }
     None

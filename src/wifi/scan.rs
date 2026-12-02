@@ -20,8 +20,8 @@ use wl_nl80211::{
 
 use crate::{
     DEFAULT_SWITCH_SSID_LOWER_THAN_DBM, ETH_ALEN, ErrorKind, NetworkConfig,
-    ShuliNl80211Connection, WifiClient, WifiError, WifiIface, WifiState,
-    client::{MlmeMode, WifiEvent},
+    ShuliNl80211Connection, WifiError, WifiIface,
+    client::{MlmeMode, WifiEvent, WifiState},
     nl80211::{
         extract_bssid, extract_freq, extract_ies, extract_privacy,
         extract_signal_dbm, extract_ssid_from_ies,
@@ -562,9 +562,14 @@ impl WifiIface {
                 Ok(Some(WifiEvent::Eapol(frame))) => {
                     self.handle_raw_eapol(frame).await;
                 }
+                Ok(Some(event @ WifiEvent::Control(_))) => {
+                    let _ = Box::pin(self.handle_wifi_event(event)).await;
+                    self.clear_wait_deadline();
+                    return;
+                }
                 Ok(Some(WifiEvent::Kernel(raw_msg))) => {
                     let info = self.disconnect_info(&raw_msg);
-                    if let Some(event) = Nl80211Event::parse(raw_msg) {
+                    if let Ok(event) = Nl80211Event::parse(raw_msg) {
                         match event {
                             Nl80211Event::NewScanResults => {
                                 if self.roam.roam_scan {
@@ -1561,93 +1566,79 @@ pub(crate) fn scan_results_from_bss_list(
     results
 }
 
-impl WifiClient {
-    /// Dump the scan results the kernel already has for `iface_name`
-    /// without triggering a new scan - the
-    /// `iw dev <iface> scan dump` equivalent.
-    ///
-    /// The returned entries carry the same `(BssInfo, raw IE buffer)`
-    /// shape as [`WifiClient::scan()`]. Hidden networks appear only when
-    /// the kernel cache holds their SSID (e.g. from an earlier probe or
-    /// association).
-    pub async fn get_scan_result(
-        iface_name: &str,
-    ) -> Result<Vec<(BssInfo, Vec<u8>)>, WifiError> {
-        let mut nl_conn = ShuliNl80211Connection::new(iface_name).await?;
-        let bss_list = nl_conn.get_scan_results().await?;
-        log::trace!(
-            "scan dump on {iface_name} returned {} BSS entries",
-            bss_list.len()
-        );
-        Ok(scan_results_from_bss_list(&bss_list))
-    }
+/// Dump the scan results the kernel already has for `iface_name`
+/// without triggering a new scan - the `iw dev <iface> scan dump`
+/// equivalent.
+///
+/// Hidden networks appear only when the kernel cache holds their SSID
+/// (e.g. from an earlier probe or association).
+pub(crate) async fn get_scan_result(
+    iface_name: &str,
+) -> Result<Vec<(BssInfo, Vec<u8>)>, WifiError> {
+    let mut nl_conn = ShuliNl80211Connection::new(iface_name).await?;
+    let bss_list = nl_conn.get_scan_results().await?;
+    log::trace!(
+        "scan dump on {iface_name} returned {} BSS entries",
+        bss_list.len()
+    );
+    Ok(scan_results_from_bss_list(&bss_list))
+}
 
-    /// Standalone scan: create a nl80211 handle, trigger a scan on the
-    /// given interface, wait, and return all discovered BSSes with their
-    /// raw IE buffers (for generation detection by the caller). Hidden
-    /// SSIDs are probed by name (wpa_supplicant's `scan_ssid=1`); every
-    /// scan also carries a wildcard entry so visible networks are found
-    /// too, and the hidden list is chunked when the driver's per-scan SSID
-    /// cap is smaller than the list.
-    pub async fn scan(
-        iface_name: &str,
-        hidden_ssids: Vec<String>,
-    ) -> Result<Vec<(BssInfo, Vec<u8>)>, WifiError> {
-        let mut nl_conn = ShuliNl80211Connection::new(iface_name).await?;
+/// Standalone scan: create a nl80211 handle, trigger a scan on the given
+/// interface, wait, and return all discovered BSSes with their raw IE
+/// buffers. Hidden SSIDs are probed by name (wpa_supplicant's
+/// `scan_ssid=1`); every scan also carries a wildcard entry so visible
+/// networks are found too.
+pub(crate) async fn scan_standalone(
+    iface_name: &str,
+    hidden_ssids: Vec<String>,
+) -> Result<Vec<(BssInfo, Vec<u8>)>, WifiError> {
+    let mut nl_conn = ShuliNl80211Connection::new(iface_name).await?;
 
-        let max_ssids = nl_conn
-            .wiphy_max_scan_count
-            .clamp(1, MAX_SCAN_SSIDS as u8) as usize;
+    let max_ssids =
+        nl_conn.wiphy_max_scan_count.clamp(1, MAX_SCAN_SSIDS as u8) as usize;
 
-        if max_ssids == 1 {
-            // One-SSID drivers cannot carry wildcard and specific SSIDs in
-            // the same request: probe the wildcard once for visible networks,
-            // then each hidden SSID by itself.
-            nl_conn.trigger_scan(Some(&[String::new()]), None).await?;
+    if max_ssids == 1 {
+        // One-SSID drivers cannot carry wildcard and specific SSIDs in
+        // the same request: probe the wildcard once for visible networks,
+        // then each hidden SSID by itself.
+        nl_conn.trigger_scan(Some(&[String::new()]), None).await?;
+        tokio::time::sleep(std::time::Duration::from_secs(SCAN_SLEEP_SECS))
+            .await;
+        for hidden in &hidden_ssids {
+            nl_conn
+                .trigger_scan(Some(std::slice::from_ref(hidden)), None)
+                .await?;
             tokio::time::sleep(std::time::Duration::from_secs(SCAN_SLEEP_SECS))
                 .await;
-            for hidden in &hidden_ssids {
-                nl_conn
-                    .trigger_scan(Some(std::slice::from_ref(hidden)), None)
-                    .await?;
-                tokio::time::sleep(std::time::Duration::from_secs(
-                    SCAN_SLEEP_SECS,
-                ))
+        }
+    } else {
+        // Rotate through the hidden list in chunks of max_ssids - 1,
+        // keeping a wildcard entry in every request, until all hidden
+        // SSIDs have been probed.
+        let mut cursor = 0usize;
+        let mut wildcard_next = true;
+        let max_rounds = hidden_ssids.len().saturating_add(1);
+        let mut rounds = 0usize;
+        loop {
+            let ssids = next_scan_ssids(
+                &hidden_ssids,
+                &mut cursor,
+                &mut wildcard_next,
+                max_ssids,
+            );
+            nl_conn.trigger_scan(Some(&ssids), None).await?;
+            tokio::time::sleep(std::time::Duration::from_secs(SCAN_SLEEP_SECS))
                 .await;
-            }
-        } else {
-            // Rotate through the hidden list in chunks of max_ssids - 1,
-            // keeping a wildcard entry in every request, until all hidden
-            // SSIDs have been probed.
-            let mut cursor = 0usize;
-            let mut wildcard_next = true;
-            let max_rounds = hidden_ssids.len().saturating_add(1);
-            let mut rounds = 0usize;
-            loop {
-                let ssids = next_scan_ssids(
-                    &hidden_ssids,
-                    &mut cursor,
-                    &mut wildcard_next,
-                    max_ssids,
-                );
-                nl_conn.trigger_scan(Some(&ssids), None).await?;
-                tokio::time::sleep(std::time::Duration::from_secs(
-                    SCAN_SLEEP_SECS,
-                ))
-                .await;
-                rounds += 1;
-                if hidden_ssids.is_empty()
-                    || cursor == 0
-                    || rounds >= max_rounds
-                {
-                    break;
-                }
+            rounds += 1;
+            if hidden_ssids.is_empty() || cursor == 0 || rounds >= max_rounds {
+                break;
             }
         }
-
-        let bss_list = nl_conn.get_scan_results().await?;
-        Ok(scan_results_from_bss_list(&bss_list))
     }
+
+    let bss_list = nl_conn.get_scan_results().await?;
+    Ok(scan_results_from_bss_list(&bss_list))
 }
 
 /// Build the SSID list for the next scan the way wpa_supplicant does:

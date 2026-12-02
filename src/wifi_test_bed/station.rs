@@ -9,8 +9,8 @@ use std::{
 
 use serde_json::{Map, Value, json};
 use shuli_wifi::{
-    EapConfig, NetworkConfig, SaePwe as StaSaePwe, WifiClient, WifiConfig,
-    WifiState,
+    EapConfig, LinkStatus, NetworkConfig, SaePwe as StaSaePwe, WifiClient,
+    WifiConfig, WifiInterface,
 };
 use tokio::net::TcpStream;
 
@@ -132,9 +132,13 @@ async fn run_case(
         platform::set_country(country)?;
     }
     let config = station_config(interface, station);
-    let mut client = WifiClient::init(vec![config])
+    let client = WifiClient::start(vec![config])
         .await
         .map_err(|error| format!("failed to initialize shuli-wifi: {error}"))?;
+    let iface = client.interface(interface).ok_or_else(|| {
+        format!("shuli-wifi did not create interface {interface}")
+    })?;
+    let mut subscription = client.subscribe();
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     let mut data_ready = false;
     let mut was_connected = false;
@@ -163,7 +167,7 @@ async fn run_case(
                         return Ok(());
                     }
                     Some("get_status") => {
-                        send_status(connection, case, interface, &client).await?;
+                        send_status(connection, case, &iface).await?;
                     }
                     Some(other) => {
                         return Err(format!(
@@ -175,161 +179,201 @@ async fn run_case(
                     }
                 }
             }
-            result = client.run() => {
-                match result {
-                    Ok(state) => {
-                        match state.state {
-                            WifiState::ConnectedWithoutOffloadRekey
-                            | WifiState::ConnectedWithOffloadRekey => {
-                                was_connected = true;
-                                if !data_ready {
-                                    platform::set_address(interface, sta_ip, 24)?;
-                                    verify_expected_metadata(
-                                        &client,
-                                        interface,
-                                        station,
+            event = subscription.recv() => {
+                let state = match event {
+                    Some(Ok(event)) => match event.as_ref() {
+                        shuli_wifi::WifiSubscriptionEvent::InterfaceAdded {
+                            state,
+                        }
+                        | shuli_wifi::WifiSubscriptionEvent::StateChanged {
+                            state,
+                        } => Some(state.clone()),
+                        shuli_wifi::WifiSubscriptionEvent::InterfaceError {
+                            error,
+                            ..
+                        } => {
+                            eprintln!("[{case}] WiFi interface error: {error}");
+                            None
+                        }
+                        shuli_wifi::WifiSubscriptionEvent::InterfaceRemoved {
+                            ..
+                        } => {
+                            return Err(format!(
+                                "WiFi interface {interface} was removed"
+                            ));
+                        }
+                        _ => None,
+                    },
+                    Some(Err(lag)) => {
+                        eprintln!(
+                            "[{case}] WiFi event subscriber lagged by {}; \
+                             reconciling current state",
+                            lag.skipped
+                        );
+                        Some(iface.current_state())
+                    }
+                    None => {
+                        return Err("WiFi event subscription closed".to_string());
+                    }
+                };
+                let Some(state) = state else {
+                    continue;
+                };
+                match state.link {
+                    LinkStatus::Connected => {
+                        was_connected = true;
+                        if !data_ready {
+                            platform::set_address(interface, sta_ip, 24)?;
+                            verify_expected_metadata(&iface, station).await?;
+                            platform::ping(interface, ap_ip).map_err(
+                                |error| {
+                                    format!(
+                                        "station-to-AP data path failed: \
+                                         {error}"
                                     )
-                                    .await?;
-                                    platform::ping(interface, ap_ip).map_err(
-                                        |error| {
-                                            format!(
-                                                "station-to-AP data path \
-                                                 failed: {error}"
-                                            )
-                                        },
-                                    )?;
-                                    send_status(
-                                        connection,
-                                        case,
-                                        interface,
-                                        &client,
-                                    )
-                                    .await?;
-                                    data_ready = true;
-                                    println!("[{case}] connected to {ssid}");
-                                }
-                            }
-                            WifiState::FailedAuthentication
-                            | WifiState::Failed => {
-                                if expect_rejection {
-                                    connection
-                                        .send(protocol::status(
-                                            case,
-                                            "connect_rejected",
-                                            Map::new(),
-                                        ))
-                                        .await
-                                        .map_err(|error| {
-                                            format!(
-                                                "failed to report expected \
-                                                 rejection: {error}"
-                                            )
-                                        })?;
-                                    client.shutdown().await;
-                                    platform::prepare_interface(
-                                        interface, true,
-                                    )?;
-                                    return Ok(());
-                                }
-                                data_ready = false;
-                            }
-                            _ => {
-                                if expect_inactivity && was_connected {
-                                    let extra = [(
-                                        "wifi_state".to_string(),
-                                        json!(format!("{:?}", state.state)),
-                                    )]
-                                    .into_iter()
-                                    .collect();
-                                    connection
-                                        .send(protocol::status(
-                                            case,
-                                            "inactivity_disconnect",
-                                            extra,
-                                        ))
-                                        .await
-                                        .map_err(|error| {
-                                            format!(
-                                                "inactivity disconnect was \
-                                                 observed, but reporting it \
-                                                 failed: {error}"
-                                            )
-                                        })?;
-                                    client.shutdown().await;
-                                    platform::prepare_interface(
-                                        interface, true,
-                                    )?;
-                                    println!(
-                                        "[{case}] AP inactivity timeout \
-                                         disconnected the station"
-                                    );
-                                    return Ok(());
-                                }
-                                if !data_ready {
-                                    let mut extra = Map::new();
-                                    extra.insert(
-                                        "wifi_state".to_string(),
-                                        json!(format!("{:?}", state.state)),
-                                    );
-                                    connection
-                                        .send(protocol::status(
-                                            case,
-                                            "progress",
-                                            extra,
-                                        ))
-                                        .await
-                                        .map_err(|error| {
-                                            format!(
-                                                "failed to send progress: {error}"
-                                            )
-                                        })?;
-                                }
-                            }
+                                },
+                            )?;
+                            send_status(connection, case, &iface).await?;
+                            data_ready = true;
+                            let connected_ssid = state
+                                .current_link
+                                .as_ref()
+                                .map(|link| link.ssid.as_str())
+                                .unwrap_or(ssid);
+                            println!(
+                                "[{case}] connected to {connected_ssid}"
+                            );
                         }
                     }
-                    Err(error) => {
-                        if expect_rejection {
+                    LinkStatus::Retrying
+                    | LinkStatus::Disconnected
+                    | LinkStatus::Unavailable => {
+                        if expect_rejection && state.last_error.is_some() {
+                            let mut extra = Map::new();
+                            if let Some(error) = &state.last_error {
+                                extra.insert(
+                                    "error".to_string(),
+                                    json!(error.to_string()),
+                                );
+                            }
                             connection
                                 .send(protocol::status(
                                     case,
                                     "connect_rejected",
-                                    [(
-                                        "error".to_string(),
-                                        json!(error.to_string()),
-                                    )]
-                                    .into_iter()
-                                    .collect(),
+                                    extra,
                                 ))
                                 .await
-                                .map_err(|send_error| {
+                                .map_err(|error| {
                                     format!(
-                                        "expected rejection was observed, \
-                                         but reporting it failed: {send_error}"
+                                        "failed to report expected rejection: \
+                                         {error}"
                                     )
                                 })?;
                             client.shutdown().await;
                             platform::prepare_interface(interface, true)?;
                             return Ok(());
                         }
+                        data_ready = false;
+                        if expect_inactivity && was_connected {
+                            let extra = [(
+                                "wifi_state".to_string(),
+                                json!(format!("{:?}", state.link)),
+                            )]
+                            .into_iter()
+                            .collect();
+                            connection
+                                .send(protocol::status(
+                                    case,
+                                    "inactivity_disconnect",
+                                    extra,
+                                ))
+                                .await
+                                .map_err(|error| {
+                                    format!(
+                                        "inactivity disconnect was observed, \
+                                         but reporting it failed: {error}"
+                                    )
+                                })?;
+                            client.shutdown().await;
+                            platform::prepare_interface(interface, true)?;
+                            println!(
+                                "[{case}] AP inactivity timeout disconnected \
+                                 the station"
+                            );
+                            return Ok(());
+                        }
                         let mut extra = Map::new();
                         extra.insert(
                             "wifi_state".to_string(),
-                            json!("error"),
+                            json!(format!("{:?}", state.link)),
                         );
-                        extra.insert(
-                            "error".to_string(),
-                            json!(error.to_string()),
-                        );
+                        if let Some(error) = &state.last_error {
+                            extra.insert(
+                                "error".to_string(),
+                                json!(error.to_string()),
+                            );
+                        }
                         connection
                             .send(protocol::status(case, "progress", extra))
                             .await
-                            .map_err(|send_error| {
+                            .map_err(|error| {
                                 format!(
-                                    "station error: {error}; \
-                                     failed to report it: {send_error}"
+                                    "failed to report progress: {error}"
                                 )
                             })?;
                     }
+                    LinkStatus::Connecting
+                    | LinkStatus::Roaming
+                    | LinkStatus::Disconnecting => {
+                        if expect_inactivity && was_connected {
+                            let extra = [(
+                                "wifi_state".to_string(),
+                                json!(format!("{:?}", state.link)),
+                            )]
+                            .into_iter()
+                            .collect();
+                            connection
+                                .send(protocol::status(
+                                    case,
+                                    "inactivity_disconnect",
+                                    extra,
+                                ))
+                                .await
+                                .map_err(|error| {
+                                    format!(
+                                        "inactivity disconnect was observed, \
+                                         but reporting it failed: {error}"
+                                    )
+                                })?;
+                            client.shutdown().await;
+                            platform::prepare_interface(interface, true)?;
+                            println!(
+                                "[{case}] AP inactivity timeout disconnected \
+                                 the station"
+                            );
+                            return Ok(());
+                        }
+                        if !data_ready {
+                            let mut extra = Map::new();
+                            extra.insert(
+                                "wifi_state".to_string(),
+                                json!(format!("{:?}", state.link)),
+                            );
+                            connection
+                                .send(protocol::status(
+                                    case,
+                                    "progress",
+                                    extra,
+                                ))
+                                .await
+                                .map_err(|error| {
+                                    format!(
+                                        "failed to send progress: {error}"
+                                    )
+                                })?;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -339,16 +383,16 @@ async fn run_case(
 async fn send_status(
     connection: &mut Connection,
     case: &str,
-    interface: &str,
-    client: &WifiClient,
+    iface: &WifiInterface,
 ) -> Result<(), String> {
+    let interface = iface.name();
     let mut extra = Map::new();
-    extra.insert("ssid".to_string(), json!(client.current_ssid(interface)));
+    extra.insert("ssid".to_string(), json!(iface.current_ssid()));
     extra.insert(
         "bssid".to_string(),
-        json!(client.current_bssid(interface).map(format_mac)),
+        json!(iface.current_bssid().map(format_mac)),
     );
-    if let Some(info) = client.current_bss_info(interface) {
+    if let Some(info) = iface.current_bss_info() {
         extra
             .insert("beacon_interval".to_string(), json!(info.beacon_interval));
         extra.insert("dtim_period".to_string(), json!(info.dtim_period));
@@ -379,7 +423,7 @@ async fn send_status(
             ),
         );
     }
-    extra.insert("iface_mac".to_string(), json!(read_mac(interface)?));
+    extra.insert("iface_mac".to_string(), json!(read_mac(&interface)?));
     connection
         .send(protocol::status(case, "data_ready", extra))
         .await
@@ -387,21 +431,20 @@ async fn send_status(
 }
 
 async fn verify_expected_metadata(
-    client: &WifiClient,
-    interface: &str,
+    iface: &WifiInterface,
     station: &Value,
 ) -> Result<(), String> {
     let Some(expected) = protocol::field_value(station, "expected") else {
         return Ok(());
     };
-    let info = client
-        .current_bss_info(interface)
+    let info = iface
+        .current_bss_info()
         .ok_or_else(|| "selected BSS metadata is unavailable".to_string())?;
     let deadline = Instant::now() + Duration::from_secs(3);
     let station_params = loop {
-        let params = client.station_bss_parameters(interface).await.map_err(
-            |error| format!("failed to query BSS parameters: {error}"),
-        )?;
+        let params = iface.station_bss_parameters().await.map_err(|error| {
+            format!("failed to query BSS parameters: {error}")
+        })?;
         let matches = params.is_some_and(|params| {
             let interval_matches =
                 protocol::field_u64(expected, "beacon_interval").is_none_or(

@@ -29,7 +29,11 @@ pub use wl_nl80211::Ieee80211CipherSuite;
 
 pub(crate) use self::{client::WifiIface, nl80211::ShuliNl80211Connection};
 pub use self::{
-    client::{StationBssParameters, WifiClient, WifiIfaceState, WifiState},
+    client::{
+        InterfaceState, LinkInfo, LinkStatus, ScanOperation,
+        StationBssParameters, WifiClient, WifiEventLag, WifiInterface,
+        WifiInterfaceId, WifiSubscription, WifiSubscriptionEvent,
+    },
     config::{
         DEFAULT_ROAM_THRESHOLD_DBM, DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
         KnownBss, NetworkConfig, NetworkConfigHints, SaePwe, WifiConfig,

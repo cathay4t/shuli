@@ -29,7 +29,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 use genetlink::RawGenlMessage;
@@ -49,10 +49,12 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ErrorKind, SecurityType, WifiClient, WifiConfig, WifiIfaceState, WifiState,
+    ErrorKind, LinkStatus, SecurityType, WifiClient as WifiManager, WifiConfig,
+    WifiInterface,
     client::{
         ASSOC_COMEBACK_FALLBACK_MS, ControlPortMode, FastReconnect, MlmeMode,
-        RETRY_BACKOFF_INIT_SEC, WifiEvent,
+        RETRY_BACKOFF_INIT_SEC, WifiDriver as WifiClient, WifiEvent,
+        WifiIfaceState, WifiState,
     },
     config::TestModeOverride,
     crypto::handshake4::MicAlg,
@@ -967,6 +969,24 @@ async fn run_until_connected(
     run_until_connected_recording_scan(client, max_iters)
         .await
         .map(|(state, _)| state)
+}
+
+async fn wait_manager_connected(
+    iface: &WifiInterface,
+    timeout: std::time::Duration,
+) -> Arc<crate::InterfaceState> {
+    let mut state = iface.state();
+    tokio::time::timeout(timeout, async {
+        loop {
+            let current = state.borrow_and_update().clone();
+            if current.link == LinkStatus::Connected {
+                return current;
+            }
+            state.changed().await.expect("manager state channel closed");
+        }
+    })
+    .await
+    .expect("manager interface did not connect")
 }
 
 /// Like [`run_until_connected`], but also reports whether a host scan
@@ -2948,6 +2968,187 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
     );
 
     client.shutdown().await;
+}
+
+/// The public manager owns persistent workers. Dropping a subscription
+/// waiter must not stop either interface's state machine, and both
+/// interfaces must make progress independently.
+#[tokio::test]
+async fn wifi_manager_runs_two_interfaces_without_run_polling() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_manager_runs_two_interfaces_without_run_polling: \
+             test binary not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
+
+    let mut config1 = WifiConfig::new(TEST_NIC);
+    config1.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config2 = WifiConfig::new(TEST_NIC2);
+    config2.add_network("Test-WIFI-PSK", Some("12345678"));
+
+    sh_ok(&format!("ip link set {TEST_NIC2} up"));
+    let manager = WifiManager::start(vec![config1, config2])
+        .await
+        .expect("manager start");
+    let iface1 = manager.interface(TEST_NIC).expect("first interface");
+    let iface2 = manager.interface(TEST_NIC2).expect("second interface");
+    let mut subscription = manager.subscribe();
+    assert_eq!(subscription.initial().len(), 2);
+
+    // Repeatedly abandoning the event waiter models an application that
+    // uses timeouts or races subscriptions against other work.
+    for _ in 0..3 {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(25),
+            subscription.recv(),
+        )
+        .await;
+    }
+
+    let (state1, state2) = tokio::join!(
+        wait_manager_connected(&iface1, std::time::Duration::from_secs(30)),
+        wait_manager_connected(&iface2, std::time::Duration::from_secs(30)),
+    );
+    assert_eq!(state1.name.as_ref(), TEST_NIC);
+    assert_eq!(state2.name.as_ref(), TEST_NIC2);
+    assert_ne!(state1.id, state2.id);
+    assert_eq!(
+        state1.current_link.as_ref().map(|link| link.ssid.as_str()),
+        Some("Test-WIFI-PSK")
+    );
+    assert_eq!(
+        state2.current_link.as_ref().map(|link| link.ssid.as_str()),
+        Some("Test-WIFI-PSK")
+    );
+
+    manager.shutdown().await;
+    let mut saw_shutdown = false;
+    while let Some(event) = subscription.recv().await {
+        if matches!(
+            event.as_deref(),
+            Ok(crate::WifiSubscriptionEvent::ClientShutdown)
+        ) {
+            saw_shutdown = true;
+            break;
+        }
+    }
+    assert!(saw_shutdown, "subscription did not report client shutdown");
+    assert!(subscription.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_manager_remove_and_readd_interface_uses_new_identity: \
+             test binary not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
+
+    let mut config1 = WifiConfig::new(TEST_NIC);
+    config1.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config2 = WifiConfig::new(TEST_NIC2);
+    config2.add_network("Test-WIFI-PSK", Some("12345678"));
+
+    let manager = WifiManager::start(vec![config1]).await.expect("manager");
+    let first = manager.interface(TEST_NIC).expect("first interface");
+    wait_manager_connected(&first, std::time::Duration::from_secs(30)).await;
+
+    let second = manager
+        .add_interface(config2.clone())
+        .await
+        .expect("add second interface");
+    let second_id = second.id();
+    wait_manager_connected(&second, std::time::Duration::from_secs(30)).await;
+
+    manager
+        .remove_interface(second_id)
+        .await
+        .expect("remove second interface");
+    assert!(manager.interface(TEST_NIC2).is_none());
+    assert_eq!(second.current_state().link, LinkStatus::Unavailable);
+    assert_eq!(first.current_state().link, LinkStatus::Connected);
+
+    let replacement = manager
+        .add_interface(config2)
+        .await
+        .expect("re-add second interface");
+    assert_ne!(replacement.id(), second_id);
+    wait_manager_connected(&replacement, std::time::Duration::from_secs(30))
+        .await;
+    assert_eq!(first.current_state().link, LinkStatus::Connected);
+
+    manager.shutdown().await;
+}
+
+/// Control commands travel through the same safe event path as kernel
+/// frames. Updating the desired networks while the worker is connected
+/// must not race or cancel the state machine.
+#[tokio::test]
+async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_manager_set_networks_restarts_without_cancelling_worker: \
+             test binary not running as root"
+        );
+        return;
+    }
+    let _guard = WIFI_LOCK.lock().await;
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let networks = config.networks.clone();
+    let manager = WifiManager::start(vec![config])
+        .await
+        .expect("manager start");
+    let iface = manager.interface(TEST_NIC).expect("interface");
+    wait_manager_connected(&iface, std::time::Duration::from_secs(30)).await;
+
+    let revision = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        iface.set_networks(Vec::new()),
+    )
+    .await
+    .expect("clearing networks timed out")
+    .expect("clear networks");
+    assert_eq!(revision, 1);
+    let mut state = iface.state();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let current = state.borrow_and_update().clone();
+            if current.config_revision == 1
+                && current.link == LinkStatus::Disconnected
+            {
+                break;
+            }
+            state.changed().await.expect("state channel closed");
+        }
+    })
+    .await
+    .expect("interface did not disconnect after clearing networks");
+
+    let revision = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        iface.set_networks(networks),
+    )
+    .await
+    .expect("restoring networks timed out")
+    .expect("restore networks");
+    assert_eq!(revision, 2);
+    wait_manager_connected(&iface, std::time::Duration::from_secs(30)).await;
+
+    manager.shutdown().await;
 }
 
 /// A wrong WPA2-PSK passphrase must surface as an explicit

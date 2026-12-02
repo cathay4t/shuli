@@ -73,7 +73,7 @@ impl WifiIface {
         self.link.assoc_wpa_ie = extract_rsn_from_ies(&ie).unwrap_or_default();
 
         let builder = Nl80211Connect::new(self.core.nl.if_index)
-            .ssid(&self.link.network.ssid)
+            .ssid(self.link.network.ssid.as_str())
             .mac(self.link.bss_info.bssid)
             .frequency(self.link.bss_info.freq_mhz)
             .auth_type(Nl80211AuthType::OpenSystem)
