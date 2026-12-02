@@ -1114,6 +1114,24 @@ fn status_metric(status: &str, name: &str) -> u64 {
         .unwrap_or(0)
 }
 
+fn wait_for_ap_metric(name: &str, minimum: u64) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let status = control_request(test_path("apd.sock").as_path(), "status")
+            .expect("AP status");
+        let value = status_metric(&status, name);
+        if value >= minimum {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{name} did not reach {minimum}: {status}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Drive the client until the first host scan is reported as in flight.
 ///
 /// A freshly provisioned hwsim radio can transiently reject the first scan
@@ -1562,6 +1580,7 @@ async fn wifi_client_ap_mac_deny_list() {
         !String::from_utf8_lossy(&link.stdout).contains("Connected to"),
         "station in the deny list connected"
     );
+    wait_for_ap_metric("acl_rejections", 1);
     client.shutdown().await;
     let _ = std::fs::remove_file(path);
 }
@@ -1776,6 +1795,7 @@ async fn wifi_client_ap_rejects_station_over_limit() {
         !link.contains("Connected to"),
         "second station unexpectedly connected:\n{link}"
     );
+    wait_for_ap_metric("max_num_sta_rejections", 1);
     let log = std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
     assert!(
         log.contains("rejecting authentication") && log.contains("status=17"),

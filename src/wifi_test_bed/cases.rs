@@ -781,7 +781,6 @@ fn acl_deny() -> Case {
     case.bsses[0].ssid = "Shuli-TB-ACL-Deny".to_string();
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].mac_acl = Some("deny");
-    case.station.expect_rejection = true;
     case
 }
 
@@ -790,7 +789,6 @@ fn max_num_sta() -> Case {
     case.bsses[0].ssid = "Shuli-TB-Max-Sta".to_string();
     case.station.ssid = case.bsses[0].ssid.clone();
     case.bsses[0].max_num_sta = 0;
-    case.station.expect_rejection = true;
     case
 }
 
@@ -1605,7 +1603,15 @@ mod tests {
             .expect("select max station case")
             .remove(0);
         assert_eq!(max_sta.bsses[0].max_num_sta, 0);
-        assert!(max_sta.station.expect_rejection);
+        assert!(
+            !max_sta.station.expect_rejection,
+            "MT7921U reports an MLME timeout instead of the AP status"
+        );
+
+        let listen_interval = selected(&["max-listen-interval".to_string()])
+            .expect("select listen interval case")
+            .remove(0);
+        assert!(listen_interval.station.expect_rejection);
 
         let inactivity = selected(&["ap-inactivity".to_string()])
             .expect("select inactivity case")

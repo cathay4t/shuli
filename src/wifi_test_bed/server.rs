@@ -278,6 +278,7 @@ async fn run_case(
         .map_err(|error| format!("failed to send run command: {error}"))?;
 
     let wait = Duration::from_secs(options.timeout_secs);
+    let ap_rejection_metric = expected_ap_rejection_metric(case);
     if case.station.expect_rejection {
         if let Err(error) = wait_for_state(
             connection,
@@ -292,20 +293,18 @@ async fn run_case(
             platform::prepare_interface(interface, false)?;
             return Err(error);
         }
+    }
+    if let Some(metric) = ap_rejection_metric
+        && let Err(error) = wait_for_ap_metric(&socket, metric, 1).await
+    {
         stop_case(connection, &socket, daemon_task).await;
         platform::prepare_interface(interface, false)?;
-        let detail = if case.bsses.iter().any(|bss| bss.max_num_sta == 0) {
-            "maximum station count rejected the station"
-        } else if case
-            .bsses
-            .iter()
-            .any(|bss| bss.max_listen_interval < u16::MAX)
-        {
-            "listen interval rejected the station"
-        } else {
-            "MAC policy rejected the station"
-        };
-        return Ok(detail.to_string());
+        return Err(error);
+    }
+    if case.station.expect_rejection || ap_rejection_metric.is_some() {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Ok(rejection_detail(case).to_string());
     }
     let data_ready =
         wait_for_state(connection, case.name, "data_ready", wait, &events_path)
@@ -606,6 +605,30 @@ fn status_counter(status: &str, name: &str) -> u64 {
         .unwrap_or(0)
 }
 
+fn expected_ap_rejection_metric(case: &Case) -> Option<&'static str> {
+    if case.bsses.iter().any(|bss| bss.max_num_sta == 0) {
+        Some("max_num_sta_rejections")
+    } else if case.bsses.iter().any(|bss| bss.mac_acl == Some("deny")) {
+        Some("acl_rejections")
+    } else {
+        None
+    }
+}
+
+fn rejection_detail(case: &Case) -> &'static str {
+    if case.bsses.iter().any(|bss| bss.max_num_sta == 0) {
+        "maximum station count rejected the station"
+    } else if case
+        .bsses
+        .iter()
+        .any(|bss| bss.max_listen_interval < u16::MAX)
+    {
+        "listen interval rejected the station"
+    } else {
+        "MAC policy rejected the station"
+    }
+}
+
 async fn wait_for_state(
     connection: &mut Connection,
     case: &str,
@@ -774,4 +797,40 @@ fn write_summary(output_dir: &Path, results: &[Value]) -> Result<(), String> {
         .map_err(|error| format!("failed to serialize summary: {error}"))?;
     std::fs::write(&path, text)
         .map_err(|error| format!("failed to write {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expected_ap_rejection_metric, rejection_detail};
+    use crate::cases;
+
+    fn case(name: &str) -> cases::Case {
+        cases::selected(&[name.to_string()])
+            .expect("select case")
+            .remove(0)
+    }
+
+    #[test]
+    fn driver_hidden_rejections_are_validated_at_the_ap() {
+        let acl = case("acl-deny");
+        assert_eq!(expected_ap_rejection_metric(&acl), Some("acl_rejections"));
+        assert_eq!(rejection_detail(&acl), "MAC policy rejected the station");
+
+        let limit = case("max-num-sta");
+        assert_eq!(
+            expected_ap_rejection_metric(&limit),
+            Some("max_num_sta_rejections")
+        );
+        assert_eq!(
+            rejection_detail(&limit),
+            "maximum station count rejected the station"
+        );
+
+        let listen = case("max-listen-interval");
+        assert_eq!(expected_ap_rejection_metric(&listen), None);
+        assert_eq!(
+            rejection_detail(&listen),
+            "listen interval rejected the station"
+        );
+    }
 }

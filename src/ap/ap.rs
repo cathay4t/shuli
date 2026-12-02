@@ -208,6 +208,7 @@ struct BssRuntime {
     okc_hits: u64,
     pmksa_misses: u64,
     acl_rejections: u64,
+    max_num_sta_rejections: u64,
     acl: acl::MacAcl,
     psk_auth: Option<wpa::PskAuth>,
     psk_file: Option<wpa::PskFile>,
@@ -1521,6 +1522,7 @@ impl ApDaemon {
             self.bss[index].config.max_num_sta,
         );
         if !capacity_available {
+            self.bss[index].max_num_sta_rejections += 1;
             log::warn!(
                 "{}: rejecting authentication from {}: {} stations, status={}",
                 self.bss[index].iface,
@@ -2110,6 +2112,7 @@ impl ApDaemon {
             self.bss[index].config.max_num_sta,
         );
         if !capacity_available {
+            self.bss[index].max_num_sta_rejections += 1;
             log::warn!(
                 "{}: rejecting association from {}: {} stations, status={}",
                 self.bss[index].iface,
@@ -3587,7 +3590,7 @@ impl ApDaemon {
                         "{} ssid={} bssid={} ch={} running={} stations={} \
                          group_rekeys={} ptk_rekeys={} pmksa_entries={} \
                          pmksa_hits={} okc_hits={} pmksa_misses={} \
-                         acl_rejections={}",
+                         acl_rejections={} max_num_sta_rejections={}",
                         bss.iface,
                         bss.config.ssid,
                         format_mac(bss.bssid),
@@ -3601,6 +3604,7 @@ impl ApDaemon {
                         bss.okc_hits,
                         bss.pmksa_misses,
                         bss.acl_rejections,
+                        bss.max_num_sta_rejections,
                     ));
                 }
                 ok(&lines.join("; "))
@@ -4109,6 +4113,7 @@ async fn prepare_bsses(
             okc_hits: 0,
             pmksa_misses: 0,
             acl_rejections: 0,
+            max_num_sta_rejections: 0,
             acl,
             psk_auth,
             psk_file,
