@@ -827,14 +827,16 @@ impl WifiIface {
                         let info = self.disconnect_info(&raw_msg);
                         if let Ok(event) = Nl80211Event::parse(raw_msg) {
                             match event {
-                                Nl80211Event::Unknown(
-                                    Nl80211Command::SchedScanResults,
-                                ) => {
+                                Nl80211Event::Unknown(message)
+                                    if message.cmd
+                                        == Nl80211Command::SchedScanResults =>
+                                {
                                     self.handle_sched_scan_results().await?;
                                 }
-                                Nl80211Event::Unknown(
-                                    Nl80211Command::SchedScanStopped,
-                                ) => {
+                                Nl80211Event::Unknown(message)
+                                    if message.cmd
+                                        == Nl80211Command::SchedScanStopped =>
+                                {
                                     if self.scan.sched_scan_stop_pending {
                                         // Echo of our own stop request
                                         // (rotation or watchdog fallback);
@@ -1902,7 +1904,7 @@ impl Drop for WifiIface {
         if let Some(task) = self.raw_task.take() {
             task.abort();
         }
-        let mut conn_handle = self.core.nl.conn_handle.clone();
+        let conn_handle = self.core.nl.conn_handle.clone();
         let handle = self.core.nl.handle.clone();
         let if_index = self.core.nl.if_index;
         let sched_scan_active = self.scan.sched_scan_active;

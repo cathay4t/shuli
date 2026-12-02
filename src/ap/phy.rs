@@ -12,10 +12,10 @@ use wl_nl80211::{
     Ieee80211EhtPpeThres, Ieee80211He6GhzCapa, Ieee80211HeMacCapInfo,
     Ieee80211HeMcsNssSupp, Ieee80211HePhyCapInfo, Ieee80211HePpeThreshold,
     Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211VhtCapInfo,
-    Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211BandIftypeAttr, Nl80211BandInfo,
-    Nl80211BandType, Nl80211ChannelWidth, Nl80211Command, Nl80211FrequencyInfo,
-    Nl80211Handle, Nl80211HtWiphyChannelType, Nl80211InterfaceType,
-    Nl80211Survey, Nl80211SurveyInfo,
+    Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211Band, Nl80211BandIftypeAttr,
+    Nl80211BandInfo, Nl80211BandType, Nl80211ChannelWidth, Nl80211Command,
+    Nl80211FrequencyInfo, Nl80211Handle, Nl80211HtWiphyChannelType,
+    Nl80211InterfaceType, Nl80211Survey, Nl80211SurveyInfo,
 };
 
 use crate::{
@@ -556,26 +556,26 @@ pub(crate) async fn select_acs_channel(
         RadioBand::Auto if radio.hw_mode == "a" => Nl80211BandType::Band5GHz,
         RadioBand::Auto => Nl80211BandType::Band2GHz,
     };
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     let mut matching_wiphy = false;
-    let mut bands = Vec::new();
+    let mut bands: Vec<Nl80211Band> = Vec::new();
     while let Some(message) = dump.try_next().await? {
         if message.payload.cmd != Nl80211Command::NewWiphy {
             continue;
         }
         let attrs = &message.payload.attributes;
         if let Some(index) = attrs.iter().find_map(|attr| match attr {
-            Nl80211Attr::Wiphy(index) => Some(*index),
+            Nl80211Attr::Wiphy(index) => Some(index),
             _ => None,
         }) {
-            matching_wiphy = index == wiphy;
+            matching_wiphy = *index == wiphy;
         }
         if !matching_wiphy {
             continue;
         }
         for attr in attrs {
             if let Nl80211Attr::WiphyBands(message_bands) = attr {
-                bands.extend_from_slice(message_bands);
+                bands.extend(message_bands.iter().cloned());
             }
         }
     }
@@ -863,19 +863,19 @@ pub(crate) async fn read_band_capabilities(
     wiphy: u32,
     freq: u32,
 ) -> Result<BandCapabilities, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     let mut matching_wiphy = false;
-    let mut bands = Vec::new();
+    let mut bands: Vec<Nl80211Band> = Vec::new();
     while let Some(message) = dump.try_next().await? {
         if message.payload.cmd != Nl80211Command::NewWiphy {
             continue;
         }
         let attrs = &message.payload.attributes;
         if let Some(index) = attrs.iter().find_map(|attr| match attr {
-            Nl80211Attr::Wiphy(index) => Some(*index),
+            Nl80211Attr::Wiphy(index) => Some(index),
             _ => None,
         }) {
-            matching_wiphy = index == wiphy;
+            matching_wiphy = *index == wiphy;
         }
         if !matching_wiphy {
             continue;
@@ -884,7 +884,7 @@ pub(crate) async fn read_band_capabilities(
             let Nl80211Attr::WiphyBands(message_bands) = attr else {
                 continue;
             };
-            bands.extend_from_slice(message_bands);
+            bands.extend(message_bands.iter().cloned());
         }
     }
     let selected_kind = bands

@@ -337,6 +337,7 @@ fn neighbor_operating_class(
             };
         }
         Nl80211ChannelWidth::Other(_) => return None,
+        _ => return None,
     };
     match (band, width) {
         (NeighborBand::Ghz2, 20) => Some(81),

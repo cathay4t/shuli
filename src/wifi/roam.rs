@@ -511,6 +511,7 @@ impl WifiIface {
                 }
             }
             Nl80211CqmRssiThresholdEvent::Other(_) => {}
+            _ => {}
         }
     }
 
@@ -613,7 +614,7 @@ impl WifiIface {
             Nl80211Attr, Nl80211StationHandle, Nl80211StationInfo,
         };
 
-        let mut station_handle =
+        let station_handle =
             Nl80211StationHandle::new(self.core.nl.handle.clone());
         let mut stream =
             station_handle.dump(self.core.nl.if_index).execute().await;

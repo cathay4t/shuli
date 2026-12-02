@@ -1035,10 +1035,11 @@ impl WifiIface {
                     log::debug!("scan event: {event:?}");
                 }
             }
-            Nl80211Event::ExternalAuth => {
+            Nl80211Event::ExternalAuth(_) => {
                 log::debug!("EXTERNAL_AUTH event (unsupported in this mode)");
             }
-            Nl80211Event::Unknown(cmd) => {
+            Nl80211Event::Unknown(message) => {
+                let cmd = message.cmd;
                 if cmd == Nl80211Command::SchedScanStopped
                     && self.scan.sched_scan_stop_pending
                 {
@@ -1093,7 +1094,7 @@ impl WifiIface {
                         "DEL_STATION event ignored (no reason attached)"
                     );
                 } else {
-                    log::debug!("event: {cmd:?}");
+                    log::debug!("event: {message:?}");
                 }
             }
             // `Nl80211Event` is #[non_exhaustive]; keep future variants
@@ -2895,10 +2896,16 @@ mod tests {
         assert!(!is_authentication_progress(&Nl80211Event::ScanStart));
         assert!(!is_authentication_progress(&Nl80211Event::NewScanResults));
         assert!(!is_authentication_progress(&Nl80211Event::Unknown(
-            Nl80211Command::SchedScanResults
+            Nl80211Message {
+                cmd: Nl80211Command::SchedScanResults,
+                attributes: Vec::new(),
+            }
         )));
         assert!(!is_authentication_progress(&Nl80211Event::Unknown(
-            Nl80211Command::DelStation
+            Nl80211Message {
+                cmd: Nl80211Command::DelStation,
+                attributes: Vec::new(),
+            }
         )));
         // Authentication/4-way progress must still restart the timer.
         assert!(is_authentication_progress(&Nl80211Event::PortAuthorized));

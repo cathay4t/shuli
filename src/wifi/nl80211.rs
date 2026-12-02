@@ -3,7 +3,7 @@
 use futures_util::{TryStream, TryStreamExt};
 use netlink_packet_core::{
     DefaultNla, EthernetProtocol, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage,
-    NetlinkPayload, Parseable,
+    NetlinkPayload,
 };
 use netlink_packet_generic::GenlMessage;
 use wl_nl80211::{
@@ -545,12 +545,7 @@ async fn wiphy_max_scan_count(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<u8, WifiError> {
-    let mut dump = handle
-        .wireless_physic()
-        .get()
-        .wiphy_index(wiphy_idx)
-        .execute()
-        .await;
+    let mut dump = handle.wiphy().get().wiphy_index(wiphy_idx).execute().await;
     while let Some(msg) = dump.try_next().await? {
         for attr in &msg.payload.attributes {
             if let Nl80211Attr::MaxNumScanSsids(n) = attr {

@@ -232,8 +232,9 @@ commands without a target apply to every BSS.
 
 `tools/run_physical_test_bed.sh` runs the two-VM test bed over SSH: the
 AP worker on `dev`, the station on `fed`, and a timestamped log archive
-under `artifacts/`. Override the hosts, interfaces, control address, or
-selected cases with environment variables documented in the script.
+under a unique `/tmp/shuli-wifi-testbed.*` directory. Override the hosts,
+interfaces, control address, selected cases, or artifact paths with
+environment variables documented in the script.
 
 ```sh
 tools/run_physical_test_bed.sh

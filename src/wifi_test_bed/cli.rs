@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    env,
     net::SocketAddr,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -72,9 +71,6 @@ pub(crate) fn parse(
 fn parse_ap(
     mut args: impl Iterator<Item = String>,
 ) -> Result<ApOptions, String> {
-    let repo = env::current_dir().map_err(|error| {
-        format!("cannot determine current directory: {error}")
-    })?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -110,8 +106,10 @@ fn parse_ap(
         ap_max_inactivity: None,
         timeout_secs: 45,
         keep_going: true,
-        output_dir: repo
-            .join(format!(".wifi_test_bed/{timestamp}-{}", std::process::id())),
+        output_dir: PathBuf::from("/tmp").join(format!(
+            "shuli-wifi-testbed-{timestamp}-{}",
+            std::process::id()
+        )),
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -336,6 +334,7 @@ AP options:
   --timeout-secs N          per-case timeout (default: 45)
   --stop-on-failure         stop after the first failed case
   --output-dir PATH         AP-side log directory
+                            (default: /tmp/shuli-wifi-testbed-*)
 
 Station options:
   --connect ADDR            AP control address
@@ -443,5 +442,15 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn default_output_dir_is_under_tmp() {
+        let command = parse(["ap"].into_iter().map(str::to_string))
+            .expect("parse AP defaults");
+        let Command::Ap(options) = command else {
+            panic!("expected AP command");
+        };
+        assert!(options.output_dir.starts_with("/tmp"));
     }
 }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use wl_nl80211::{
     ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT, Ieee80211AkmSuite,
     Ieee80211CipherSuite, Ieee80211ElementBuffer, Ieee80211ElementRsn,
-    Ieee80211RsnCapbilities, Nl80211BssInfo, Nl80211Event,
+    Ieee80211RsnCapabilities, Nl80211BssInfo, Nl80211Event,
     ap_rsne_supports_ext_key_id, ap_rsne_supports_ocv,
     ap_rsnxe_supports_sae_h2e, ap_supports_btm, ap_supports_rm_neighbor_report,
     ie_at, parse_group_mgmt_cipher, parse_mdie,
@@ -257,10 +257,10 @@ fn rsne_mfp_capable(rsne: &[u8]) -> bool {
     }
     Ieee80211ElementRsn::parse(&rsne[2..len + 2])
         .ok()
-        .and_then(|rsn| rsn.rsn_capbilities)
+        .and_then(|rsn| rsn.rsn_capabilities)
         .is_some_and(|capab| {
             capab.intersects(
-                Ieee80211RsnCapbilities::Mfpr | Ieee80211RsnCapbilities::Mfpc,
+                Ieee80211RsnCapabilities::Mfpr | Ieee80211RsnCapabilities::Mfpc,
             )
         })
 }
@@ -1238,7 +1238,7 @@ fn security_from_rsne(body: &[u8]) -> (SecurityType, Option<String>) {
         );
     };
     let mut best = SecurityType::Open;
-    for akm in &rsn.akm_suits {
+    for akm in &rsn.akm_suites {
         let candidate = match akm {
             Ieee80211AkmSuite::FtSae => SecurityType::FtSae,
             Ieee80211AkmSuite::FtSaeGroupDependentHash => {

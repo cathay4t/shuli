@@ -66,12 +66,7 @@ pub(crate) async fn wiphy_mlme_caps(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<WiphyMlmeCaps, WifiError> {
-    let mut dump = handle
-        .wireless_physic()
-        .get()
-        .wiphy_index(wiphy_idx)
-        .execute()
-        .await;
+    let mut dump = handle.wiphy().get().wiphy_index(wiphy_idx).execute().await;
     let mut commands: Option<Vec<Nl80211Command>> = None;
     let mut features: Option<Vec<Nl80211ExtFeature>> = None;
     while let Some(msg) = dump.try_next().await? {
@@ -174,7 +169,7 @@ pub(crate) async fn wiphy_sched_scan_caps(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<WiphySchedScanCaps, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     while let Some(msg) = dump.try_next().await? {
         let mut idx = None;
         let mut max_ssids = 0u8;
@@ -209,7 +204,7 @@ pub(crate) async fn wiphy_wowlan_support(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<Vec<Nl80211WowlanTriggersSupport>, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     while let Some(msg) = dump.try_next().await? {
         let mut idx = None;
         let mut triggers = Vec::new();
@@ -217,7 +212,7 @@ pub(crate) async fn wiphy_wowlan_support(
             match attr {
                 Nl80211Attr::Wiphy(i) => idx = Some(*i),
                 Nl80211Attr::WowlanTriggersSupport(supported) => {
-                    triggers.clone_from(supported)
+                    triggers = supported.clone()
                 }
                 _ => {}
             }

@@ -15,11 +15,12 @@
 #   CASES         comma-separated AP cases (default: all)
 #   TIMEOUT_SECS  per-case timeout (default: 45)
 #   REPO_PATH     shared checkout on both VMs (default: script's repo)
-#   ARTIFACT_DIR  output archive directory (default: REPO_PATH/artifacts)
+#   OUTPUT_DIR    AP-side output directory
+#                 (default: remote temporary directory)
+#   ARTIFACT_DIR  output archive directory (default: temporary directory)
 #   KEEP_GOING    set to 0 to stop after the first failing case
 #
-# The AP worker writes .wifi_test_bed/<timestamp>-<pid>/ under REPO_PATH.
-# On exit this script archives that directory and the AP console log.
+# The AP worker and archive use a unique directory under /tmp by default.
 
 set -euo pipefail
 
@@ -33,12 +34,13 @@ AP_LISTEN=${AP_LISTEN:-192.168.122.2:12384}
 CASES=${CASES:-all}
 TIMEOUT_SECS=${TIMEOUT_SECS:-45}
 KEEP_GOING=${KEEP_GOING:-1}
-ARTIFACT_DIR=${ARTIFACT_DIR:-$REPO_PATH/artifacts}
 RUN_ID=$(date +%Y%m%d-%H%M%S)
-OUTPUT_DIR=${OUTPUT_DIR:-$REPO_PATH/.wifi_test_bed/physical-$RUN_ID}
+LOCAL_TMP_ROOT=$(mktemp -d "/tmp/shuli-wifi-testbed.XXXXXX")
+ARTIFACT_DIR=${ARTIFACT_DIR:-$LOCAL_TMP_ROOT/artifacts-$RUN_ID}
+REMOTE_OUTPUT_DIR=${OUTPUT_DIR:-}
 
 mkdir -p "$ARTIFACT_DIR"
-AP_LOG=$(mktemp "${TMPDIR:-/tmp}/shuli-physical-ap.XXXXXX.log")
+AP_LOG=$(mktemp "/tmp/shuli-physical-ap.XXXXXX.log")
 AP_PID=
 cleanup() {
     if [ -n "$AP_PID" ] && kill -0 "$AP_PID" 2>/dev/null; then
@@ -47,6 +49,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+if [ -z "$REMOTE_OUTPUT_DIR" ]; then
+    REMOTE_OUTPUT_DIR=$(ssh -o BatchMode=yes -o ConnectTimeout=10 \
+        "$AP_HOST" 'mktemp -d /tmp/shuli-wifi-testbed.XXXXXX')
+fi
+
 case_args=()
 if [ "$KEEP_GOING" = "0" ]; then
     case_args+=(--stop-on-failure)
@@ -54,13 +61,14 @@ fi
 
 printf 'AP host:   %s\n' "$AP_HOST"
 printf 'STA host:  %s\n' "$STA_HOST"
-printf 'Output:    %s\n' "$OUTPUT_DIR"
+printf 'AP output: %s\n' "$REMOTE_OUTPUT_DIR"
+printf 'Artifacts: %s\n' "$ARTIFACT_DIR"
 printf 'AP log:    %s\n' "$AP_LOG"
 
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$AP_HOST" \
     "cd '$REPO_PATH' && cargo run --bin wifi_test_bed -- ap \
         --listen '$AP_LISTEN' --iface '$AP_IFACE' --case '$CASES' \
-        --timeout-secs '$TIMEOUT_SECS' --output-dir '$OUTPUT_DIR' \
+        --timeout-secs '$TIMEOUT_SECS' --output-dir '$REMOTE_OUTPUT_DIR' \
         ${case_args[*]}" >"$AP_LOG" 2>&1 &
 AP_PID=$!
 
@@ -94,14 +102,20 @@ if ! wait "$AP_PID"; then
 fi
 AP_PID=
 
-if [ -d "$OUTPUT_DIR" ]; then
-    archive="$ARTIFACT_DIR/physical-$RUN_ID.tar.gz"
-    tar -czf "$archive" \
-        -C "$(dirname "$OUTPUT_DIR")" "$(basename "$OUTPUT_DIR")"
-    cp "$AP_LOG" "$ARTIFACT_DIR/physical-$RUN_ID-ap-console.log"
-    printf 'Collected %s\n' "$archive"
+archive="$ARTIFACT_DIR/physical-$RUN_ID.tar.gz"
+if ssh -o BatchMode=yes -o ConnectTimeout=10 "$AP_HOST" \
+    "test -d '$REMOTE_OUTPUT_DIR'"; then
+    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$AP_HOST" \
+        "tar -czf - -C '$(dirname "$REMOTE_OUTPUT_DIR")' \
+            '$(basename "$REMOTE_OUTPUT_DIR")'" >"$archive"; then
+        cp "$AP_LOG" "$ARTIFACT_DIR/physical-$RUN_ID-ap-console.log"
+        printf 'Collected %s\n' "$archive"
+    else
+        echo "Failed to archive AP output: $REMOTE_OUTPUT_DIR" >&2
+        ap_status=1
+    fi
 else
-    echo "AP output directory was not created: $OUTPUT_DIR" >&2
+    echo "AP output directory was not created: $REMOTE_OUTPUT_DIR" >&2
     ap_status=1
 fi
 

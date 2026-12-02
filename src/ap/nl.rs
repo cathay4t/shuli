@@ -283,7 +283,7 @@ async fn dfs_channel_available(
     handle: &mut Nl80211Handle,
     freq: u32,
 ) -> Result<bool, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     while let Some(message) = dump.try_next().await? {
         if message.payload.cmd != Nl80211Command::NewWiphy {
             continue;
@@ -537,7 +537,7 @@ pub(crate) async fn resolve_wiphy(
     handle: &mut Nl80211Handle,
     name: &str,
 ) -> Result<u32, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     while let Some(msg) = dump.try_next().await? {
         if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
             continue;
@@ -552,7 +552,7 @@ pub(crate) async fn resolve_wiphy(
         return attrs
             .iter()
             .find_map(|a| match a {
-                Nl80211Attr::Wiphy(i) => Some(*i),
+                Nl80211Attr::Wiphy(i) => Some(i),
                 _ => None,
             })
             .ok_or_else(|| {
@@ -560,7 +560,8 @@ pub(crate) async fn resolve_wiphy(
                     ErrorKind::Nl80211,
                     format!("wiphy {name} has no index"),
                 )
-            });
+            })
+            .copied();
     }
     Err(WifiError::new(
         ErrorKind::InterfaceNotFound,
@@ -584,19 +585,14 @@ pub(crate) async fn resolve_radio_wiphy(
         )
     })?;
     let if_index = if_index(iface)?;
-    let mut dump = handle
-        .wireless_physic()
-        .get()
-        .if_index(if_index)
-        .execute()
-        .await;
+    let mut dump = handle.wiphy().get().if_index(if_index).execute().await;
     while let Some(msg) = dump.try_next().await? {
         if let Some(wiphy) = msg.payload.attributes.iter().find_map(|a| match a
         {
-            Nl80211Attr::Wiphy(i) => Some(*i),
+            Nl80211Attr::Wiphy(i) => Some(i),
             _ => None,
         }) {
-            return Ok(wiphy);
+            return Ok(*wiphy);
         }
     }
     Err(WifiError::new(
@@ -610,17 +606,17 @@ pub(crate) async fn wiphy_supports_ap_uapsd(
     handle: &mut Nl80211Handle,
     wiphy: u32,
 ) -> Result<bool, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     while let Some(msg) = dump.try_next().await? {
         if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
             continue;
         }
         let attrs = &msg.payload.attributes;
         let index = attrs.iter().find_map(|attr| match attr {
-            Nl80211Attr::Wiphy(index) => Some(*index),
+            Nl80211Attr::Wiphy(index) => Some(index),
             _ => None,
         });
-        if index == Some(wiphy) {
+        if index == Some(&wiphy) {
             return Ok(attrs
                 .iter()
                 .any(|attr| matches!(attr, Nl80211Attr::SupportApUapsd)));
@@ -637,17 +633,17 @@ pub(crate) async fn wiphy_supports_inactivity_timer(
     handle: &mut Nl80211Handle,
     wiphy: u32,
 ) -> Result<bool, WifiError> {
-    let mut dump = handle.wireless_physic().get().execute().await;
+    let mut dump = handle.wiphy().get().execute().await;
     while let Some(msg) = dump.try_next().await? {
         if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
             continue;
         }
         let attrs = &msg.payload.attributes;
         let index = attrs.iter().find_map(|attr| match attr {
-            Nl80211Attr::Wiphy(index) => Some(*index),
+            Nl80211Attr::Wiphy(index) => Some(index),
             _ => None,
         });
-        if index == Some(wiphy) {
+        if index == Some(&wiphy) {
             return Ok(attrs.iter().any(|attr| {
                 matches!(
                     attr,
