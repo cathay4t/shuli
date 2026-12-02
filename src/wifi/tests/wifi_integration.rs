@@ -3,19 +3,18 @@
 //! Integration tests for [`WifiClient::run()`] against real
 //! mac80211_hwsim radios and the native `shuli-apd` access point.
 //!
-//! These tests are fully self-contained: [`WifiTestEnv::setup_ap`] provisions
-//! the virtual radios (`modprobe mac80211_hwsim radios=2`, or 3 via
-//! `setup_ap_with_radios`), moves one radio
-//! into a dedicated network namespace, starts `shuli-apd` there, and [`Drop`]
-//! tears everything down again afterwards (AP daemon, netns, module). No
-//! manual environment preparation is needed.
+//! These tests are fully self-contained. The first test creates three virtual
+//! radios once, moves the AP radios into a dedicated network namespace, and
+//! starts `shuli-apd` per test. [`Drop`] tears down the AP daemon and resets
+//! the interfaces, while the shared radio fixture is removed when the test
+//! process exits. No manual environment preparation is needed.
 //!
 //! They require root (they touch the kernel wifi stack) and are skipped
 //! with a message when the test binary is not running as root. They run
 //! as root automatically: `.cargo/config.toml` sets the test runner to
-//! `sudo`, so plain `cargo test --workspace` is enough. A process-level
-//! [`Mutex`] serialises all tests that touch the shared hwsim hardware
-//! (same pattern as iproute-rs wwan tests).
+//! `sudo` and `RUST_TEST_THREADS=1`, so plain `cargo test --workspace`
+//! runs the hardware tests serially. The radios themselves are created
+//! exactly once per test process.
 //!
 //! A stray wifi daemon on the node (wpa_supplicant, NetworkManager, iwd)
 //! will grab the fresh hwsim radios, run its own scans / connect them, and
@@ -29,7 +28,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Once},
 };
 
 use genetlink::RawGenlMessage;
@@ -42,15 +41,14 @@ use shuli_ap::{
     Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe, SecurityConfig,
     SecurityMode,
 };
-use tokio::sync::Mutex;
 use wl_nl80211::{
     Ieee80211EapolKeyFrame, Ieee80211ReasonCode, Ieee80211StatusCode,
     Nl80211Attr, Nl80211Command, Nl80211Message,
 };
 
 use crate::{
-    ErrorKind, LinkStatus, SecurityType, WifiClient as WifiManager, WifiConfig,
-    WifiInterface,
+    ErrorKind, KnownBss, LinkStatus, SecurityType, WifiClient as WifiManager,
+    WifiConfig, WifiInterface,
     client::{
         ASSOC_COMEBACK_FALLBACK_MS, ControlPortMode, FastReconnect, MlmeMode,
         RETRY_BACKOFF_INIT_SEC, WifiDriver as WifiClient, WifiEvent,
@@ -60,8 +58,6 @@ use crate::{
     crypto::handshake4::MicAlg,
     pmksa::PmksaEntry,
 };
-
-static WIFI_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn map_to_rawgenlmsg(
     msg: NetlinkMessage<GenlMessage<Nl80211Message>>,
@@ -95,7 +91,8 @@ fn force_fullmac(config: &mut WifiConfig, control_port: ControlPortMode) {
 /// failing test. Full nl80211 tracing drowns useful output otherwise.
 pub fn init_logger() {
     let _ = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
+        env_logger::Env::default()
+            .default_filter_or("shuli_wifi=info,netlink_proto=error"),
     )
     .try_init();
 }
@@ -114,7 +111,7 @@ struct TestNs(LazyLock<String>);
 
 impl std::fmt::Display for TestNs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.0.as_str().fmt(f)
     }
 }
 
@@ -135,6 +132,12 @@ impl TestNs {
 static TEST_NS: TestNs = TestNs(LazyLock::new(|| {
     format!("shuli-test-{}", std::process::id())
 }));
+static HWSIM_NS_DELETE: LazyLock<std::ffi::CString> = LazyLock::new(|| {
+    std::ffi::CString::new(format!(
+        "timeout -k 1s 5s ip netns del {TEST_NS} >/dev/null 2>&1"
+    ))
+    .expect("namespace cleanup command")
+});
 
 fn test_dir() -> PathBuf {
     static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -153,6 +156,146 @@ fn test_path(name: &str) -> PathBuf {
 }
 const AP_IP: &str = "192.0.2.1";
 const AP_IP2: &str = "192.0.2.2";
+const OKC_PRIMARY_HOST_IP: &str = "192.0.2.100";
+const OKC_SECONDARY_AP_IP: &str = "198.51.100.1";
+const OKC_SECONDARY_HOST_IP: &str = "198.51.100.100";
+const OKC_PRIMARY_BSSID: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
+const OKC_SECONDARY_BSSID: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x03, 0x00];
+
+#[derive(Clone, Copy)]
+enum AuxMode {
+    Down,
+    Station,
+    Ap,
+}
+
+/// The shared hwsim radios are created exactly once for the whole test
+/// process. `RUST_TEST_THREADS=1` ensures this fixture is manipulated
+/// serially.
+struct HwsimFixture {
+    sta_phy: String,
+    ap_phy: String,
+    aux_phy: String,
+    original_country: Option<String>,
+}
+
+static HWSIM_FIXTURE: LazyLock<HwsimFixture> =
+    LazyLock::new(HwsimFixture::create);
+
+fn hwsim_fixture() -> &'static HwsimFixture {
+    &HWSIM_FIXTURE
+}
+
+impl HwsimFixture {
+    fn create() -> Self {
+        assert_eq!(
+            std::env::var("RUST_TEST_THREADS").as_deref(),
+            Ok("1"),
+            "hwsim tests must run through Cargo with the serial test runner"
+        );
+        register_hwsim_cleanup();
+        let original_country = host_regulatory_country();
+        reset_hwsim();
+        sh_ok(&format!("ip netns add {TEST_NS}"));
+        sh_ok("modprobe mac80211_hwsim radios=3");
+
+        let nic0 = wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0");
+        let nic1 = wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1");
+        let nic2 = wait_for_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2");
+        let sta_phy = get_phy_id(&nic0);
+        let ap_phy = get_phy_id(&nic1);
+        let aux_phy = get_phy_id(&nic2);
+
+        rename_link(&nic0, TEST_NIC);
+        rename_link(&nic1, AP_NIC);
+        rename_link(&nic2, TEST_NIC2);
+        sh_ok(&format!("iw phy#{ap_phy} set netns name {TEST_NS}"));
+
+        Self {
+            sta_phy,
+            ap_phy,
+            aux_phy,
+            original_country,
+        }
+    }
+
+    fn prepare(&self, aux_mode: AuxMode) {
+        restore_host_regulatory_country(self.original_country.as_deref());
+        sh_allow_fail(&format!("ip netns exec {TEST_NS} ip link del shulibr0"));
+
+        self.reset_default_link(TEST_NIC, HWSIM0_PERM_MAC, &self.sta_phy);
+        self.reset_namespaced_link(AP_NIC, HWSIM1_PERM_MAC, &self.ap_phy);
+        sh_ok(&format!(
+            "ip netns exec {TEST_NS} ip addr add {AP_IP}/24 dev {AP_NIC}"
+        ));
+
+        match aux_mode {
+            AuxMode::Down => {
+                self.prepare_aux_station(false);
+            }
+            AuxMode::Station => {
+                self.prepare_aux_station(true);
+            }
+            AuxMode::Ap => {
+                self.prepare_aux_ap();
+            }
+        }
+    }
+
+    fn cleanup(&self, aux_mode: AuxMode) {
+        sh_allow_fail(&format!("ip netns exec {TEST_NS} ip link del shulibr0"));
+        stop_link(None, TEST_NIC);
+        stop_link(Some(TEST_NS.as_str()), AP_NIC);
+        if !matches!(aux_mode, AuxMode::Ap) {
+            stop_link(None, TEST_NIC2);
+        }
+    }
+
+    fn reset_default_link(&self, name: &str, mac: &str, phy: &str) {
+        recreate_link(None, name, mac, phy, true);
+    }
+
+    fn reset_namespaced_link(&self, name: &str, mac: &str, phy: &str) {
+        recreate_link(Some(TEST_NS.as_str()), name, mac, phy, true);
+    }
+
+    fn prepare_aux_station(&self, up: bool) {
+        self.move_phy_to_default(&self.aux_phy);
+        recreate_link(None, TEST_NIC2, HWSIM2_PERM_MAC, &self.aux_phy, up);
+    }
+
+    fn prepare_aux_ap(&self) {
+        self.move_phy_to_namespace(&self.aux_phy, &TEST_NS);
+        recreate_link(
+            Some(TEST_NS.as_str()),
+            AP_NIC2,
+            HWSIM2_PERM_MAC,
+            &self.aux_phy,
+            true,
+        );
+        sh_ok(&format!(
+            "ip netns exec {TEST_NS} ip addr add {AP_IP2}/24 dev {AP_NIC2}"
+        ));
+    }
+
+    fn move_phy_to_default(&self, phy: &str) {
+        if wireless_interface_on_phy(None, phy).is_some() {
+            return;
+        }
+        sh_ok(&format!(
+            "ip netns exec {TEST_NS} iw phy phy{phy} set netns 1"
+        ));
+        wait_for_phy_interface(None, phy);
+    }
+
+    fn move_phy_to_namespace(&self, phy: &str, netns: &str) {
+        if wireless_interface_on_phy(Some(netns), phy).is_some() {
+            return;
+        }
+        sh_ok(&format!("iw phy phy{phy} set netns name {netns}"));
+        wait_for_phy_interface(Some(netns), phy);
+    }
+}
 
 struct WifiTestEnv {
     apd_child: Option<Child>,
@@ -162,7 +305,7 @@ struct WifiTestEnv {
 }
 
 impl WifiTestEnv {
-    /// Provision hwsim radios + netns + NICs, but do NOT start the AP,
+    /// Reset the shared hwsim fixture, but do NOT start the AP,
     /// so the client's background scan can be observed while no AP is on
     /// air. Start the AP later with [`start_apd`](Self::start_apd).
     fn provision() -> Self {
@@ -174,77 +317,55 @@ impl WifiTestEnv {
             (2..=3).contains(&radios),
             "WifiTestEnv supports 2 or 3 hwsim radios, got {radios}"
         );
-        let original_country = host_regulatory_country();
-        // Pre-clean leftovers from a previous crashed run.
-        reset_hwsim();
+        Self::provision_with_aux(if radios >= 3 {
+            AuxMode::Station
+        } else {
+            AuxMode::Down
+        })
+    }
 
-        sh_ok(&format!("ip netns add {TEST_NS}"));
-        sh_ok(&format!("modprobe mac80211_hwsim radios={radios}"));
-        std::thread::sleep(std::time::Duration::from_secs(2));
-
-        let nic0 = wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0");
-        let nic1 = wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1");
-        if nic0 != TEST_NIC {
-            sh_ok(&format!("ip link set {nic0} name {TEST_NIC}"));
-        }
-        if nic1 != AP_NIC {
-            sh_ok(&format!("ip link set {nic1} name {AP_NIC}"));
-        }
-        if radios >= 3 {
-            let nic2 =
-                wait_for_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2");
-            if nic2 != TEST_NIC2 {
-                sh_ok(&format!("ip link set {nic2} name {TEST_NIC2}"));
-            }
-        }
-
-        let phy = get_phy_id(AP_NIC);
-        sh_ok(&format!("iw phy#{phy} set netns name {TEST_NS}"));
-        sh_ok(&format!("ip link set {TEST_NIC} up"));
-        sh_ok(&format!("ip netns exec {TEST_NS} ip link set {AP_NIC} up"));
-        sh_ok(&format!(
-            "ip netns exec {TEST_NS} ip addr add {AP_IP}/24 dev {AP_NIC}"
-        ));
+    fn provision_with_aux(aux_mode: AuxMode) -> Self {
+        let fixture = hwsim_fixture();
+        fixture.prepare(aux_mode);
 
         Self {
             apd_child: None,
             apd_socket: None,
             apd_config: None,
-            original_country,
+            original_country: fixture.original_country.clone(),
         }
     }
 
-    /// Provision the radios/netns and start `shuli-apd` with `config`.
+    /// Reset the shared radios/netns and start `shuli-apd` with `config`.
     fn setup_ap(config: ApConfig) -> Self {
         Self::setup_ap_with_radios(config, 2)
     }
 
     /// Like [`setup_ap`](Self::setup_ap) with a configurable radio count.
     fn setup_ap_with_radios(mut config: ApConfig, radios: u32) -> Self {
-        let ssid = config.radios[0].bss[0].ssid.clone();
         let mut env = Self::provision_with_radios(radios);
         env.start_apd(&mut config);
         if radios >= 3 {
             sh_ok(&format!("ip link set {TEST_NIC2} up"));
-            wait_for_ssid_on(TEST_NIC2, &ssid);
         }
+        env
+    }
+
+    fn setup_two_ap(mut config: ApConfig) -> Self {
+        let mut env = Self::provision_with_aux(AuxMode::Ap);
+        env.start_apd(&mut config);
         env
     }
 
     /// Start the native AP daemon with `config` in the test netns.
     fn start_apd(&mut self, config: &mut ApConfig) {
-        self.start_apd_with_options(
-            config,
-            std::time::Duration::from_secs(10),
-            true,
-        );
+        self.start_apd_with_options(config, std::time::Duration::from_secs(10));
     }
 
     fn start_apd_with_options(
         &mut self,
         config: &mut ApConfig,
         startup_timeout: std::time::Duration,
-        wait_for_visibility: bool,
     ) {
         let socket = test_path("apd.sock");
         let config_path = test_path("apd.yml");
@@ -290,29 +411,9 @@ impl WifiTestEnv {
         self.apd_socket = Some(socket.clone());
         self.apd_config = Some(config_path.clone());
 
-        let ssids: Vec<String> = config
-            .radios
-            .iter()
-            .flat_map(|radio| {
-                radio
-                    .bss
-                    .iter()
-                    .filter(|bss| {
-                        bss.ignore_broadcast_ssid
-                            == IgnoreBroadcastSsid::Visible
-                            && !bss.hidden
-                    })
-                    .map(|bss| bss.ssid.clone())
-            })
-            .collect();
         let deadline = std::time::Instant::now() + startup_timeout;
         while std::time::Instant::now() < deadline {
             if control_request(&socket, "status").is_ok() {
-                if wait_for_visibility {
-                    for ssid in &ssids {
-                        wait_for_ssid(ssid);
-                    }
-                }
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -326,8 +427,7 @@ impl WifiTestEnv {
 impl Drop for WifiTestEnv {
     fn drop(&mut self) {
         if let Some(ref mut child) = self.apd_child {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child(child);
         }
         if let Some(ref path) = self.apd_socket {
             let _ = std::fs::remove_file(path);
@@ -335,7 +435,7 @@ impl Drop for WifiTestEnv {
         if let Some(ref path) = self.apd_config {
             let _ = std::fs::remove_file(path);
         }
-        cleanup_hwsim();
+        hwsim_fixture().cleanup(AuxMode::Down);
         restore_host_regulatory_country(self.original_country.as_deref());
     }
 }
@@ -439,28 +539,6 @@ fn ap_cli(args: &str) {
     ));
 }
 
-/// Wait until the AP's SSID is visible in a scan from `iface`.
-fn wait_for_ssid_on(iface: &str, ssid: &str) {
-    for _ in 0..20 {
-        let output = Command::new("bash")
-            .arg("-c")
-            .arg(format!("iw dev {iface} scan | grep -q 'SSID: {ssid}'"))
-            .output()
-            .expect("scan for AP");
-        if output.status.success() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    let log = std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
-    panic!("AP SSID {ssid} never appeared in a scan on {iface}:\n{log}");
-}
-
-/// Wait until the AP's SSID is visible in a scan from the STA radio.
-fn wait_for_ssid(ssid: &str) {
-    wait_for_ssid_on(TEST_NIC, ssid);
-}
-
 /// Synchronously send one control command to the AP daemon.
 fn control_request(
     socket: &std::path::Path,
@@ -468,6 +546,8 @@ fn control_request(
 ) -> Result<String, std::io::Error> {
     use std::io::{BufRead, BufReader, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
     stream.write_all(command.as_bytes())?;
     stream.write_all(b"\n")?;
     let mut response = String::new();
@@ -928,10 +1008,9 @@ fn okc_ap_config() -> ApConfig {
         .with_bss_transition()
         .with_rrm_neighbor_report();
     primary.security.okc = true;
-    let mut secondary =
-        psk_bss("Test-WIFI-OKC", Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]))
-            .with_bss_transition()
-            .with_rrm_neighbor_report();
+    let mut secondary = psk_bss("Test-WIFI-OKC", Some(OKC_SECONDARY_BSSID))
+        .with_bss_transition()
+        .with_rrm_neighbor_report();
     secondary.security.okc = true;
     ApConfig {
         control_socket: None,
@@ -960,8 +1039,9 @@ fn tkip_ap_config() -> ApConfig {
 }
 
 /// Run [`WifiClient::run()`] in a loop until a connected state is
-/// reached or `max_iters` is exhausted. Each call is bounded so a
-/// client stuck waiting for events fails the test instead of hanging.
+/// reached, `max_iters` is exhausted, or the 60-second test deadline
+/// expires. Each call is bounded so a client stuck waiting for events
+/// fails the test instead of hanging.
 async fn run_until_connected(
     client: &mut WifiClient,
     max_iters: u32,
@@ -989,6 +1069,28 @@ async fn wait_manager_connected(
     .expect("manager interface did not connect")
 }
 
+async fn shutdown_client(client: &mut WifiClient) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), client.shutdown())
+        .await
+        .expect("client shutdown timed out");
+}
+
+async fn shutdown_manager(manager: WifiManager) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), manager.shutdown())
+        .await
+        .expect("manager shutdown timed out");
+}
+
+async fn run_bounded(
+    client: &mut WifiClient,
+    timeout: std::time::Duration,
+    context: &str,
+) -> Result<WifiIfaceState, crate::WifiError> {
+    tokio::time::timeout(timeout, client.run())
+        .await
+        .unwrap_or_else(|_| panic!("{context} timed out after {timeout:?}"))
+}
+
 /// Like [`run_until_connected`], but also reports whether a host scan
 /// was observed on the way. The reconnect tests use this to prove the
 /// recovery path scans for an alternative BSS or configured SSID
@@ -999,9 +1101,19 @@ async fn run_until_connected_recording_scan(
     max_iters: u32,
 ) -> Result<(WifiState, bool), crate::WifiError> {
     let mut saw_scan = false;
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     for _ in 0..max_iters {
+        let remaining =
+            deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(crate::WifiError::new(
+                crate::ErrorKind::ConnectFailed,
+                "did not reach connected state within 60 s",
+            ));
+        }
         let step = tokio::time::timeout(
-            std::time::Duration::from_secs(20),
+            remaining.min(std::time::Duration::from_secs(20)),
             client.run(),
         )
         .await;
@@ -1108,10 +1220,10 @@ async fn run_until_pmksa_expiry(client: &mut WifiClient) {
 fn status_metric(status: &str, name: &str) -> u64 {
     status
         .split_whitespace()
-        .find_map(|field| field.strip_prefix(name))
-        .and_then(|value| value.strip_prefix('='))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0)
+        .filter_map(|field| field.strip_prefix(name))
+        .filter_map(|value| value.strip_prefix('='))
+        .filter_map(|value| value.parse::<u64>().ok())
+        .sum()
 }
 
 fn wait_for_ap_metric(name: &str, minimum: u64) {
@@ -1132,6 +1244,66 @@ fn wait_for_ap_metric(name: &str, minimum: u64) {
     }
 }
 
+fn wait_for_ap_log(needles: &[&str]) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let log =
+            std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
+        if needles.iter().all(|needle| log.contains(needle)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "AP log did not contain {needles:?}:\n{log}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn wait_for_bssid_scan(iface: &str, frequency_mhz: u32, bssid: [u8; 6]) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let bssid = bssid
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    loop {
+        let frequency = frequency_mhz.to_string();
+        let output = Command::new("timeout")
+            .args([
+                "-k",
+                "1s",
+                "5s",
+                "iw",
+                "dev",
+                iface,
+                "scan",
+                "freq",
+                frequency.as_str(),
+            ])
+            .output()
+            .expect("scan idle check");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() && stdout.contains(&format!("BSS {bssid}")) {
+            return;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            assert!(
+                stderr.contains("busy") || stderr.contains("(-16)"),
+                "scan readiness check failed on {iface}: {stderr}"
+            );
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "BSSID {bssid} did not appear in a scan on {iface}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Drive the client until the first host scan is reported as in flight.
 ///
 /// A freshly provisioned hwsim radio can transiently reject the first scan
@@ -1143,14 +1315,20 @@ async fn run_until_scan_started(
     max_retries: u32,
 ) -> WifiState {
     for _ in 0..max_retries {
-        match client.run().await {
-            Ok(iface_state) if iface_state.state == WifiState::Scanning => {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client.run(),
+        )
+        .await
+        {
+            Ok(Ok(iface_state)) if iface_state.state == WifiState::Scanning => {
                 return iface_state.state;
             }
-            Ok(_) => {}
-            Err(e) => {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
                 log::warn!("first scan failed, retrying: {e}");
             }
+            Err(_) => panic!("client.run() made no progress within 20 s"),
         }
     }
     panic!("client did not enter Scanning state");
@@ -1160,13 +1338,19 @@ async fn run_until_scan_started(
 /// FullMAC tests to prove the 4-way keys were installed and
 /// `SET_STATION` authorized the port.
 fn ping_ap_via(iface: &str) {
-    sh_ok(&format!("ip addr add 192.0.2.100/24 dev {iface}"));
+    ping_via(iface, OKC_PRIMARY_HOST_IP, AP_IP);
+}
+
+fn ping_via(iface: &str, host_ip: &str, target_ip: &str) {
+    sh_ok(&format!("ip addr add {host_ip}/24 dev {iface}"));
     let mut ponged = false;
     let mut last_err = String::new();
     for _ in 0..5 {
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!("ping -I {iface} -c 1 -W 1 192.0.2.1"))
+        let out = Command::new("timeout")
+            .args([
+                "-k", "1s", "3s", "ping", "-I", iface, "-c", "1", "-W", "1",
+                target_ip,
+            ])
             .output()
             .expect("spawn ping");
         if out.status.success() {
@@ -1180,7 +1364,7 @@ fn ping_ap_via(iface: &str) {
         );
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    sh_allow_fail(&format!("ip addr del 192.0.2.100/24 dev {iface}"));
+    sh_allow_fail(&format!("ip addr del {host_ip}/24 dev {iface}"));
     assert!(
         ponged,
         "ICMP echo through the {iface} data path never succeeded:\n{last_err}"
@@ -1194,14 +1378,14 @@ async fn drain_pending_events(client: &mut WifiClient) {
     let mut idle = 0;
     while idle < 2 {
         let step = tokio::time::timeout(
-            std::time::Duration::from_millis(400),
+            std::time::Duration::from_millis(250),
             client.run(),
         )
         .await;
         match step {
             Ok(Ok(_)) => idle = 0,
             Ok(Err(e)) => panic!("client error while draining events: {e}"),
-            Err(_) => idle += 1, // 400 ms without an event
+            Err(_) => idle += 1, // 250 ms without an event
         }
     }
 }
@@ -1217,7 +1401,6 @@ async fn wifi_client_open_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1229,7 +1412,7 @@ async fn wifi_client_open_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1243,7 +1426,6 @@ async fn wifi_client_ht40_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ht40_ap_config());
     let ap_info = Command::new("ip")
         .args([
@@ -1290,7 +1472,7 @@ async fn wifi_client_ht40_connect() {
         output.contains("width: 40 MHz"),
         "the station did not negotiate HT40:\n{output}"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1304,7 +1486,6 @@ async fn wifi_client_acs_selects_a_usable_channel() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(acs_5ghz_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1316,7 +1497,7 @@ async fn wifi_client_acs_selects_a_usable_channel() {
         .expect("connected BSS metadata");
     assert_eq!(info.freq_mhz, 5180);
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1330,7 +1511,6 @@ async fn wifi_client_vht80_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(vht80_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1356,7 +1536,7 @@ async fn wifi_client_vht80_connect() {
         output.contains("width: 80 MHz"),
         "the station did not negotiate VHT80:\n{output}"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1370,7 +1550,6 @@ async fn wifi_client_he80_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(he80_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1396,7 +1575,7 @@ async fn wifi_client_he80_connect() {
         output.contains("width: 80 MHz"),
         "the station did not negotiate HE80:\n{output}"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1410,7 +1589,6 @@ async fn wifi_client_eht80_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(eht80_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1423,7 +1601,7 @@ async fn wifi_client_eht80_connect() {
         .expect("connected BSS metadata");
     assert!(info.ht && info.vht && info.he && info.eht);
     assert_eq!(info.channel_width_mhz, 80);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1437,7 +1615,6 @@ async fn wifi_client_ap_bridge_attachment() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(bridge_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1467,7 +1644,7 @@ async fn wifi_client_ap_bridge_attachment() {
         "AP interface is not attached to the bridge:\n{output}"
     );
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1481,7 +1658,6 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap_with_radios(isolated_ap_config(), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1506,7 +1682,7 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
         String::from_utf8_lossy(&station_to_station.stdout),
         String::from_utf8_lossy(&station_to_station.stderr)
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1520,7 +1696,6 @@ async fn wifi_client_ap_mac_allow_list() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let path = test_path("accept_macs");
     std::fs::write(&path, format!("{HWSIM0_PERM_MAC}\n"))
         .expect("write accept list");
@@ -1533,7 +1708,7 @@ async fn wifi_client_ap_mac_allow_list() {
         .expect("accepted station connects");
 
     sh_allow_fail(&format!("iw dev {TEST_NIC2} connect Test-WIFI-ACL 2412"));
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_for_ap_metric("acl_rejections", 1);
     let link = Command::new("iw")
         .args(["dev", TEST_NIC2, "link"])
         .output()
@@ -1542,7 +1717,7 @@ async fn wifi_client_ap_mac_allow_list() {
         !String::from_utf8_lossy(&link.stdout).contains("Connected to"),
         "station outside the allow list connected"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
     let _ = std::fs::remove_file(path);
 }
 
@@ -1557,7 +1732,6 @@ async fn wifi_client_ap_mac_deny_list() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let path = test_path("deny_macs");
     std::fs::write(&path, format!("{HWSIM2_PERM_MAC}\n"))
         .expect("write deny list");
@@ -1571,7 +1745,7 @@ async fn wifi_client_ap_mac_deny_list() {
         .expect("unlisted station connects");
 
     sh_allow_fail(&format!("iw dev {TEST_NIC2} connect Test-WIFI-ACL 2412"));
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_for_ap_metric("acl_rejections", 1);
     let link = Command::new("iw")
         .args(["dev", TEST_NIC2, "link"])
         .output()
@@ -1580,8 +1754,7 @@ async fn wifi_client_ap_mac_deny_list() {
         !String::from_utf8_lossy(&link.stdout).contains("Connected to"),
         "station in the deny list connected"
     );
-    wait_for_ap_metric("acl_rejections", 1);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
     let _ = std::fs::remove_file(path);
 }
 
@@ -1595,7 +1768,6 @@ async fn wifi_client_ap_base_compatibility() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_compat_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1642,7 +1814,7 @@ async fn wifi_client_ap_base_compatibility() {
     assert!(!info.wmm_uapsd);
     assert_eq!(info.country_code, Some(*b"CN"));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1655,7 +1827,6 @@ async fn wifi_client_ap_wmm_uapsd_advertisement() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(uapsd_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1671,7 +1842,7 @@ async fn wifi_client_ap_wmm_uapsd_advertisement() {
         "the AP did not advertise WMM U-APSD support"
     );
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1684,7 +1855,6 @@ async fn wifi_client_ap_open_5ghz_country() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_5ghz_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1700,7 +1870,7 @@ async fn wifi_client_ap_open_5ghz_country() {
     assert_eq!(info.freq_mhz, 5180);
     assert_eq!(info.country_code, Some(*b"CN"));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1713,13 +1883,11 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let mut ap_config = dfs_recovery_ap_config();
     let mut env = WifiTestEnv::provision();
     env.start_apd_with_options(
         &mut ap_config,
         std::time::Duration::from_secs(90),
-        false,
     );
 
     let phy = get_phy_id_in_netns(TEST_NS.as_str(), AP_NIC);
@@ -1758,7 +1926,7 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
     let info = client.current_bss_info(TEST_NIC).expect("BSS metadata");
     assert_ne!(info.freq_mhz, 5260, "AP stayed on the radar channel");
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1771,7 +1939,6 @@ async fn wifi_client_ap_rejects_station_over_limit() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap_with_radios(limited_ap_config(1), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1785,7 +1952,7 @@ async fn wifi_client_ap_rejects_station_over_limit() {
         .args(["dev", TEST_NIC2, "connect", "Test-WIFI-Limited", "2412"])
         .output()
         .expect("second station connect");
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_for_ap_metric("max_num_sta_rejections", 1);
     let link = Command::new("iw")
         .args(["dev", TEST_NIC2, "link"])
         .output()
@@ -1795,13 +1962,12 @@ async fn wifi_client_ap_rejects_station_over_limit() {
         !link.contains("Connected to"),
         "second station unexpectedly connected:\n{link}"
     );
-    wait_for_ap_metric("max_num_sta_rejections", 1);
     let log = std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
     assert!(
         log.contains("rejecting authentication") && log.contains("status=17"),
         "AP log does not show a status-17 rejection:\n{log}"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1814,14 +1980,13 @@ async fn wifi_client_ap_rejects_too_large_listen_interval() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
 
     Command::new("iw")
         .args(["dev", TEST_NIC, "connect", "Test-WIFI-Listen", "2412"])
         .output()
         .expect("station connect");
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_for_ap_log(&["listen interval", "status=51"]);
     let link = Command::new("iw")
         .args(["dev", TEST_NIC, "link"])
         .output()
@@ -1848,7 +2013,6 @@ async fn wifi_manager_reports_listen_interval_rejection() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1901,7 +2065,7 @@ async fn wifi_manager_reports_listen_interval_rejection() {
         error.msg.contains("assoc_denied_listen_interval_too_large"),
         "{error}"
     );
-    manager.shutdown().await;
+    shutdown_manager(manager).await;
 }
 
 #[tokio::test]
@@ -1914,7 +2078,6 @@ async fn wifi_client_ap_inactivity_expires_station() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(inactivity_ap_config(2));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1938,7 +2101,7 @@ async fn wifi_client_ap_inactivity_expires_station() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1950,7 +2113,6 @@ async fn wifi_client_owe_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1962,7 +2124,7 @@ async fn wifi_client_owe_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -1976,7 +2138,6 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(tkip_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1995,7 +2156,7 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
         "TKIP WPA2 is deprecated and not supported by shuli"
     );
     assert_eq!(err.ssid.as_deref(), Some("Test-WIFI-TKIP"));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// regression: calling `update_networks()` (e.g. a forced boot re-apply)
@@ -2015,7 +2176,6 @@ async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2049,7 +2209,7 @@ async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// regression: a caller (e.g. the boot hand-off) can re-send the same
@@ -2068,7 +2228,6 @@ async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2099,7 +2258,7 @@ async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// regression: a previous daemon that died without a clean shutdown can
@@ -2117,7 +2276,6 @@ async fn wifi_client_init_clears_stale_connection() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     // Simulate a previous daemon that was killed without a clean shutdown:
@@ -2152,7 +2310,7 @@ async fn wifi_client_init_clears_stale_connection() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -2166,7 +2324,6 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2183,14 +2340,20 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
     let hints = client
         .export_hints(TEST_NIC)
         .expect("hints after first connect");
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     // Feed the exported hints back in: the new client must skip the
     // scan and start authenticating immediately.
     config.networks[0].set_hints(hints);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
-    let first = client.run().await.expect("first scan-free run");
+    let first = run_bounded(
+        &mut client,
+        std::time::Duration::from_secs(20),
+        "first scan-free run",
+    )
+    .await
+    .expect("first scan-free run");
     assert_eq!(
         first.state,
         WifiState::Authenticating,
@@ -2202,7 +2365,7 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// mac80211_hwsim has no WoWLAN support, so arming (with
@@ -2220,7 +2383,6 @@ async fn wifi_client_wowlan_unsupported_graceful() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2243,7 +2405,7 @@ async fn wifi_client_wowlan_unsupported_graceful() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -2257,7 +2419,6 @@ async fn wifi_client_sae_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2269,7 +2430,7 @@ async fn wifi_client_sae_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -2283,7 +2444,6 @@ async fn wifi_client_sae_group_configuration() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_group_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2296,7 +2456,7 @@ async fn wifi_client_sae_group_configuration() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A wrong SAE passphrase must surface as an explicit
@@ -2314,7 +2474,6 @@ async fn wifi_client_wrong_sae_password_raises_error() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2328,7 +2487,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
         err.to_string().contains("wrong password"),
         "unexpected error: {err}"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// anti-clogging token. `anti_clogging_threshold=0` makes shuli-apd
@@ -2346,7 +2505,6 @@ async fn wifi_client_sae_anti_clogging() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_anti_clogging_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2358,7 +2516,7 @@ async fn wifi_client_sae_anti_clogging() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Same anti-clogging token requirement, but with hunting-and-pecking
@@ -2376,7 +2534,6 @@ async fn wifi_client_sae_hnp_anti_clogging() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_hnp_anti_clogging_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2388,7 +2545,7 @@ async fn wifi_client_sae_hnp_anti_clogging() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// hunting-and-pecking fallback. `sae_pwe=0` makes shuli-apd both
@@ -2412,7 +2569,6 @@ async fn wifi_client_sae_hnp_fallback() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_hnp_ap_config());
 
     // Auto (default): the AP's RSNXE doesn't advertise H2E, so the
@@ -2438,7 +2594,7 @@ async fn wifi_client_sae_hnp_fallback() {
         "expected the RSNXE up-front check to pick hunting-and-pecking \
          directly, without needing an H2E-rejection restart"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 
     // H2E-only: the same AP must defeat an H2E-only network.
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2450,7 +2606,7 @@ async fn wifi_client_sae_hnp_fallback() {
         state.is_err(),
         "H2E-only network must not connect to an HnP-only AP"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// with `sae_password_id` configured, the client mixes the
@@ -2468,7 +2624,6 @@ async fn wifi_client_sae_password_identifier() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_password_id_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2481,7 +2636,7 @@ async fn wifi_client_sae_password_identifier() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// BIP-GMAC-256 negotiation.  The client picks the AP's
@@ -2498,7 +2653,6 @@ async fn wifi_client_sae_bip_gmac256() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_bip_gmac256_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2567,7 +2721,7 @@ async fn wifi_client_sae_bip_gmac256() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// an AP that sends the Transition Disable KDE must
@@ -2584,7 +2738,6 @@ async fn wifi_client_sae_transition_disable() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_transition_disable_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2596,7 +2749,7 @@ async fn wifi_client_sae_transition_disable() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Extended Key ID SAE connection - the AP selects a
@@ -2612,7 +2765,6 @@ async fn wifi_client_sae_ext_key_id() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ext_key_id_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2625,7 +2777,7 @@ async fn wifi_client_sae_ext_key_id() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 #[tokio::test]
@@ -2639,7 +2791,6 @@ async fn wifi_client_multi_network_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     // Radios + netns up, but NO AP yet: the client must run its
     // background scan on its own while no AP is on air.
     let mut env = WifiTestEnv::provision();
@@ -2648,15 +2799,22 @@ async fn wifi_client_multi_network_connect() {
     // not shadow it. One scan probes both SSIDs.
     let mut config = WifiConfig::new(TEST_NIC);
     config
-        .add_network("Ghost-Network", Some("wrong-password"))
-        .add_network("Test-WIFI", Some("12345678"));
+        .add_network("Ghost-Delayed-Network", Some("wrong-password"))
+        .add_network("Delayed-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
 
     // First cycle: scan triggered. The empty result then hands the
     // periodic scanning to the firmware when PNO is available, or arms
     // the host-side retry backoff otherwise.
     assert_eq!(
-        client.run().await.expect("scan triggered").state,
+        run_bounded(
+            &mut client,
+            std::time::Duration::from_secs(20),
+            "initial empty scan",
+        )
+        .await
+        .expect("scan triggered")
+        .state,
         WifiState::Scanning
     );
     if client
@@ -2668,11 +2826,24 @@ async fn wifi_client_multi_network_connect() {
         .sched_scan_supported
     {
         assert_eq!(
-            client.run().await.expect("sched scan").state,
+            run_bounded(
+                &mut client,
+                std::time::Duration::from_secs(20),
+                "scheduled scan",
+            )
+            .await
+            .expect("sched scan")
+            .state,
             WifiState::SchedScanWait
         );
     } else {
-        let err = client.run().await.expect_err("empty scan");
+        let err = run_bounded(
+            &mut client,
+            std::time::Duration::from_secs(20),
+            "empty scan retry",
+        )
+        .await
+        .expect_err("empty scan");
         assert_eq!(err.kind, ErrorKind::SsidNotFound);
         assert_eq!(
             client.ifaces.values_mut().next().unwrap().state,
@@ -2693,6 +2864,7 @@ async fn wifi_client_multi_network_connect() {
     // Bring the AP up late: the background scan picks it up on a later
     // cycle and connects with the right passphrase.
     let mut late_config = sae_ap_config();
+    late_config.radios[0].bss[0].ssid = "Delayed-WIFI".to_string();
     env.start_apd(&mut late_config);
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2700,8 +2872,8 @@ async fn wifi_client_multi_network_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    assert_eq!(client.current_ssid(TEST_NIC), Some("Test-WIFI"));
-    client.shutdown().await;
+    assert_eq!(client.current_ssid(TEST_NIC), Some("Delayed-WIFI"));
+    shutdown_client(&mut client).await;
 }
 
 /// end-to-end: with PMF (ieee80211w=2) the AP sends an SA Query
@@ -2721,7 +2893,6 @@ async fn wifi_client_sae_pmf_sa_query() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2780,7 +2951,7 @@ async fn wifi_client_sae_pmf_sa_query() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// WPA2-PSK with optional PMF (MFPC). The AP has ieee80211w=1, so
@@ -2797,7 +2968,6 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(pmf_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2809,7 +2979,7 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
@@ -2825,7 +2995,7 @@ async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
     ));
     run_until_ap_count(&mut client, counter, 1).await;
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// The AP rotates GTK/IGTK on its timer, sends Group Message 1, validates
@@ -2841,7 +3011,6 @@ async fn wifi_client_wpa2_group_rekey() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     exercise_wpa2_rekey(2, 0, "group_rekeys").await;
 }
 
@@ -2858,7 +3027,6 @@ async fn wifi_client_wpa2_ptk_rekey() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     exercise_wpa2_rekey(0, 2, "ptk_rekeys").await;
 }
 
@@ -2875,7 +3043,6 @@ async fn wifi_client_wpa2_per_station_psk_file() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(psk_file_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2888,7 +3055,7 @@ async fn wifi_client_wpa2_per_station_psk_file() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
     let _ = std::fs::remove_file(test_path("wpa_psk_file"));
 }
 
@@ -2908,7 +3075,6 @@ async fn wifi_client_wpa2_psk_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2921,38 +3087,8 @@ async fn wifi_client_wpa2_psk_connect() {
             | WifiState::ConnectedWithOffloadRekey
     ));
 
-    // Data path: give the STA an address on the AP's subnet and ping the
-    // AP through the encrypted link. The first ping after association can
-    // lose a packet to ARP/first-encryption latency, so retry a few times.
-    // `-I test-wlan0` pins the source interface: the test net 192.0.2.0/24
-    // may also exist on the host's own NICs (RFC 5737), which would make a
-    // plain ping route its ARP out the wrong device.
-    sh_ok("ip addr add 192.0.2.100/24 dev test-wlan0");
-    let mut ponged = false;
-    let mut last_err = String::new();
-    for _ in 0..5 {
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg("ping -I test-wlan0 -c 1 -W 1 192.0.2.1")
-            .output()
-            .expect("spawn ping");
-        if out.status.success() {
-            ponged = true;
-            break;
-        }
-        last_err = format!(
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    sh_allow_fail("ip addr del 192.0.2.100/24 dev test-wlan0");
-    assert!(
-        ponged,
-        "ICMP echo through the WPA2-PSK data path never succeeded:\n{last_err}"
-    );
-    client.shutdown().await;
+    ping_ap_via(TEST_NIC);
+    shutdown_client(&mut client).await;
 }
 
 /// Adding a wifi-phy to a running client must not disturb the
@@ -2969,7 +3105,6 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3053,7 +3188,7 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
         "removing one interface must not disconnect the others"
     );
 
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// The public manager owns persistent workers. Dropping a subscription
@@ -3069,7 +3204,6 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config1 = WifiConfig::new(TEST_NIC);
@@ -3112,19 +3246,31 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
         Some("Test-WIFI-PSK")
     );
 
-    manager.shutdown().await;
+    shutdown_manager(manager).await;
     let mut saw_shutdown = false;
-    while let Some(event) = subscription.recv().await {
-        if matches!(
-            event.as_deref(),
-            Ok(crate::WifiSubscriptionEvent::ClientShutdown)
-        ) {
-            saw_shutdown = true;
-            break;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(event) = subscription.recv().await {
+            if matches!(
+                event.as_deref(),
+                Ok(crate::WifiSubscriptionEvent::ClientShutdown)
+            ) {
+                saw_shutdown = true;
+                break;
+            }
         }
-    }
+    })
+    .await
+    .expect("subscription did not report client shutdown");
     assert!(saw_shutdown, "subscription did not report client shutdown");
-    assert!(subscription.recv().await.is_none());
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            subscription.recv()
+        )
+        .await
+        .expect("shutdown subscription remained open")
+        .is_none()
+    );
 }
 
 #[tokio::test]
@@ -3137,7 +3283,6 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config1 = WifiConfig::new(TEST_NIC);
@@ -3173,7 +3318,7 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
         .await;
     assert_eq!(first.current_state().link, LinkStatus::Connected);
 
-    manager.shutdown().await;
+    shutdown_manager(manager).await;
 }
 
 /// Control commands travel through the same safe event path as kernel
@@ -3189,7 +3334,6 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3234,7 +3378,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
     assert_eq!(revision, 2);
     wait_manager_connected(&iface, std::time::Duration::from_secs(30)).await;
 
-    manager.shutdown().await;
+    shutdown_manager(manager).await;
 }
 
 /// A wrong WPA2-PSK passphrase must surface as an explicit
@@ -3251,7 +3395,6 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3265,7 +3408,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
         err.to_string().contains("wrong password"),
         "unexpected error: {err}"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// WPA2-PSK-SHA256 (AKM 00-0F-AC:6) full 4-way handshake
@@ -3283,7 +3426,6 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sha256_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3308,34 +3450,8 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
         "scan must classify the AP as WPA2-PSK-SHA256"
     );
 
-    // Data path: same ICMP check as the plain WPA2-PSK test.
-    sh_ok("ip addr add 192.0.2.100/24 dev test-wlan0");
-    let mut ponged = false;
-    let mut last_err = String::new();
-    for _ in 0..5 {
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg("ping -I test-wlan0 -c 1 -W 1 192.0.2.1")
-            .output()
-            .expect("spawn ping");
-        if out.status.success() {
-            ponged = true;
-            break;
-        }
-        last_err = format!(
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    sh_allow_fail("ip addr del 192.0.2.100/24 dev test-wlan0");
-    assert!(
-        ponged,
-        "ICMP echo through the WPA2-PSK-SHA256 data path never \
-         succeeded:\n{last_err}"
-    );
-    client.shutdown().await;
+    ping_ap_via(TEST_NIC);
+    shutdown_client(&mut client).await;
 }
 
 /// WPA2-Enterprise (802.1X / EAP-TLS, AKM 1) full flow:
@@ -3359,7 +3475,6 @@ async fn wifi_client_wpa2_eap_connect() {
     write_test_certs();
     let cert_dir = test_path("certs").display().to_string();
 
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3402,34 +3517,8 @@ async fn wifi_client_wpa2_eap_connect() {
         "EAP-Success must have produced the PMK from the MSK"
     );
 
-    // Data path over the installed PTK.
-    sh_ok("ip addr add 192.0.2.100/24 dev test-wlan0");
-    let mut ponged = false;
-    let mut last_err = String::new();
-    for _ in 0..5 {
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg("ping -I test-wlan0 -c 1 -W 1 192.0.2.1")
-            .output()
-            .expect("spawn ping");
-        if out.status.success() {
-            ponged = true;
-            break;
-        }
-        last_err = format!(
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    sh_allow_fail("ip addr del 192.0.2.100/24 dev test-wlan0");
-    assert!(
-        ponged,
-        "ICMP echo through the WPA2-Enterprise data path never \
-         succeeded:\n{last_err}"
-    );
-    client.shutdown().await;
+    ping_ap_via(TEST_NIC);
+    shutdown_client(&mut client).await;
 }
 
 /// WPA3-Enterprise baseline (802.1X-SHA256, AKM 5) with
@@ -3450,7 +3539,6 @@ async fn wifi_client_wpa3_eap_connect() {
     }
 
     write_test_certs();
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3527,7 +3615,7 @@ async fn wifi_client_wpa3_eap_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// An expired AP-side PMKSA must reject the stale client PMKID so the
@@ -3543,7 +3631,6 @@ async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(pmksa_lifetime_ap_config(2));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3575,7 +3662,7 @@ async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
         "the expired PMKID must trigger a full SAE exchange"
     );
     run_until_ap_count(&mut client, "pmksa_misses", 1).await;
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// WPA2-PSK OKC: after learning the PMK on one BSS, a BTM-driven full
@@ -3592,11 +3679,16 @@ async fn wifi_client_wpa2_okc_roam() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(okc_ap_config());
+    sh_ok(&format!(
+        "ip netns exec {TEST_NS} ip addr add {OKC_SECONDARY_AP_IP}/24 dev \
+         {AP_NIC}_2"
+    ));
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-OKC", Some("12345678"));
+    config.networks[0].hints.known_bss =
+        vec![KnownBss::new(OKC_PRIMARY_BSSID, 2412)];
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     let start_bssid =
@@ -3642,8 +3734,14 @@ async fn wifi_client_wpa2_okc_roam() {
         target
     );
     run_until_ap_count(&mut client, "okc_hits", 1).await;
-    ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    let (host_ip, target_ip) = if target == OKC_SECONDARY_BSSID {
+        (OKC_SECONDARY_HOST_IP, OKC_SECONDARY_AP_IP)
+    } else {
+        assert_eq!(target, OKC_PRIMARY_BSSID);
+        (OKC_PRIMARY_HOST_IP, AP_IP)
+    };
+    ping_via(TEST_NIC, host_ip, target_ip);
+    shutdown_client(&mut client).await;
 }
 
 /// After the first SAE connection the PMKSA is cached. When the AP
@@ -3661,7 +3759,6 @@ async fn wifi_client_sae_pmksa_reconnect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3764,7 +3861,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
             .is_none(),
         "reconnect must skip SAE when the PMKSA cache hits"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// FT-SAE caches its PMKSA under the FT-SAE AKM. A same-BSS reconnect
@@ -3780,7 +3877,6 @@ async fn wifi_client_ft_sae_pmksa_reconnect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3823,7 +3919,7 @@ async fn wifi_client_ft_sae_pmksa_reconnect() {
         .await
         .expect("reconnect");
     run_until_ap_count(&mut client, "pmksa_hits", 1).await;
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Repro for the early-Message-1 race: the AP sends 4-way Message 1
@@ -3843,7 +3939,6 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3906,7 +4001,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
         iface.link.fourway.is_none(),
         "no 4-way state may be built before the association result"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A PMKID the AP no longer knows must not blacklist the BSS or repeat
@@ -3926,7 +4021,6 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4030,7 +4124,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
             .is_some(),
         "the full SAE fallback must cache a fresh PMKSA"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// exit criterion 3: after the first WPA2-PSK connection the PMKSA
@@ -4049,7 +4143,6 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4151,7 +4244,7 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
             .is_none(),
         "reconnect must use the cached PMKSA instead of re-deriving the PMK"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// An AP disconnect that arrives after a successful association but
@@ -4170,7 +4263,6 @@ async fn wifi_client_ap_disconnect_after_association_retries() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::provision();
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4187,7 +4279,7 @@ async fn wifi_client_ap_disconnect_after_association_retries() {
         .await;
     assert_eq!(iface.state, WifiState::Failed);
     assert_eq!(iface.fast_reconnect, Some(FastReconnect::ScanNow));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A stalled 4-way handshake must still time out when a PNO session
@@ -4206,7 +4298,6 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::provision();
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4262,7 +4353,7 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
         "stalled attempt took {:?}",
         started.elapsed()
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A temporary association rejection (status 30) must retry the same
@@ -4281,7 +4372,6 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4341,7 +4431,13 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
 
     // The ASSOCIATE result arms a same-BSS retry; it must not blacklist
     // the BSS or start a scan.
-    let failed = client.run().await.expect("associate rejection");
+    let failed = run_bounded(
+        &mut client,
+        std::time::Duration::from_secs(5),
+        "associate rejection",
+    )
+    .await
+    .expect("associate rejection");
     assert_eq!(failed.state, WifiState::Failed);
     {
         let iface = client.ifaces.values_mut().next().unwrap();
@@ -4362,7 +4458,13 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     // without scheduling a second retry; then the client moves on to
     // the same-BSS fast reconnect.
     let started = std::time::Instant::now();
-    let next = client.run().await.expect("comeback wait");
+    let next = run_bounded(
+        &mut client,
+        std::time::Duration::from_secs(4),
+        "comeback wait",
+    )
+    .await
+    .expect("comeback wait");
     assert_eq!(next.state, WifiState::Init);
     assert!(
         started.elapsed()
@@ -4386,11 +4488,17 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     assert!(!iface.bssid_ignore.is_ignored(&bssid));
 
     // The wait leads straight into the same-BSS retry, not a scan.
-    let retry = client.run().await.expect("same-BSS retry");
+    let retry = run_bounded(
+        &mut client,
+        std::time::Duration::from_secs(5),
+        "same-BSS retry",
+    )
+    .await
+    .expect("same-BSS retry");
     assert_eq!(retry.state, WifiState::Authenticating);
     let iface = client.ifaces.values_mut().next().unwrap();
     assert_eq!(iface.link.bss_info.bssid, bssid);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A temporary association rejection (status 30) while a cached PMKID is
@@ -4408,7 +4516,6 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4471,7 +4578,7 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     assert_eq!(iface.assoc_comeback_retries, 1);
     assert!(!iface.bssid_ignore.is_ignored(&bssid));
     assert_eq!(iface.link.pending_connect_failures, 0);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// wpa_supplicant falls back to a full scan when the direct
@@ -4490,7 +4597,6 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4550,7 +4656,7 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
         saw_scan,
         "a failed same-BSS retry must fall back to an immediate scan"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// When a connection attempt fails and the target ESS has no untried
@@ -4568,7 +4674,6 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(two_ssid_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4642,7 +4747,7 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
         Some("Test-WIFI-OTHER"),
         "the next best configured SSID must be selected"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// `NetworkConfig::set_bssid` pins the network to one AP: with two
@@ -4660,7 +4765,6 @@ async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let pinned_bssid = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
@@ -4680,7 +4784,7 @@ async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
         "the client must connect to the pinned BSS, not the other BSS of the \
          same SSID"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A BSSID pin is a hard constraint: when the pinned BSS is not on air,
@@ -4697,7 +4801,6 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let absent_bssid = [0x02, 0x00, 0x00, 0x00, 0x03, 0x99];
@@ -4721,7 +4824,7 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
         iface.link.bss_info.bssid, [0x00; 6],
         "no BSS may have been selected for a pinned network"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// When the immediate fallback scan finds no joinable BSS either (the
@@ -4740,7 +4843,6 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4787,7 +4889,7 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
         !iface.scan.retry_scan,
         "the retry-scan flag must not leak into the next attempt"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// A system-resume notification must cancel a pending retry backoff and
@@ -4803,7 +4905,6 @@ async fn wifi_client_resume_cancels_retry_backoff() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4845,7 +4946,7 @@ async fn wifi_client_resume_cancels_retry_backoff() {
         step.state
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// FT key holder configuration shared by both BSSes of the test ESS.
@@ -4948,6 +5049,27 @@ fn ft_psk_ap_config() -> ApConfig {
     }
 }
 
+fn ft_psk_signal_ap_config() -> ApConfig {
+    let mut config = ft_psk_ap_config();
+    let secondary = config.radios[0].bss.pop().expect("FT-PSK secondary BSS");
+    let primary = config.radios[0].clone();
+    let channel = primary.channel;
+    let hw_mode = primary.hw_mode.clone();
+    let band = primary.band.clone();
+    config.radios = vec![
+        primary,
+        RadioConfig {
+            interface: Some(AP_NIC2.to_string()),
+            channel,
+            hw_mode,
+            band,
+            bss: vec![secondary],
+            ..Default::default()
+        },
+    ];
+    config
+}
+
 fn ft_psk_file_ap_config() -> ApConfig {
     let path = test_path("ft_psk_file");
     std::fs::write(&path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
@@ -4972,7 +5094,6 @@ async fn wifi_client_ft_psk_per_station_psk_file() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ft_psk_file_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4990,7 +5111,7 @@ async fn wifi_client_ft_psk_per_station_psk_file() {
         "FT context expected with a file-backed PSK"
     );
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
     let _ = std::fs::remove_file(test_path("ft_psk_file"));
 }
 
@@ -5021,7 +5142,6 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(if sae_pwe == 0 {
         SaePwe::Hnp
     } else {
@@ -5148,7 +5268,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
     // Stability: no BTM is outstanding, so the client must stay on the
     // target BSS (the roam cooldown suppresses immediate re-roaming).
     let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+        tokio::time::Instant::now() + std::time::Duration::from_secs(6);
     while tokio::time::Instant::now() < deadline {
         let step = tokio::time::timeout(
             std::time::Duration::from_secs(1),
@@ -5171,7 +5291,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
             "the client must stay on the BTM candidate BSS"
         );
     }
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Regression test for the SweatHome5G failure: an FT-SAE reconnect must
@@ -5192,7 +5312,6 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5298,7 +5417,7 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
             .is_none(),
         "no 4-way state may be built from a stale FT context"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// with a roam threshold configured, a weak signal triggers a scan
@@ -5316,8 +5435,7 @@ async fn wifi_client_ft_psk_signal_roam() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
-    let _env = WifiTestEnv::setup_ap(ft_psk_ap_config());
+    let _env = WifiTestEnv::setup_two_ap(ft_psk_signal_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-FT", Some("12345678"));
@@ -5340,8 +5458,6 @@ async fn wifi_client_ft_psk_signal_roam() {
         .bss_info
         .bssid;
 
-    drain_pending_events(&mut client).await;
-
     let target = client
         .ifaces
         .values_mut()
@@ -5355,21 +5471,44 @@ async fn wifi_client_ft_psk_signal_roam() {
         .expect("two BSSes in scan results")
         .clone();
 
+    wait_for_bssid_scan(TEST_NIC, target.freq_mhz, target.bssid);
+    drain_pending_events(&mut client).await;
+
     // Signal check interval is 5 s; give the roam engine a few rounds.
-    // The per-run timeout must exceed the client's internal 5 s signal
-    // check interval, or the check never gets a chance to run.
+    // `run()` may remain parked on the connected watch after a successful
+    // roam, so use bounded slices and inspect the resulting state.
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
+        let remaining =
+            deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
         let step = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            remaining.min(std::time::Duration::from_secs(10)),
             client.run(),
         )
         .await;
         match step {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => panic!("client error during signal roam: {e}"),
-            Err(_) => {} // 15 s without a state change
+            Err(_) => {
+                let iface = client.ifaces.values_mut().next().unwrap();
+                if iface.link.bss_info.bssid == target.bssid {
+                    break;
+                }
+                panic!(
+                    "signal roam made no progress within 10 s: target \
+                     {:02x?}, current {:02x?}, state {:?}, scan_count={}, \
+                     neighbor_reports={}",
+                    target.bssid,
+                    iface.link.bss_info.bssid,
+                    iface.state,
+                    iface.roam.roam_scan_count,
+                    iface.roam.neighbor_report_responses,
+                )
+            }
         }
         if client
             .ifaces
@@ -5422,7 +5561,7 @@ async fn wifi_client_ft_psk_signal_roam() {
     // Stability: the signal is still "weak", but the roam cooldown must
     // keep the client on the target BSS instead of roaming right back.
     let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+        tokio::time::Instant::now() + std::time::Duration::from_secs(6);
     while tokio::time::Instant::now() < deadline {
         let step = tokio::time::timeout(
             std::time::Duration::from_secs(1),
@@ -5445,7 +5584,7 @@ async fn wifi_client_ft_psk_signal_roam() {
             "the roam cooldown must keep the client on the target BSS"
         );
     }
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// regression: a signal-triggered roam scan that finds no better BSS
@@ -5468,7 +5607,6 @@ async fn wifi_client_roam_scan_stays_connected() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     // Single-BSS AP: a roam scan can never find a better candidate, so it
     // must decide to stay.
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
@@ -5505,10 +5643,15 @@ async fn wifi_client_roam_scan_stays_connected() {
     // connected on the same BSS - never fall through into a fresh
     // authentication to the AP it is already on.
     let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        tokio::time::Instant::now() + std::time::Duration::from_secs(18);
     loop {
+        let remaining =
+            deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
         let step = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            remaining.min(std::time::Duration::from_secs(15)),
             client.run(),
         )
         .await;
@@ -5578,12 +5721,15 @@ async fn wifi_client_roam_scan_stays_connected() {
                 .is_none(),
             "no new authentication may start while the roam scan stays"
         );
-        if tokio::time::Instant::now() >= deadline {
+        let remaining =
+            deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
             break;
         }
         // Give the roam engine time to run its 5 s signal check and the
         // resulting scan, then keep polling.
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        tokio::time::sleep(remaining.min(std::time::Duration::from_secs(6)))
+            .await;
     }
     assert!(
         client
@@ -5608,7 +5754,7 @@ async fn wifi_client_roam_scan_stays_connected() {
         "the roam engine must actively request and receive an 802.11k \
          neighbor report before the quick scan"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// An AP-initiated disconnect that lands while a roam scan is in flight
@@ -5626,7 +5772,6 @@ async fn wifi_client_disconnect_during_roam_scan_reconnects() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5679,7 +5824,7 @@ async fn wifi_client_disconnect_during_roam_scan_reconnects() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Custom 3-radio environment for the cross-SSID roam test: one STA radio
@@ -5694,7 +5839,7 @@ struct TwoApEnv {
 }
 
 impl TwoApEnv {
-    /// Provision: 3 hwsim radios, move the two AP phys into the netns,
+    /// Reset the shared 3-radio fixture, move the two AP phys into the netns,
     /// start one AP daemon with a BSS on each radio.
     fn provision() -> (Self, String, String) {
         Self::provision_inner(false)
@@ -5706,44 +5851,11 @@ impl TwoApEnv {
     }
 
     fn provision_inner(open_ap2: bool) -> (Self, String, String) {
-        let original_country = host_regulatory_country();
-        reset_hwsim();
-        sh_ok(&format!("ip netns add {TEST_NS}"));
-        sh_ok("modprobe mac80211_hwsim radios=3");
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        let fixture = hwsim_fixture();
+        fixture.prepare(AuxMode::Ap);
+        let phy1 = fixture.ap_phy.clone();
+        let phy2 = fixture.aux_phy.clone();
 
-        let nic0 =
-            wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0 (STA)");
-        let nic1 =
-            wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1 (AP 1)");
-        let nic2 =
-            wait_for_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2 (AP 2)");
-        if nic0 != TEST_NIC {
-            sh_ok(&format!("ip link set {nic0} name {TEST_NIC}"));
-        }
-        if nic1 != AP_NIC {
-            sh_ok(&format!("ip link set {nic1} name {AP_NIC}"));
-        }
-        if nic2 != AP_NIC2 {
-            sh_ok(&format!("ip link set {nic2} name {AP_NIC2}"));
-        }
-
-        // The hwsim rx_rssi debugfs knob is per-phy and indexed by phy;
-        // record the ids before the phys leave this netns.
-        let ap1_phy = get_phy_id(AP_NIC);
-        let ap2_phy = get_phy_id(AP_NIC2);
-        let phy1 = iw_phy_netns_move(&ap1_phy);
-        let phy2 = iw_phy_netns_move(&ap2_phy);
-
-        sh_ok(&format!("ip link set {TEST_NIC} up"));
-        sh_ok(&format!("ip netns exec {TEST_NS} ip link set {AP_NIC} up"));
-        sh_ok(&format!(
-            "ip netns exec {TEST_NS} ip addr add {AP_IP}/24 dev {AP_NIC}"
-        ));
-        sh_ok(&format!("ip netns exec {TEST_NS} ip link set {AP_NIC2} up"));
-        sh_ok(&format!(
-            "ip netns exec {TEST_NS} ip addr add {AP_IP2}/24 dev {AP_NIC2}"
-        ));
         // Make AP2 weaker before the daemon starts so the client's very
         // first scan deterministically prefers AP1.
         sh_ok(&format!(
@@ -5801,19 +5913,19 @@ impl TwoApEnv {
             child: Some(child),
             socket,
             config: config_path,
-            original_country,
+            original_country: fixture.original_country.clone(),
         };
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut ready = false;
         while std::time::Instant::now() < deadline {
             if control_request(&env.socket, "status").is_ok() {
+                ready = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        wait_for_ssid("Test-WIFI-A");
-        wait_for_ssid("Test-WIFI-B");
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(ready, "two-AP shuli-apd did not start");
         (env, phy1, phy2)
     }
 
@@ -5831,19 +5943,13 @@ impl TwoApEnv {
 impl Drop for TwoApEnv {
     fn drop(&mut self) {
         if let Some(ref mut child) = self.child {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child(child);
         }
         let _ = std::fs::remove_file(&self.socket);
         let _ = std::fs::remove_file(&self.config);
-        cleanup_hwsim();
+        hwsim_fixture().cleanup(AuxMode::Ap);
         restore_host_regulatory_country(self.original_country.as_deref());
     }
-}
-
-fn iw_phy_netns_move(phy: &str) -> String {
-    sh_ok(&format!("iw phy#{phy} set netns name {TEST_NS}"));
-    phy.to_string()
 }
 
 /// Two WPA2-PSK APs with different SSIDs, both advertising BSS
@@ -5867,7 +5973,6 @@ async fn wifi_client_cross_ssid_critical_switch() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision();
     // AP2 weaker than AP1 (default -30 dBm) so the initial connection
     // lands on AP1.
@@ -5908,15 +6013,20 @@ async fn wifi_client_cross_ssid_critical_switch() {
     let deadline =
         tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
+        let remaining =
+            deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
         let step = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            remaining.min(std::time::Duration::from_secs(30)),
             client.run(),
         )
         .await;
         match step {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => panic!("client error during cross-SSID roam: {e}"),
-            Err(_) => {}
+            Err(_) => panic!("cross-SSID roam made no progress within 30 s"),
         }
         if client.current_ssid(TEST_NIC) == Some("Test-WIFI-B")
             && matches!(
@@ -5945,7 +6055,7 @@ async fn wifi_client_cross_ssid_critical_switch() {
         Some("Test-WIFI-B"),
         "the client must land on the other configured SSID"
     );
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Regression for the cross-SSID critical roam downgrade: a saved SSID
@@ -5962,7 +6072,6 @@ async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision_with_open_ap2();
     TwoApEnv::set_ap_txpower(&ap2_phy, 0);
 
@@ -5991,10 +6100,12 @@ async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
     TwoApEnv::set_ap_txpower(&ap2_phy, 20000);
 
     let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
+        let remaining =
+            deadline.saturating_duration_since(tokio::time::Instant::now());
         let step = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            remaining.min(std::time::Duration::from_secs(15)),
             client.run(),
         )
         .await;
@@ -6021,7 +6132,7 @@ async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 // --- helpers ---
@@ -6039,9 +6150,8 @@ fn is_root() -> bool {
 /// Run a command that must succeed; panic with the failure otherwise so a
 /// broken environment never silently masquerades as a passing test.
 fn sh_ok(cmd: &str) {
-    let out = std::process::Command::new("bash")
-        .arg("-c")
-        .arg(cmd)
+    let out = std::process::Command::new("timeout")
+        .args(["-k", "2s", "10s", "bash", "-c", cmd])
         .output()
         .expect("spawn shell");
     assert!(
@@ -6057,15 +6167,148 @@ fn sh_ok(cmd: &str) {
 /// because the target may legitimately not exist (e.g. `modprobe -r` when the
 /// module is already unloaded).
 fn sh_allow_fail(cmd: &str) {
-    let _ = std::process::Command::new("bash")
-        .arg("-c")
-        .arg(cmd)
+    let _ = std::process::Command::new("timeout")
+        .args(["-k", "2s", "5s", "bash", "-c", cmd])
         .output();
+}
+
+fn register_hwsim_cleanup() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = HWSIM_NS_DELETE.as_ptr();
+        unsafe {
+            libc::atexit(cleanup_hwsim_at_exit);
+        }
+    });
+}
+
+extern "C" fn cleanup_hwsim_at_exit() {
+    unsafe {
+        libc::system(HWSIM_NS_DELETE.as_ptr());
+        libc::system(
+            c"timeout -k 1s 5s modprobe -r mac80211_hwsim >/dev/null 2>&1"
+                .as_ptr(),
+        );
+    }
+}
+
+fn stop_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn rename_link(current: &str, expected: &str) {
+    if current == expected {
+        return;
+    }
+    sh_ok(&format!("ip link set {current} down"));
+    sh_ok(&format!("ip link set {current} name {expected}"));
+}
+
+fn recreate_link(
+    netns: Option<&str>,
+    name: &str,
+    mac: &str,
+    phy: &str,
+    up: bool,
+) {
+    let ns = netns
+        .map(|netns| format!("ip netns exec {netns} "))
+        .unwrap_or_default();
+    for interface in wireless_interfaces_on_phy(netns, phy) {
+        sh_ok(&format!("{ns}ip link set {interface} down"));
+        sh_ok(&format!("{ns}iw dev {interface} del"));
+    }
+    sh_ok(&format!(
+        "{ns}iw phy phy{phy} interface add {name} type managed addr {mac}"
+    ));
+    sh_ok(&format!("{ns}iw dev {name} set txpower auto"));
+    if up {
+        sh_ok(&format!("{ns}ip link set {name} up"));
+    }
+}
+
+fn stop_link(netns: Option<&str>, name: &str) {
+    let ns = netns
+        .map(|netns| format!("ip netns exec {netns} "))
+        .unwrap_or_default();
+    sh_allow_fail(&format!("{ns}iw dev {name} scan abort"));
+    sh_allow_fail(&format!("{ns}ip link set {name} down"));
+    sh_allow_fail(&format!("{ns}ip addr flush dev {name}"));
+    sh_allow_fail(&format!("{ns}iw dev {name} set type managed"));
+}
+
+fn wireless_interfaces_on_phy(netns: Option<&str>, phy: &str) -> Vec<String> {
+    let mut command = if let Some(netns) = netns {
+        let mut command = Command::new("ip");
+        command.args(["netns", "exec", netns, "iw", "dev"]);
+        command
+    } else {
+        let mut command = Command::new("iw");
+        command.arg("dev");
+        command
+    };
+    let out = command.output().expect("list wireless interfaces");
+    assert!(
+        out.status.success(),
+        "failed to list wireless interfaces: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut current_phy = None;
+    let mut interfaces = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("phy#") {
+            current_phy = Some(value);
+        } else if let Some(name) = line.strip_prefix("Interface ")
+            && current_phy == Some(phy)
+        {
+            interfaces.push(name.to_string());
+        }
+    }
+    interfaces
+}
+
+fn wireless_interface_on_phy(netns: Option<&str>, phy: &str) -> Option<String> {
+    wireless_interfaces_on_phy(netns, phy).into_iter().next()
+}
+
+fn wait_for_phy_interface(netns: Option<&str>, phy: &str) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while wireless_interface_on_phy(netns, phy).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "wiphy phy{phy} has no interface in the requested namespace"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Remove every resource that can keep `mac80211_hwsim` loaded.
 fn remove_hwsim_environment() {
-    sh_allow_fail(&format!("ip netns del {TEST_NS}"));
+    sh_allow_fail(
+        "for ns in $(ip netns list | awk '$1 ~ /^shuli-test-/ {print $1}'); \
+         do ip netns del \"$ns\"; done",
+    );
     for name in [TEST_NIC, TEST_NIC2, AP_NIC, AP_NIC2] {
         sh_allow_fail(&format!("ip link del {name}"));
     }
@@ -6074,12 +6317,6 @@ fn remove_hwsim_environment() {
             sh_allow_fail(&format!("ip link del {name}"));
         }
     }
-}
-
-/// Best-effort teardown used by `Drop`; it must never panic during unwind.
-fn cleanup_hwsim() {
-    remove_hwsim_environment();
-    sh_allow_fail("modprobe -r mac80211_hwsim");
 }
 
 /// Current global regulatory country, if the kernel reports one.
@@ -6194,7 +6431,6 @@ async fn wifi_client_fullmac_open_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6207,7 +6443,7 @@ async fn wifi_client_fullmac_open_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Forced FullMAC CONNECT + WPA2-PSK userspace 4-way over the nl80211
@@ -6222,7 +6458,6 @@ async fn wifi_client_fullmac_wpa2_psk_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6236,7 +6471,7 @@ async fn wifi_client_fullmac_wpa2_psk_connect() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Forced FullMAC CONNECT + WPA2-PSK userspace 4-way over a raw AF_PACKET
@@ -6251,7 +6486,6 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6265,7 +6499,7 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Forced FullMAC CONNECT + WPA2-Enterprise: EAP-TLS and the 4-way
@@ -6284,7 +6518,6 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
     write_test_certs();
     let cert_dir = test_path("certs").display().to_string();
 
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6306,7 +6539,7 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// Forced FullMAC + WPA3-Enterprise baseline (AKM 5, mandatory PMF).
@@ -6324,7 +6557,6 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
     write_test_certs();
     let cert_dir = test_path("certs").display().to_string();
 
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6346,7 +6578,7 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     ping_ap_via(TEST_NIC);
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// SAE must be rejected on a FullMAC wiphy with a clear NoSupport error
@@ -6361,7 +6593,6 @@ async fn wifi_client_fullmac_rejects_sae() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6374,7 +6605,7 @@ async fn wifi_client_fullmac_rejects_sae() {
         .expect_err("SAE must not connect on a FullMAC wiphy");
     assert_eq!(err.kind, ErrorKind::NoSupport, "unexpected error: {err}");
     assert!(err.msg.contains("SAE"), "unexpected error message: {err}");
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }
 
 /// OWE must be rejected on a FullMAC wiphy with a clear NoSupport error.
@@ -6388,7 +6619,6 @@ async fn wifi_client_fullmac_rejects_owe() {
         );
         return;
     }
-    let _guard = WIFI_LOCK.lock().await;
     let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6401,5 +6631,5 @@ async fn wifi_client_fullmac_rejects_owe() {
         .expect_err("OWE must not connect on a FullMAC wiphy");
     assert_eq!(err.kind, ErrorKind::NoSupport, "unexpected error: {err}");
     assert!(err.msg.contains("OWE"), "unexpected error message: {err}");
-    client.shutdown().await;
+    shutdown_client(&mut client).await;
 }

@@ -7,18 +7,14 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      RUST_TEST_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Install WiFi test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            bridge-utils \
-            dnsmasq \
-            iw \
-            hostapd \
-            python3-pytest \
-            wireless-regdb
+          sudo apt-get install -y iw wireless-regdb
       - name: Install Rust
         uses: dtolnay/rust-toolchain@nightly
         with:
@@ -30,11 +26,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      - name: Load mac80211_hwsim
-        run: |
-          sudo modprobe mac80211_hwsim radios=2
-          iw dev
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run workspace tests
