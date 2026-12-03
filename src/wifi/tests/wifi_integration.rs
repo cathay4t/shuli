@@ -198,6 +198,10 @@ impl HwsimFixture {
         reset_hwsim();
         sh_ok(&format!("ip netns add {TEST_NS}"));
         sh_ok("modprobe mac80211_hwsim radios=3");
+        // cfg80211 may have been loaded before wireless-regdb was installed,
+        // leaving the kernel without a regulatory database. Reload it now
+        // that the hwsim module has brought cfg80211 up.
+        sh_ok("iw reg reload");
 
         let nic0 = wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0");
         let nic1 = wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1");
