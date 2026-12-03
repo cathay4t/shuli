@@ -487,12 +487,23 @@ fn apd_bin() -> PathBuf {
         let root =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        // Cargo reports the toolchain cargo path, but the sudo test runner
+        // strips the PATH that would select the matching rustc. Pass the
+        // sibling rustc through when we can resolve it.
+        let rustc = Path::new(&cargo).with_file_name("rustc");
         let mut command = if let Ok(user) = std::env::var("SUDO_USER") {
             let mut command = Command::new("sudo");
-            command.args(["-u", &user, &cargo, "build", "-p", "shuli-apd"]);
+            command.args(["-u", &user, "env"]);
+            if rustc.is_file() {
+                command.arg(format!("RUSTC={}", rustc.display()));
+            }
+            command.args([&cargo, "build", "-p", "shuli-apd"]);
             command
         } else {
             let mut command = Command::new(cargo);
+            if rustc.is_file() {
+                command.env("RUSTC", &rustc);
+            }
             command.args(["build", "-p", "shuli-apd"]);
             command
         };
