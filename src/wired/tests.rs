@@ -123,10 +123,7 @@ fn recv_wired_auth(fd: &std::os::fd::OwnedFd) -> Vec<u8> {
 
 /// In-test wired 802.1X authenticator: EAP-Identity, EAP-TLS 1.3 via a
 /// rustls server, then EAP-Success.
-fn run_wired_authenticator() {
-    let (fd, if_index, mac) =
-        open_eapol_socket("veth1").expect("authenticator socket");
-
+fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
     // Client sends EAPOL-Start first; answer with Identity.
     let _start = recv_wired_auth(&fd);
     let identity = EapPacket::build(CODE_REQUEST, 1, Some(TYPE_IDENTITY), b"");
@@ -260,7 +257,12 @@ async fn wired_8021x_eap_tls_connect() {
 
     write_test_certs();
     let _env = WiredVethEnv::setup();
-    let auth = std::thread::spawn(run_wired_authenticator);
+    // Bind the authenticator socket before the client can send EAPOL-Start.
+    let (auth_fd, auth_if_index, auth_mac) =
+        open_eapol_socket("veth1").expect("authenticator socket");
+    let auth = std::thread::spawn(move || {
+        run_wired_authenticator(auth_fd, auth_if_index, auth_mac);
+    });
 
     let mut eap = EapConfig::default();
     eap.identity = "shuli-test".to_string();
