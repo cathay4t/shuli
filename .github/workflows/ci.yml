@@ -19,6 +19,8 @@ jobs:
         run: |
           sudo systemctl stop NetworkManager wpa_supplicant 2>/dev/null || true
           sudo modprobe -r mac80211_hwsim 2>/dev/null || true
+          sudo modprobe cfg80211
+          sudo iw reg reload
       - name: Install Rust
         uses: dtolnay/rust-toolchain@nightly
         with:
