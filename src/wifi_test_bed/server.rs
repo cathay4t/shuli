@@ -279,8 +279,8 @@ async fn run_case(
 
     let wait = Duration::from_secs(options.timeout_secs);
     let ap_rejection_metric = expected_ap_rejection_metric(case);
-    if case.station.expect_rejection {
-        if let Err(error) = wait_for_state(
+    if case.station.expect_rejection
+        && let Err(error) = wait_for_state(
             connection,
             case.name,
             "connect_rejected",
@@ -288,11 +288,10 @@ async fn run_case(
             &events_path,
         )
         .await
-        {
-            stop_case(connection, &socket, daemon_task).await;
-            platform::prepare_interface(interface, false)?;
-            return Err(error);
-        }
+    {
+        stop_case(connection, &socket, daemon_task).await;
+        platform::prepare_interface(interface, false)?;
+        return Err(error);
     }
     if let Some(metric) = ap_rejection_metric
         && let Err(error) = wait_for_ap_metric(&socket, metric, 1).await

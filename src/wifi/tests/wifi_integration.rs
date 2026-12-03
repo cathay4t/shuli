@@ -5070,7 +5070,7 @@ fn ft_psk_signal_ap_config() -> ApConfig {
     let primary = config.radios[0].clone();
     let channel = primary.channel;
     let hw_mode = primary.hw_mode.clone();
-    let band = primary.band.clone();
+    let band = primary.band;
     config.radios = vec![
         primary,
         RadioConfig {
