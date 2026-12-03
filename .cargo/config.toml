@@ -1,5 +1,13 @@
 [target.x86_64-unknown-linux-gnu]
-runner = ['sudo', 'env', 'RUST_TEST_THREADS=1']
+# Keep the Cargo that launched the test available to the root test process.
+# The hwsim tests invoke Cargo again to build shuli-apd; without this, sudo's
+# secure PATH can select an older distro Cargo that cannot build the workspace.
+runner = [
+    'sudo',
+    '--preserve-env=CARGO',
+    'env',
+    'RUST_TEST_THREADS=1',
+]
 
 [env]
 RUST_TEST_THREADS = "1"

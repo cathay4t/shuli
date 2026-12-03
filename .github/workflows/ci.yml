@@ -6,7 +6,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       RUST_TEST_THREADS: "1"
     steps:
@@ -15,6 +15,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y iw wireless-regdb
+      - name: Prepare WiFi test environment
+        run: |
+          sudo systemctl stop NetworkManager wpa_supplicant 2>/dev/null || true
+          sudo modprobe -r mac80211_hwsim 2>/dev/null || true
       - name: Install Rust
         uses: dtolnay/rust-toolchain@nightly
         with:

@@ -165,7 +165,7 @@ impl MacsecDevice {
         let _ = self.clear_sas().await;
         self.rtnl
             .link()
-            .del_iface(self.if_index)
+            .del_ifindex(self.if_index)
             .execute()
             .await
             .map_err(|e| {
