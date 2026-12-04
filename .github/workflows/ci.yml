@@ -13,7 +13,7 @@ jobs:
     name: Rustfmt and clippy check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust Nightly
         run: |
@@ -31,7 +31,7 @@ jobs:
     name: MSRV build test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust 1.96
         run: rustup install 1.96
@@ -48,7 +48,7 @@ jobs:
     env:
       RUST_TEST_THREADS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install WiFi test prerequisites
         run: |
