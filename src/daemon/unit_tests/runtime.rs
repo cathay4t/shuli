@@ -56,6 +56,20 @@ fn snapshot(id: u64, link: WifiLinkState, ssid: Option<&str>) -> WifiSnapshot {
     }
 }
 
+fn snapshot_with_error(
+    id: u64,
+    link: WifiLinkState,
+    error: shuli_core::ErrorKind,
+) -> WifiSnapshot {
+    WifiSnapshot {
+        id,
+        interface: "wlan0".to_string(),
+        link,
+        ssid: None,
+        last_error: Some(error),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Script {
     None,
@@ -67,6 +81,8 @@ struct TestBackend {
     events: Arc<Mutex<Vec<String>>>,
     script: Script,
     cleanup_fails: bool,
+    fail_first_apply: bool,
+    attempts: usize,
 }
 
 impl NetworkBackend for TestBackend {
@@ -82,6 +98,13 @@ impl NetworkBackend for TestBackend {
                 .lock()
                 .unwrap()
                 .push(format!("apply {} {}", request.interface, request.ssid));
+            self.attempts += 1;
+            if self.fail_first_apply && self.attempts == 1 {
+                return Err(WifiError::new(
+                    shuli_core::ErrorKind::ConnectFailed,
+                    "scripted apply failure",
+                ));
+            }
             let interface = request.interface.to_string();
             let ssid = request.ssid.to_string();
             match self.script {
@@ -181,6 +204,7 @@ impl Harness {
         current: Vec<WifiSnapshot>,
         script: Script,
         cleanup_fails: bool,
+        fail_first_apply: bool,
     ) -> Self {
         let (events_tx, rx) = mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -189,6 +213,8 @@ impl Harness {
             events: backend_events.clone(),
             script,
             cleanup_fails,
+            fail_first_apply,
+            attempts: 0,
         };
         let groups = groups();
         let mut source = FakeSource {
@@ -202,7 +228,7 @@ impl Harness {
                 &mut source,
                 &groups,
                 shutdown_rx,
-                WifiReconciler::default(),
+                WifiReconciler::with_retry_initial(Duration::from_millis(20)),
                 NetworkManager::new(backend),
             )
             .await
@@ -244,6 +270,31 @@ impl Harness {
         .unwrap_or_else(|_| {
             panic!(
                 "event {expected:?} not observed: {:?}",
+                self.backend_events.lock().unwrap()
+            )
+        });
+    }
+
+    async fn wait_for_count(&self, expected: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let observed = self
+                    .backend_events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| *event == expected)
+                    .count();
+                if observed >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "event {expected:?} not observed {count} times: {:?}",
                 self.backend_events.lock().unwrap()
             )
         });
@@ -293,6 +344,7 @@ async fn initial_connected_network_is_applied_and_cleaned_up() {
         Vec::new(),
         Script::None,
         false,
+        false,
     );
     harness.wait_for("apply wlan0 Home").await;
     let (source, outcome, events) = harness.shutdown().await;
@@ -304,7 +356,8 @@ async fn initial_connected_network_is_applied_and_cleaned_up() {
 
 #[tokio::test]
 async fn ssid_switch_and_removal_clean_owned_state() {
-    let harness = Harness::start(Vec::new(), Vec::new(), Script::None, false);
+    let harness =
+        Harness::start(Vec::new(), Vec::new(), Script::None, false, false);
     harness.send(WifiRuntimeEvent::State(snapshot(
         1,
         WifiLinkState::Connected,
@@ -342,6 +395,7 @@ async fn lag_reconciles_the_current_snapshots() {
         vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
         Script::None,
         false,
+        false,
     );
     harness.send(WifiRuntimeEvent::Lag(7));
     harness.wait_for("apply wlan0 Home").await;
@@ -355,6 +409,7 @@ async fn dhcp_lease_updates_reach_the_network_backend() {
         vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
         Vec::new(),
         Script::Lease,
+        false,
         false,
     );
     harness.wait_for("apply wlan0 Home").await;
@@ -370,6 +425,7 @@ async fn dhcp_failure_cleans_up_and_schedules_a_retry() {
         Vec::new(),
         Script::Failed,
         false,
+        false,
     );
     harness.wait_for("apply wlan0 Home").await;
     harness.wait_for("cleanup wlan0 Home").await;
@@ -381,7 +437,7 @@ async fn dhcp_failure_cleans_up_and_schedules_a_retry() {
 #[tokio::test]
 async fn subscription_close_and_interface_errors_stop_cleanly() {
     let mut harness =
-        Harness::start(Vec::new(), Vec::new(), Script::None, false);
+        Harness::start(Vec::new(), Vec::new(), Script::None, false, false);
     harness.send(WifiRuntimeEvent::InterfaceError(
         "scripted interface error".to_string(),
     ));
@@ -399,10 +455,102 @@ async fn cleanup_failure_is_logged_without_panicking() {
         Vec::new(),
         Script::None,
         true,
+        false,
     );
     harness.wait_for("apply wlan0 Home").await;
     let (source, outcome, events) = harness.shutdown().await;
     assert!(source.shutdown_called);
     assert!(outcome.connected);
     assert_eq!(events, vec!["apply wlan0 Home", "cleanup wlan0 Home"]);
+}
+
+#[tokio::test]
+async fn retry_scheduler_reapplies_after_a_failed_initial_apply() {
+    let harness = Harness::start(
+        vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
+        Vec::new(),
+        Script::None,
+        false,
+        true,
+    );
+    harness.wait_for_count("apply wlan0 Home", 2).await;
+    let (_, outcome, events) = harness.shutdown().await;
+    assert_eq!(
+        events,
+        vec!["apply wlan0 Home", "apply wlan0 Home", "cleanup wlan0 Home",]
+    );
+    assert_eq!(outcome.reconciler.applied_ssid("wlan0"), Some("Home"));
+}
+
+#[tokio::test]
+async fn warnings_do_not_trigger_network_effects() {
+    let mut harness =
+        Harness::start(Vec::new(), Vec::new(), Script::None, false, false);
+    harness.send(WifiRuntimeEvent::State(snapshot(
+        1,
+        WifiLinkState::Connected,
+        None,
+    )));
+    harness.send(WifiRuntimeEvent::State(snapshot(
+        1,
+        WifiLinkState::Connected,
+        Some("Guest"),
+    )));
+    harness.send(WifiRuntimeEvent::State(snapshot_with_error(
+        1,
+        WifiLinkState::Retrying,
+        shuli_core::ErrorKind::WrongPassword,
+    )));
+    harness.send(WifiRuntimeEvent::State(snapshot_with_error(
+        1,
+        WifiLinkState::Unavailable,
+        shuli_core::ErrorKind::ConnectFailed,
+    )));
+    harness.close();
+    let (_, _, events) = harness.shutdown_without_signal().await;
+    assert!(events.is_empty());
+}
+
+#[tokio::test]
+async fn dhcp_failure_cleanup_error_is_logged_and_retried() {
+    let harness = Harness::start(
+        vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
+        Vec::new(),
+        Script::Failed,
+        true,
+        false,
+    );
+    harness.wait_for("apply wlan0 Home").await;
+    harness.wait_for("cleanup wlan0 Home").await;
+    let (_, outcome, _) = harness.shutdown().await;
+    assert!(outcome.reconciler.next_retry_at().is_some());
+}
+
+#[tokio::test]
+async fn stale_dhcp_failure_is_ignored() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let backend = TestBackend {
+        events: events.clone(),
+        script: Script::None,
+        cleanup_fails: false,
+        fail_first_apply: false,
+        attempts: 0,
+    };
+    let mut manager = NetworkManager::new(backend);
+    let mut reconciler = WifiReconciler::default();
+    handle_dhcp_update(
+        DhcpUpdate::Failed {
+            interface: "wlan0".to_string(),
+            ssid: "Old".to_string(),
+            error: WifiError::new(
+                shuli_core::ErrorKind::ConnectFailed,
+                "stale",
+            ),
+        },
+        &mut reconciler,
+        &mut manager,
+    )
+    .await;
+    assert!(events.lock().unwrap().is_empty());
+    assert!(reconciler.next_retry_at().is_none());
 }
