@@ -27,6 +27,70 @@ fn setup() -> (PskAuth, Vec<u8>) {
     (auth, ptk)
 }
 
+fn handshake(auth: &PskAuth) -> (StaHandshake, [u8; 6], [u8; 6]) {
+    let bssid = [0x02, 0, 0, 0, 1, 0];
+    let sta = [0x02, 0, 0, 0, 0, 1];
+    let handshake = StaHandshake::new(auth, bssid, sta).unwrap();
+    (handshake, bssid, sta)
+}
+
+fn signed_msg2(
+    auth: &PskAuth,
+    state: &StaHandshake,
+    bssid: [u8; 6],
+    sta: [u8; 6],
+    snonce: [u8; 32],
+    replay: u64,
+    desc_version: u16,
+) -> Ieee80211EapolKeyFrame {
+    let ptk = derive_ptk(
+        &auth.pmk,
+        auth.ft_pmk_r1.as_ref(),
+        bssid,
+        sta,
+        &state.anonce,
+        &snonce,
+        auth.mic_alg,
+    );
+    let mut pdu = Ieee80211EapolKeyFrame::build_message_2(
+        &snonce,
+        replay,
+        &auth.rsne,
+        desc_version,
+    );
+    let (kck, _) = ptk_parts(&ptk).unwrap();
+    let mic = compute_mic(
+        auth.mic_alg,
+        &kck,
+        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&pdu),
+    )
+    .unwrap();
+    Ieee80211EapolKeyFrame::set_mic(&mut pdu, &mic);
+    Ieee80211EapolKeyFrame::parse(&pdu).unwrap()
+}
+
+fn signed_msg4(
+    auth: &PskAuth,
+    state: &StaHandshake,
+    snonce: [u8; 32],
+    replay: u64,
+) -> Ieee80211EapolKeyFrame {
+    let mut pdu = Ieee80211EapolKeyFrame::build_message_4(
+        &snonce,
+        replay,
+        auth.desc_version,
+    );
+    let kck = state.kck().expect("PTK derived");
+    let mic = compute_mic(
+        auth.mic_alg,
+        kck.try_into().unwrap(),
+        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&pdu),
+    )
+    .unwrap();
+    Ieee80211EapolKeyFrame::set_mic(&mut pdu, &mic);
+    Ieee80211EapolKeyFrame::parse(&pdu).unwrap()
+}
+
 #[test]
 fn group_rekey_encrypts_rotated_keys_and_validates_message_2() {
     let (mut auth, ptk) = setup();
@@ -174,4 +238,187 @@ fn pairwise_messages_advertise_the_ccmp_key_length() {
     )
     .unwrap();
     assert_eq!(u16::from_be_bytes([msg3[7], msg3[8]]), 16);
+}
+
+#[test]
+fn key_frame_parser_rejects_bad_eapol_framing() {
+    let (auth, _) = setup();
+    let (state, bssid, sta) = handshake(&auth);
+    let frame = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        [0x55; 32],
+        state.replay,
+        auth.desc_version,
+    );
+    assert!(parse_key_frame(&frame.raw).is_some());
+
+    let mut truncated = frame.raw.clone();
+    truncated.pop();
+    assert!(parse_key_frame(&truncated).is_none());
+
+    let eap = shuli_core::eapol::EapolEapFrame::build(&[2, 1, 0, 5, 1]);
+    assert!(parse_key_frame(&eap).is_none());
+
+    let mut bad_version = frame.raw.clone();
+    bad_version[0] = 9;
+    assert!(parse_key_frame(&bad_version).is_none());
+}
+
+#[test]
+fn message_2_rejects_invalid_key_info_descriptor_and_replay() {
+    let (auth, _) = setup();
+    let (mut state, bssid, sta) = handshake(&auth);
+    let snonce = [0x55; 32];
+
+    let invalid_info =
+        Ieee80211EapolKeyFrame::parse(&Ieee80211EapolKeyFrame::build(
+            KEY_INFO_PAIRWISE | KEY_INFO_ACK | auth.desc_version,
+            0,
+            state.replay,
+            &snonce,
+            &[0u8; 16],
+            &[0u8; 8],
+            &[0u8; 8],
+            &[0u8; 16],
+            &[],
+        ))
+        .unwrap();
+    assert!(
+        process_msg2(&auth, &mut state, bssid, sta, &invalid_info).is_err()
+    );
+
+    let wrong_descriptor = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        snonce,
+        state.replay,
+        auth.desc_version + 1,
+    );
+    assert!(
+        process_msg2(&auth, &mut state, bssid, sta, &wrong_descriptor).is_err()
+    );
+
+    let wrong_replay = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        snonce,
+        state.replay + 1,
+        auth.desc_version,
+    );
+    assert!(
+        process_msg2(&auth, &mut state, bssid, sta, &wrong_replay).is_err()
+    );
+    assert_eq!(state.snonce, None);
+    assert!(state.ptk.is_none());
+}
+
+#[test]
+fn message_2_mic_failure_leaves_handshake_state_unchanged() {
+    let (auth, _) = setup();
+    let (mut state, bssid, sta) = handshake(&auth);
+    let mut frame = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        [0x55; 32],
+        state.replay,
+        auth.desc_version,
+    );
+    frame.key_mic[0] ^= 0xff;
+    let err = process_msg2(&auth, &mut state, bssid, sta, &frame).unwrap_err();
+    assert!(err.msg.contains("MIC mismatch"));
+    assert_eq!(state.snonce, None);
+    assert!(state.ptk.is_none());
+    assert!(state.msg3.is_none());
+}
+
+#[test]
+fn duplicate_message_2_replays_the_cached_message_3() {
+    let (auth, _) = setup();
+    let (mut state, bssid, sta) = handshake(&auth);
+    let frame = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        [0x55; 32],
+        state.replay,
+        auth.desc_version,
+    );
+    let msg3 = process_msg2(&auth, &mut state, bssid, sta, &frame).unwrap();
+    let replay = state.replay;
+    let duplicate =
+        process_msg2(&auth, &mut state, bssid, sta, &frame).unwrap();
+    assert_eq!(duplicate, msg3);
+    assert_eq!(state.replay, replay);
+}
+
+#[test]
+fn message_4_rejects_replay_and_mic_failures_and_is_idempotent() {
+    let (auth, _) = setup();
+    let (mut state, bssid, sta) = handshake(&auth);
+    let snonce = [0x55; 32];
+    let msg2 = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        snonce,
+        state.replay,
+        auth.desc_version,
+    );
+    process_msg2(&auth, &mut state, bssid, sta, &msg2).unwrap();
+
+    let wrong_replay = signed_msg4(&auth, &state, snonce, state.replay + 1);
+    assert!(process_msg4(&auth, &mut state, &wrong_replay).is_err());
+    assert!(!state.authorized);
+
+    let mut bad_mic = signed_msg4(&auth, &state, snonce, state.replay);
+    bad_mic.key_mic[0] ^= 0xff;
+    assert!(process_msg4(&auth, &mut state, &bad_mic).is_err());
+    assert!(!state.authorized);
+
+    let msg4 = signed_msg4(&auth, &state, snonce, state.replay);
+    assert!(process_msg4(&auth, &mut state, &msg4).unwrap());
+    assert!(!process_msg4(&auth, &mut state, &msg4).unwrap());
+}
+
+#[test]
+fn group_message_2_rejects_replay_and_mic_failures() {
+    let (auth, ptk) = setup();
+    let mut pdu = Ieee80211EapolKeyFrame::build_group_message_2(
+        7,
+        &[0u8; 8],
+        auth.desc_version,
+    );
+    let (kck, _) = ptk_parts(&ptk).unwrap();
+    let mic = compute_mic(
+        auth.mic_alg,
+        &kck,
+        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&pdu),
+    )
+    .unwrap();
+    Ieee80211EapolKeyFrame::set_mic(&mut pdu, &mic);
+    let frame = Ieee80211EapolKeyFrame::parse(&pdu).unwrap();
+    assert!(process_group_msg2(&auth, &ptk, 7, &frame).is_ok());
+    assert!(process_group_msg2(&auth, &ptk, 8, &frame).is_err());
+
+    let mut bad_mic = frame.clone();
+    bad_mic.key_mic[0] ^= 0xff;
+    assert!(process_group_msg2(&auth, &ptk, 7, &bad_mic).is_err());
+}
+
+#[test]
+fn group_message_1_rejects_a_truncated_ptk() {
+    let (auth, _) = setup();
+    let err = build_group_msg1(&auth, &[0u8; 16], 3).unwrap_err();
+    assert!(err.msg.contains("PTK is too short"));
 }

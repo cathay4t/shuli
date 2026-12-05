@@ -389,13 +389,6 @@ impl StaHandshake {
         self.ptk.as_ref().map(|ptk| &ptk[..KCK_LEN])
     }
 
-    fn kek(&self) -> Option<[u8; KEK_LEN]> {
-        let ptk = self.ptk.as_ref()?;
-        let mut kek = [0u8; KEK_LEN];
-        kek.copy_from_slice(&ptk[KCK_LEN..KCK_LEN + KEK_LEN]);
-        Some(kek)
-    }
-
     pub(crate) fn tk(&self) -> Option<[u8; TK_LEN]> {
         let ptk = self.ptk.as_ref()?;
         let mut tk = [0u8; TK_LEN];
@@ -636,17 +629,6 @@ pub(crate) fn process_msg2(
             "Message 2 has invalid key info",
         ));
     }
-    if frame.replay_counter != state.replay
-        && state.snonce != Some(frame.key_nonce)
-    {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
-            format!(
-                "Message 2 replay counter {} does not match {}",
-                frame.replay_counter, state.replay
-            ),
-        ));
-    }
     if frame.desc_version() != auth.desc_version {
         return Err(WifiError::new(
             ErrorKind::HandshakeFailed,
@@ -657,7 +639,20 @@ pub(crate) fn process_msg2(
             ),
         ));
     }
-    state.snonce = Some(frame.key_nonce);
+    // A retransmitted Message 2 with the same SNonce is answered with the
+    // cached Message 3. Any other Message 2 must use the replay counter
+    // from our Message 1.
+    let duplicate =
+        state.snonce == Some(frame.key_nonce) && state.msg3.is_some();
+    if !duplicate && frame.replay_counter != state.replay {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            format!(
+                "Message 2 replay counter {} does not match {}",
+                frame.replay_counter, state.replay
+            ),
+        ));
+    }
     let ptk = derive_ptk(
         &auth.pmk,
         auth.ft_pmk_r1.as_ref(),
@@ -667,14 +662,7 @@ pub(crate) fn process_msg2(
         &frame.key_nonce,
         auth.mic_alg,
     );
-    state.ptk = Some(ptk);
-    let kck: [u8; 16] = state
-        .kck()
-        .ok_or_else(|| {
-            WifiError::new(ErrorKind::HandshakeFailed, "PTK not derived")
-        })?
-        .try_into()
-        .expect("KCK is 16 octets");
+    let (kck, kek) = ptk_parts(&ptk)?;
     let expected = compute_mic(
         auth.mic_alg,
         &kck,
@@ -686,10 +674,12 @@ pub(crate) fn process_msg2(
             "Message 2 MIC mismatch",
         ));
     }
+    if duplicate {
+        return Ok(state.msg3.clone().expect("checked above"));
+    }
 
-    let kek = state.kek().ok_or_else(|| {
-        WifiError::new(ErrorKind::HandshakeFailed, "KEK not derived")
-    })?;
+    state.snonce = Some(frame.key_nonce);
+    state.ptk = Some(ptk);
     let plain = build_key_data(auth, auth.mfp);
     let encrypted = aes_key_wrap(&kek, &plain)?;
 
@@ -734,8 +724,14 @@ pub(crate) fn process_msg4(
             "Message 4 has invalid key info",
         ));
     }
-    if state.authorized {
-        return Ok(false);
+    if frame.replay_counter != state.replay {
+        return Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            format!(
+                "Message 4 replay counter {} does not match {}",
+                frame.replay_counter, state.replay
+            ),
+        ));
     }
     let kck: [u8; 16] = state
         .kck()
@@ -755,6 +751,9 @@ pub(crate) fn process_msg4(
             "Message 4 MIC mismatch",
         ));
     }
+    if state.authorized {
+        return Ok(false);
+    }
     state.authorized = true;
     Ok(true)
 }
@@ -763,6 +762,10 @@ pub(crate) fn process_msg4(
 pub(crate) fn parse_key_frame(
     payload: &[u8],
 ) -> Option<Ieee80211EapolKeyFrame> {
+    let pdu = super::eapol::parse_pdu(payload).ok()?;
+    if pdu.packet_type != super::eapol::EapolPacketType::Key {
+        return None;
+    }
     Ieee80211EapolKeyFrame::parse(payload)
 }
 

@@ -47,7 +47,7 @@ use crate::{
         SecurityMode,
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
-    eapol::{EapolFrame, RawEapol},
+    eapol::{EapolFrame, EapolPacketType, RawEapol},
     ies, nl,
     phy::{self, PhyIes},
     pmksa, wpa,
@@ -2822,8 +2822,36 @@ impl ApDaemon {
             return Ok(());
         };
         let sta = frame.src;
-        if let Some(eap) = EapolEapFrame::parse(&frame.payload) {
-            return self.handle_eap_response(index, sta, &eap.payload).await;
+        let pdu = match crate::eapol::parse_pdu(&frame.payload) {
+            Ok(pdu) => pdu,
+            Err(e) => {
+                log::warn!(
+                    "ignored invalid EAPOL frame from {} (version {}): {e}",
+                    format_mac(sta),
+                    frame.payload.first().copied().unwrap_or_default()
+                );
+                return Ok(());
+            }
+        };
+        log::trace!(
+            "validated EAPOL v{} type {:?} body_len={}",
+            pdu.version,
+            pdu.packet_type,
+            pdu.body.len()
+        );
+        if pdu.packet_type == EapolPacketType::Eap {
+            let eap = match crate::eapol::parse_eap(&frame.payload) {
+                Ok(eap) => eap,
+                Err(e) => {
+                    log::warn!(
+                        "ignored malformed EAP packet from {} ({} bytes): {e}",
+                        format_mac(sta),
+                        pdu.body.len()
+                    );
+                    return Ok(());
+                }
+            };
+            return self.handle_eap_response(index, sta, &eap).await;
         }
         let Some(auth) = self.bss[index]
             .stations
@@ -3066,16 +3094,8 @@ impl ApDaemon {
         &mut self,
         index: usize,
         sta: [u8; 6],
-        eap_pdu: &[u8],
+        packet: &EapPacket,
     ) -> Result<(), WifiError> {
-        let Some(packet) = EapPacket::parse(eap_pdu) else {
-            log::warn!(
-                "unparseable EAP packet from {} ({} bytes)",
-                format_mac(sta),
-                eap_pdu.len()
-            );
-            return Ok(());
-        };
         let Some(server) = self.bss[index]
             .stations
             .get_mut(&sta)
@@ -3087,7 +3107,7 @@ impl ApDaemon {
             );
             return Ok(());
         };
-        let action = match server.handle_packet(&packet) {
+        let action = match server.handle_packet(packet) {
             Ok(action) => action,
             Err(e) => {
                 log::warn!("EAP error for {}: {e}", format_mac(sta));
