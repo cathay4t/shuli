@@ -780,7 +780,7 @@ fn parse_hex(value: &str) -> Result<Vec<u8>, String> {
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && *c != ':')
         .collect();
-    if digits.len() % 2 != 0 {
+    if !digits.len().is_multiple_of(2) {
         return Err(format!(
             "neighbor subelements need an even number of hex digits, got \
              {value:?}"

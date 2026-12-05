@@ -8,7 +8,23 @@ concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
 jobs:
+  test_hygiene:
+    name: Test hygiene
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Reject silent skips and empty tests
+        run: python3 scripts/check_test_hygiene.py
+
   rustfmt_clippy:
     name: Rustfmt and clippy check
     runs-on: ubuntu-latest
@@ -39,9 +55,37 @@ jobs:
       - name: Build test
         run: cargo +1.96 build --workspace --all-targets --ignore-rust-version
 
+  feature_matrix:
+    name: Feature matrix
+    needs:
+      - test_hygiene
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: shuli-core without default features
+        run: cargo test -p shuli-core --no-default-features --lib
+
+      - name: shuli-wifi without default features
+        run: cargo test -p shuli-wifi --no-default-features --lib
+
+      - name: shuli-ipsec with serde
+        run: cargo test -p shuli-ipsec --features serde --lib
+
+      - name: Clippy with hwsim tests
+        run: >-
+          cargo clippy -p shuli-wifi --all-targets
+          --features hwsim-tests -- -D warnings
+
+      - name: Clippy with wired integration tests
+        run: >-
+          cargo clippy -p shuli-wired --all-targets
+          --features wired-integration-tests -- -D warnings
+
   unit:
     name: Unit tests
     needs:
+      - test_hygiene
       - rustfmt_clippy
       - msrv
     runs-on: ubuntu-26.04
@@ -51,40 +95,115 @@ jobs:
       - name: Run hermetic unit tests
         run: cargo test --workspace --lib --bins
 
+  coverage:
+    name: Coverage
+    needs:
+      - rustfmt_clippy
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Collect workspace coverage
+        run: |
+          mkdir -p artifacts/coverage
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --workspace --lib --bins --no-report
+          cargo llvm-cov report --lcov \
+            --output-path artifacts/coverage/lcov.info
+          cargo llvm-cov report --html \
+            --output-dir artifacts/coverage/html
+
+      - name: Publish per-crate reports
+        run: |
+          python3 scripts/summarize_coverage.py \
+            --lcov artifacts/coverage/lcov.info \
+            --output-dir artifacts/coverage/per-crate \
+            --github-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce changed-line coverage
+        run: |
+          git fetch --no-tags origin \
+            "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF"
+          python3 scripts/check_diff_coverage.py \
+            --lcov artifacts/coverage/lcov.info \
+            --base-ref "origin/$GITHUB_BASE_REF" \
+            --minimum 80 \
+            --github-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: artifacts/coverage
+          if-no-files-found: error
+
   wired_integration:
     name: Wired integration
     needs:
+      - test_hygiene
       - rustfmt_clippy
       - msrv
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
       - name: Install wired test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y iproute2
+          sudo apt-get install -y iproute2 iputils-ping kmod
+
+      - name: Record test environment
+        run: |
+          mkdir -p artifacts/wired
+          ./scripts/record_test_environment.sh artifacts/wired
 
       - name: Run wired veth and MKA tests
-        run: >-
-          sudo -E cargo test -p shuli-wired --lib
-          --features wired-integration-tests
+        run: |
+          set -o pipefail
+          sudo -E cargo test -p shuli-wired --lib \
+            --features wired-integration-tests 2>&1 | \
+            tee artifacts/wired/test.log
+
+      - name: Collect failure artifacts
+        if: failure()
+        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/wired
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wired-failure-artifacts
+          path: artifacts/wired
+          if-no-files-found: error
 
   rust_hwsim:
     name: Rust hwsim integration
     needs:
+      - test_hygiene
       - rustfmt_clippy
       - msrv
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     env:
       RUST_TEST_THREADS: "1"
+      RUST_LOG: shuli_wifi=info,netlink_proto=error
     steps:
       - uses: actions/checkout@v7
 
       - name: Install WiFi test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y iw wireless-regdb
+          sudo apt-get install -y \
+            iw iproute2 iputils-ping kmod wireless-regdb
 
       - name: Prepare WiFi test environment
         run: |
@@ -93,17 +212,41 @@ jobs:
           sudo modprobe cfg80211
           sudo iw reg reload
 
+      - name: Record test environment
+        run: |
+          mkdir -p artifacts/rust-hwsim
+          ./scripts/record_test_environment.sh artifacts/rust-hwsim
+
       - name: Run shuli-wifi against shuli-ap
-        run: >-
-          sudo -E cargo test -p shuli-wifi --lib
-          --features hwsim-tests
+        run: |
+          set -o pipefail
+          sudo -E cargo test -p shuli-wifi --lib \
+            --features hwsim-tests 2>&1 | \
+            tee artifacts/rust-hwsim/test.log
+
+      - name: Collect failure artifacts
+        if: failure()
+        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/rust-hwsim
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-hwsim-failure-artifacts
+          path: artifacts/rust-hwsim
+          if-no-files-found: error
 
   pytest_hwsim:
     name: Pytest interoperability
     needs:
+      - test_hygiene
       - rustfmt_clippy
       - msrv
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      SHULI_TEST_KEEP: "1"
+      SHULI_TEST_RUN_DIR: ${{ github.workspace }}/artifacts/pytest/run
     steps:
       - uses: actions/checkout@v7
 
@@ -111,7 +254,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            hostapd wpa_supplicant iw wireless-regdb python3-pytest
+            dnsmasq hostapd iproute2 iputils-ping kmod iw \
+            python3-pytest wireless-regdb wpa_supplicant
 
       - name: Prepare WiFi test environment
         run: |
@@ -123,5 +267,24 @@ jobs:
       - name: Build test daemons
         run: cargo build -p shulid -p shuli-apd
 
-      - name: Run daemon interoperability matrix
-        run: sudo -E pytest -q tests/test_interop.py
+      - name: Record test environment
+        run: |
+          mkdir -p artifacts/pytest/run
+          ./scripts/record_test_environment.sh artifacts/pytest
+
+      - name: Run daemon and legacy interoperability matrix
+        run: |
+          set -o pipefail
+          sudo -E pytest -q tests 2>&1 | tee artifacts/pytest/test.log
+
+      - name: Collect failure artifacts
+        if: failure()
+        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/pytest
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-failure-artifacts
+          path: artifacts/pytest
+          if-no-files-found: error

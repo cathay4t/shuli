@@ -7,4 +7,4 @@ check:
 check-integration:
 	sudo -E cargo test -p shuli-wired --lib --features wired-integration-tests
 	sudo -E cargo test -p shuli-wifi --lib --features hwsim-tests
-	sudo -E pytest -q tests/test_interop.py
+	sudo -E pytest -q tests
