@@ -11,9 +11,13 @@
 //! `ipv6.auto: true`, enables kernel Router Advertisement (accept_ra=2)
 //! so the kernel handles SLAAC.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::{
+    future::Future,
+    net::{IpAddr, Ipv4Addr},
+    pin::Pin,
+};
 
-use mozim::{DhcpV4Client, DhcpV4Config, DhcpV4Lease, DhcpV4State};
+use mozim::{DhcpError, DhcpV4Client, DhcpV4Config, DhcpV4Lease, DhcpV4State};
 use shuli_core::{ErrorKind, WifiError};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -71,6 +75,72 @@ pub(crate) struct DhcpV4Result {
     pub session: DhcpV4Session,
 }
 
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+trait DhcpSessionClient: Send {
+    fn run(&mut self) -> BoxFuture<'_, Result<DhcpV4State, DhcpError>>;
+    fn release<'a>(
+        &'a mut self,
+        lease: &'a DhcpV4Lease,
+    ) -> BoxFuture<'a, Result<(), DhcpError>>;
+}
+
+struct MozimDhcpClient {
+    client: DhcpV4Client,
+}
+
+impl DhcpSessionClient for MozimDhcpClient {
+    fn run(&mut self) -> BoxFuture<'_, Result<DhcpV4State, DhcpError>> {
+        Box::pin(async move { self.client.run().await })
+    }
+
+    fn release<'a>(
+        &'a mut self,
+        lease: &'a DhcpV4Lease,
+    ) -> BoxFuture<'a, Result<(), DhcpError>> {
+        Box::pin(async move { self.client.release(lease).await })
+    }
+}
+
+trait DhcpLeaseApplier: Send {
+    fn apply<'a>(
+        &'a mut self,
+        interface: &'a str,
+        lease: &'a DhcpV4Lease,
+    ) -> BoxFuture<'a, Result<Vec<IpResource>, WifiError>>;
+
+    fn remove<'a>(
+        &'a mut self,
+        resources: &'a [IpResource],
+    ) -> BoxFuture<'a, ()>;
+}
+
+struct SystemDhcpApplier;
+
+struct LeaseSessionState {
+    interface: String,
+    ssid: String,
+    lease: DhcpV4Lease,
+    resources: Vec<IpResource>,
+}
+
+impl DhcpLeaseApplier for SystemDhcpApplier {
+    fn apply<'a>(
+        &'a mut self,
+        interface: &'a str,
+        lease: &'a DhcpV4Lease,
+    ) -> BoxFuture<'a, Result<Vec<IpResource>, WifiError>> {
+        Box::pin(apply_dhcpv4_lease(interface, lease))
+    }
+
+    fn remove<'a>(
+        &'a mut self,
+        resources: &'a [IpResource],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(crate::ip::remove_ip_resources(resources))
+    }
+}
+
 /// Acquire the first lease, apply it, and keep a task alive for renewal
 /// and release.
 pub(crate) async fn run_dhcpv4(
@@ -121,11 +191,16 @@ pub(crate) async fn run_dhcpv4(
     let interface = iface_name.to_string();
     let ssid = ssid.to_string();
     let task = tokio::spawn(run_lease_session(
-        dhcp_client,
-        interface,
-        ssid,
-        lease,
-        resources,
+        MozimDhcpClient {
+            client: dhcp_client,
+        },
+        SystemDhcpApplier,
+        LeaseSessionState {
+            interface,
+            ssid,
+            lease,
+            resources,
+        },
         cancel_rx,
         updates,
     ));
@@ -138,15 +213,22 @@ pub(crate) async fn run_dhcpv4(
     })
 }
 
-async fn run_lease_session(
-    mut client: DhcpV4Client,
-    interface: String,
-    ssid: String,
-    mut lease: DhcpV4Lease,
-    mut resources: Vec<IpResource>,
+async fn run_lease_session<C, A>(
+    mut client: C,
+    mut applier: A,
+    state: LeaseSessionState,
     mut cancel: oneshot::Receiver<()>,
     updates: mpsc::UnboundedSender<DhcpUpdate>,
-) {
+) where
+    C: DhcpSessionClient,
+    A: DhcpLeaseApplier,
+{
+    let LeaseSessionState {
+        interface,
+        ssid,
+        mut lease,
+        mut resources,
+    } = state;
     let mut plan = DhcpResourcePlan::from(&lease);
     loop {
         tokio::select! {
@@ -173,10 +255,9 @@ async fn run_lease_session(
                     let new_lease = *new_lease;
                     let new_plan = DhcpResourcePlan::from(&new_lease);
                     if new_plan != plan {
-                        match apply_dhcpv4_lease(&interface, &new_lease).await {
+                        match applier.apply(&interface, &new_lease).await {
                             Ok(new_resources) => {
-                                crate::ip::remove_ip_resources(&resources)
-                                    .await;
+                                applier.remove(&resources).await;
                                 resources = new_resources;
                                 plan = new_plan;
                             }
@@ -218,7 +299,7 @@ async fn run_lease_session(
             }
         }
     }
-    crate::ip::remove_ip_resources(&resources).await;
+    applier.remove(&resources).await;
 }
 
 /// Human-readable renewal phase used for logs and tests. `None` means
