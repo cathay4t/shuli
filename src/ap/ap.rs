@@ -2222,24 +2222,27 @@ impl ApDaemon {
                     SecurityMode::FtPsk => (MicAlg::AesCmac, 3),
                     _ => (MicAlg::AesCmac, 0),
                 };
-                psk_auth = Some(wpa::PskAuth::from_ft(
+                let mut auth = wpa::PskAuth::from_ft(
                     &self.bss[index].config,
                     pmk_r1,
                     mic_alg,
                     desc,
                     &self.bss[index].group,
-                ));
+                );
+                let ftie = ftie_element(
+                    &[0u8; 16],
+                    &[0u8; 32],
+                    &[0u8; 32],
+                    &r0kh_id,
+                    &bssid,
+                    &[],
+                );
+                auth.ft_ftie = ftie.clone();
+                psk_auth = Some(auth);
                 security_ies = ft_assoc_ies(
                     ies::rsne(&self.bss[index].config),
                     wl_nl80211::mdie(mdid, 1),
-                    ftie_element(
-                        &[0u8; 16],
-                        &[0u8; 32],
-                        &[0u8; 32],
-                        &r0kh_id,
-                        &bssid,
-                        &[],
-                    ),
+                    ftie,
                 );
             }
         }
@@ -2581,7 +2584,7 @@ impl ApDaemon {
                 .send_ft_reassoc_failure(index, sta, capability, aid)
                 .await;
         }
-        let Some(auth) = wpa::PskAuth::from_ft(
+        let Some(mut auth) = wpa::PskAuth::from_ft(
             &self.bss[index].config,
             session.pmk_r1.clone(),
             MicAlg::AesCmac,
@@ -2639,6 +2642,7 @@ impl ApDaemon {
         resp_mic_data.extend_from_slice(&ies::rsnxe(&self.bss[index].config));
         let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
         resp_ftie[4..20].copy_from_slice(&resp_mic);
+        auth.ft_ftie = resp_ftie.clone();
         extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);
         let response_ies = ies::association_tail(
             &self.bss[index].config,

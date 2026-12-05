@@ -27,6 +27,26 @@ fn setup() -> (PskAuth, Vec<u8>) {
     (auth, ptk)
 }
 
+#[test]
+fn ft_key_data_includes_the_mobility_domain() {
+    let (mut auth, _) = setup();
+    auth.ft_mdie = wl_nl80211::mdie([0xa1, 0xb2], 1);
+    auth.ft_ftie = vec![0x37, 0x02, 0xaa, 0xbb];
+    let key_data = build_key_data(&auth, false);
+    assert!(
+        key_data
+            .windows(5)
+            .any(|window| window == [0x36, 0x03, 0xa1, 0xb2, 0x01]),
+        "FT MDIE missing from EAPOL key data: {key_data:02x?}"
+    );
+    assert!(
+        key_data
+            .windows(4)
+            .any(|window| window == [0x37, 0x02, 0xaa, 0xbb]),
+        "FT FTIE missing from EAPOL key data: {key_data:02x?}"
+    );
+}
+
 fn handshake(auth: &PskAuth) -> (StaHandshake, [u8; 6], [u8; 6]) {
     let bssid = [0x02, 0, 0, 0, 1, 0];
     let sta = [0x02, 0, 0, 0, 0, 1];

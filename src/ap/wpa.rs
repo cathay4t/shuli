@@ -92,6 +92,8 @@ pub(crate) struct PskAuth {
     pub(crate) transition_disable: Option<u8>,
     pub(crate) extended_key_id: bool,
     pub(crate) rsne: Vec<u8>,
+    pub(crate) ft_mdie: Vec<u8>,
+    pub(crate) ft_ftie: Vec<u8>,
     pub(crate) rsnxe: Vec<u8>,
     pub(crate) ft_pmk_r1: Option<PmkR1>,
     pub(crate) pairwise_key_len: u16,
@@ -247,6 +249,8 @@ impl PskAuth {
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
+            ft_mdie: super::ies::ft_mdie(bss),
+            ft_ftie: Vec::new(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
@@ -273,6 +277,8 @@ impl PskAuth {
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
+            ft_mdie: super::ies::ft_mdie(bss),
+            ft_ftie: Vec::new(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
@@ -299,6 +305,8 @@ impl PskAuth {
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
             rsne: super::ies::rsne(bss).unwrap_or_default(),
+            ft_mdie: super::ies::ft_mdie(bss),
+            ft_ftie: Vec::new(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
@@ -323,7 +331,10 @@ impl PskAuth {
             group: group.clone(),
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
-            rsne: super::ies::rsne(bss).unwrap_or_default(),
+            rsne: super::ies::rsne_with_pmkid(bss, Some(pmk_r1.name))
+                .unwrap_or_default(),
+            ft_mdie: super::ies::ft_mdie(bss),
+            ft_ftie: Vec::new(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: Some(pmk_r1),
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
@@ -505,6 +516,8 @@ fn pad_key_data(mut plain: Vec<u8>) -> Vec<u8> {
 
 fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
     let mut plain = auth.rsne.clone();
+    plain.extend_from_slice(&auth.ft_mdie);
+    plain.extend_from_slice(&auth.ft_ftie);
     plain.extend_from_slice(&auth.rsnxe);
     plain.extend_from_slice(&gtk_kde(&auth.group.gtk, auth.group.gtk_index));
     if sta_mfp {
