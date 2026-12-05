@@ -76,6 +76,7 @@ class ShuliApdBackend(ApBackend):
         self.config_path = out / f"{self.scenario.key}-shuli-apd.yml"
         self.log_path = out / f"{self.scenario.key}-shuli-apd.log"
         self.control_dir = out / f"{self.scenario.key}-apd.sock"
+        self.control_dir.unlink(missing_ok=True)
         self.config_path.write_text(self._config(out))
         self.log_file = open(self.log_path, "w")
         env = {**os.environ, "RUST_LOG": "info"}
@@ -191,6 +192,7 @@ class HostapdBackend(ApBackend):
         executable = shutil.which("hostapd")
         out = ensure_run_dir()
         self.control_dir = out / f"{self.scenario.key}-hostapd-ctrl"
+        shutil.rmtree(self.control_dir, ignore_errors=True)
         self.control_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = out / f"{self.scenario.key}-hostapd.conf"
         self.log_path = out / f"{self.scenario.key}-hostapd.log"
@@ -203,8 +205,6 @@ class HostapdBackend(ApBackend):
                 "exec",
                 TEST_NET_NS,
                 executable,
-                "-f",
-                str(self.log_path),
                 str(self.config_path),
             ],
             stdout=self.log_file,
