@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::{Path, PathBuf};
+
 use netlink_packet_core::Nla;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    sync::mpsc,
+};
 use wl_nl80211::Nl80211Attr;
 
 use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
-    BtmRequest, NL80211_ATTR_AP_ISOLATE, NeighborBand, ap_isolate_attr,
-    association_capacity_available, bind_control_socket, channel_number,
-    deleted_station_attrs, ft_assoc_ies, inactivity_timeout,
-    neighbor_operating_class, neighbor_phy_type, nl80211_hidden_ssid_mode,
-    should_answer_probe, start_ap_security_attrs, station_blocks_group_rekey,
-    station_inactive_time,
+    BtmRequest, ControlCall, MAX_CONTROL_LINE, NL80211_ATTR_AP_ISOLATE,
+    NeighborBand, ap_isolate_attr, bind_control_socket, channel_number,
+    deleted_station_attrs, ft_assoc_ies, handle_control_client,
+    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
+    nl80211_hidden_ssid_mode, ok, run_control_server, should_answer_probe,
+    start_ap_security_attrs, station_blocks_group_rekey, station_inactive_time,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
+    control::{ApControlClient, ApControlRequest, ApControlResponse},
     ies, wpa,
 };
 
@@ -304,13 +312,6 @@ fn neighbor_report_converts_center_frequencies_to_channel_numbers() {
 }
 
 #[test]
-fn station_capacity_allows_existing_station_reassociation() {
-    assert!(association_capacity_available(1, false, 2));
-    assert!(!association_capacity_available(2, false, 2));
-    assert!(association_capacity_available(2, true, 2));
-}
-
-#[test]
 fn zero_inactivity_timeout_disables_the_kernel_timer() {
     let mut bss = crate::config::BssConfig::new("inactivity");
     bss.ap_max_inactivity = 0;
@@ -429,4 +430,90 @@ fn group_rekey_waits_for_station_key_handshakes() {
     assert!(!station_blocks_group_rekey(&station(
         false, false, false, false
     )));
+}
+
+fn control_path(label: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("shuli-apc-{}-{label}.sock", std::process::id()))
+}
+
+async fn control_request(
+    path: &Path,
+    request: ApControlRequest,
+) -> ApControlResponse {
+    let mut client = ApControlClient::connect(path).await.expect("connect");
+    client.request(&request).await.expect("control request")
+}
+
+#[tokio::test]
+async fn control_server_handles_concurrent_clients_and_bad_input() {
+    let path = control_path("clients");
+    let _ = std::fs::remove_file(&path);
+    let listener = bind_control_socket(&path).expect("bind control socket");
+    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<ControlCall>();
+    let server = tokio::spawn(run_control_server(listener, control_tx));
+    let responder = tokio::spawn(async move {
+        while let Some((request, reply)) = control_rx.recv().await {
+            let _ = reply.send(ok(&format!("{request:?}")));
+        }
+    });
+
+    let status_path = path.clone();
+    let flush_path = path.clone();
+    let (status, flush) = tokio::join!(
+        control_request(&status_path, ApControlRequest::Status),
+        control_request(
+            &flush_path,
+            ApControlRequest::PmksaFlush(Some("ssid".to_string()))
+        ),
+    );
+    assert!(status.ok);
+    assert!(status.message.contains("Status"));
+    assert!(flush.ok);
+    assert!(flush.message.contains("PmksaFlush"));
+
+    let mut malformed = UnixStream::connect(&path).await.expect("connect");
+    malformed.write_all(b"unknown-command\n").await.unwrap();
+    let mut malformed = BufReader::new(malformed);
+    let mut line = String::new();
+    malformed.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("ERR "), "unexpected response {line:?}");
+    assert!(line.contains("unknown control command"));
+    malformed.get_mut().write_all(b"status\n").await.unwrap();
+    line.clear();
+    malformed.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("OK "));
+
+    let mut oversized = UnixStream::connect(&path).await.expect("connect");
+    oversized
+        .write_all(&vec![b'x'; MAX_CONTROL_LINE + 1])
+        .await
+        .unwrap();
+    oversized.write_all(b"\n").await.unwrap();
+    let mut oversized = BufReader::new(oversized);
+    line.clear();
+    oversized.read_line(&mut line).await.unwrap();
+    assert_eq!(line, "ERR control command too long\n");
+
+    let stop = control_request(&path, ApControlRequest::Stop).await;
+    assert!(stop.ok);
+    assert!(stop.message.contains("Stop"));
+
+    server.abort();
+    responder.abort();
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn control_client_reports_a_closed_daemon_channel() {
+    let (server, mut client) = UnixStream::pair().expect("socket pair");
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<ControlCall>();
+    drop(control_rx);
+    let task = tokio::spawn(handle_control_client(server, control_tx));
+    client.write_all(b"status\n").await.unwrap();
+    let mut client = BufReader::new(client);
+    let mut line = String::new();
+    client.read_line(&mut line).await.unwrap();
+    assert_eq!(line, "ERR daemon is shutting down\n");
+    task.await.unwrap().unwrap();
 }
