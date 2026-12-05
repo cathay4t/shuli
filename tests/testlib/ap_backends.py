@@ -299,6 +299,7 @@ ca_cert={creds["ca_cert"]}
 server_cert={creds["server_cert"]}
 private_key={creds["server_key"]}
 own_ip_addr=127.0.0.1
+tls_flags=[ENABLE-TLSv1.3]
 """
         return """wpa=0
 auth_algs=1
