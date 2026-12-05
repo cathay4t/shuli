@@ -51,3 +51,7 @@ impl EapSession {
         self.peer.msk()
     }
 }
+
+#[cfg(test)]
+#[path = "../../unit_tests/ipsec_eap.rs"]
+mod tests;

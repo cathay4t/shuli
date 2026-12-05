@@ -144,3 +144,118 @@ fn selector_address(
         IpAddr::V6(Ipv6Addr::from(address.addr))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use netlink_packet_xfrm::{
+        Address, Id, Selector, UserAcquire, UserExpire, UserPolicyExpire,
+        UserPolicyInfo, UserReport, UserSaInfo,
+        monitor::{
+            AcquireMessage, ExpireMessage, PolicyExpireMessage, ReportMessage,
+        },
+    };
+
+    use super::*;
+
+    fn address(last: u8) -> Address {
+        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)))
+    }
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
+    }
+
+    fn selector() -> Selector {
+        Selector {
+            family: AF_INET,
+            saddr: address(1),
+            daddr: address(2),
+            ..Selector::default()
+        }
+    }
+
+    #[test]
+    fn converts_acquire_events() {
+        let message = XfrmMessage::Acquire(AcquireMessage {
+            acquire: UserAcquire {
+                id: Id {
+                    spi: 0x1122_3344,
+                    proto: 50,
+                    ..Id::default()
+                },
+                selector: selector(),
+                ..UserAcquire::default()
+            },
+            nlas: Vec::new(),
+        });
+        assert_eq!(
+            convert(message),
+            Some(XfrmEvent::Acquire {
+                source: ip(1),
+                destination: ip(2),
+                proto: 50,
+                spi: 0x1122_3344,
+            })
+        );
+    }
+
+    #[test]
+    fn converts_expire_events() {
+        let state = UserSaInfo {
+            reqid: 7,
+            id: Id {
+                spi: 0x5566_7788,
+                ..Id::default()
+            },
+            ..UserSaInfo::default()
+        };
+        let message = XfrmMessage::Expire(ExpireMessage {
+            expire: UserExpire { state, hard: 1 },
+        });
+        assert_eq!(
+            convert(message),
+            Some(XfrmEvent::Expire {
+                reqid: 7,
+                spi: 0x5566_7788,
+                hard: true,
+            })
+        );
+    }
+
+    #[test]
+    fn converts_policy_expire_events() {
+        let message = XfrmMessage::PolicyExpire(PolicyExpireMessage {
+            expire: UserPolicyExpire {
+                pol: UserPolicyInfo::default(),
+                hard: 0,
+            },
+            nlas: Vec::new(),
+        });
+        assert_eq!(
+            convert(message),
+            Some(XfrmEvent::PolicyExpire { hard: false })
+        );
+    }
+
+    #[test]
+    fn converts_report_events_and_ignores_other_messages() {
+        let message = XfrmMessage::Report(ReportMessage {
+            report: UserReport {
+                proto: 50,
+                selector: selector(),
+            },
+            nlas: Vec::new(),
+        });
+        assert_eq!(
+            convert(message),
+            Some(XfrmEvent::Report {
+                source: ip(1),
+                destination: ip(2),
+                proto: 50,
+            })
+        );
+        assert_eq!(convert(XfrmMessage::Other((99, Vec::new()))), None);
+    }
+}
