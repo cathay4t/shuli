@@ -170,27 +170,12 @@ pub(crate) async fn add_default_route(
     gateway: IpAddr,
 ) -> Result<(), WifiError> {
     let existing = current_default_routes(handle).await?;
-
-    if existing
-        .iter()
-        .any(|(gw, _, oif)| *gw == gateway && *oif == if_index)
-    {
-        log::debug!("default route via {gateway} already exists");
-        return Ok(());
-    }
-
-    // Less preferred than the highest existing metric; 500 when none of
-    // the existing default routes carries a metric.
-    let metric = if existing.is_empty() {
-        None
-    } else {
-        Some(
-            existing
-                .iter()
-                .filter_map(|(_, metric, _)| *metric)
-                .max()
-                .map_or(500, |m| m.saturating_add(1)),
-        )
+    let metric = match default_route_plan(&existing, gateway, if_index) {
+        DefaultRoutePlan::AlreadyInstalled => {
+            log::debug!("default route via {gateway} already exists");
+            return Ok(());
+        }
+        DefaultRoutePlan::Add { metric } => metric,
     };
 
     let route_msg = match gateway {
@@ -230,7 +215,7 @@ pub(crate) async fn add_default_route(
         .or_else(|e| {
             // EEXIST: an identical route appeared concurrently.  Not
             // fatal - the gateway is already routed.
-            if e.to_string().contains("File exists") {
+            if route_already_exists(&e) {
                 log::debug!("default route via {gateway} already exists");
                 Ok(())
             } else {
@@ -242,6 +227,44 @@ pub(crate) async fn add_default_route(
         None => log::info!("Added default route via {gateway}"),
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefaultRoutePlan {
+    AlreadyInstalled,
+    Add { metric: Option<u32> },
+}
+
+/// Decide whether a default route must be added and which metric keeps
+/// it less preferred than every existing default route in the main
+/// table.
+fn default_route_plan(
+    existing: &[(IpAddr, Option<u32>, u32)],
+    gateway: IpAddr,
+    if_index: u32,
+) -> DefaultRoutePlan {
+    if existing
+        .iter()
+        .any(|(gw, _, oif)| *gw == gateway && *oif == if_index)
+    {
+        return DefaultRoutePlan::AlreadyInstalled;
+    }
+    let metric = if existing.is_empty() {
+        None
+    } else {
+        Some(
+            existing
+                .iter()
+                .filter_map(|(_, metric, _)| *metric)
+                .max()
+                .map_or(500, |m| m.saturating_add(1)),
+        )
+    };
+    DefaultRoutePlan::Add { metric }
+}
+
+fn route_already_exists(error: &WifiError) -> bool {
+    error.msg.contains("File exists") || error.msg.contains("-EEXIST")
 }
 
 /// Default routes currently installed in the main table, as
