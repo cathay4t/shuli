@@ -161,6 +161,49 @@ fn connect_request_mfp_matrix_matches_the_security_mode() {
     }
 }
 
+#[test]
+fn fullmac_connect_uses_the_akm_for_each_supported_security_mode() {
+    for (security, expected) in [
+        (SecurityType::Wpa2Psk, Ieee80211AkmSuite::Psk),
+        (SecurityType::Wpa2PskSha256, Ieee80211AkmSuite::PskSha256),
+        (SecurityType::Wpa2Ent, Ieee80211AkmSuite::Ieee8021x),
+        (
+            SecurityType::Wpa2EntSha256,
+            Ieee80211AkmSuite::Ieee8021xSha256,
+        ),
+    ] {
+        let plan = connect_request_plan(
+            1,
+            SSID,
+            BSSID,
+            FREQ,
+            security,
+            Ieee80211CipherSuite::BipCmac128,
+            None,
+            false,
+            ControlPortMode::RawEapol,
+        )
+        .expect("supported FullMAC security mode");
+        assert!(plan.attrs.contains(&Nl80211Attr::Privacy), "{security:?}");
+        assert!(
+            plan.attrs.contains(&Nl80211Attr::AkmSuites(vec![expected])),
+            "{security:?}"
+        );
+        assert!(
+            plan.attrs.contains(&Nl80211Attr::CiphersPairwise(vec![
+                Ieee80211CipherSuite::Ccmp128,
+            ])),
+            "{security:?}"
+        );
+        assert!(
+            plan.attrs.contains(&Nl80211Attr::CipherGroup(
+                Ieee80211CipherSuite::Ccmp128
+            )),
+            "{security:?}"
+        );
+    }
+}
+
 #[rstest]
 #[case(SecurityType::Open, None)]
 #[case(SecurityType::Wpa2Psk, None)]
