@@ -29,6 +29,24 @@ pub fn build_ike(proposals: &[IkeProposal]) -> Vec<Proposal> {
         .collect()
 }
 
+pub fn build_ike_rekey(proposals: &[IkeProposal], spi: u64) -> Vec<Proposal> {
+    proposals
+        .iter()
+        .enumerate()
+        .map(|(index, proposal)| Proposal {
+            number: (index + 1) as u8,
+            protocol: codec::protocol_id::IKE,
+            spi: spi.to_be_bytes().to_vec(),
+            transforms: codec::ike_transforms(
+                proposal.encryption,
+                proposal.prf,
+                proposal.integrity,
+                proposal.dh,
+            ),
+        })
+        .collect()
+}
+
 pub fn build_esp(
     proposals: &[ChildProposal],
     spi: u32,
