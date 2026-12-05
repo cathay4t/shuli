@@ -7,6 +7,7 @@ fn entry(ssid: &str, interface: Option<&str>) -> config::WifiEntry {
         ssid: ssid.to_string(),
         password: None,
         bssid: None,
+        hints: Default::default(),
         hidden: false,
         prefered: false,
         roaming: true,

@@ -32,6 +32,17 @@ class WifiScenario:
     def station_secret(self) -> str | None:
         return self.station_password or self.password
 
+    @property
+    def frequency_mhz(self) -> int | None:
+        """Frequency hint for the configured channel, when known."""
+        if self.hw_mode == "g" and 1 <= self.channel <= 13:
+            return 2407 + 5 * self.channel
+        if self.hw_mode == "g" and self.channel == 14:
+            return 2484
+        if self.hw_mode == "a" and 32 <= self.channel <= 177:
+            return 5000 + 5 * self.channel
+        return None
+
 
 CERT_DIR = Path(__file__).resolve().parents[2] / "testdata" / "certs"
 EAP_IDENTITY = "shuli-test"
