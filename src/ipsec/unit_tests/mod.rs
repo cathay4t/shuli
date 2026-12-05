@@ -143,6 +143,87 @@ fn codec_round_trips_ipv6_traffic_selectors() {
     );
 }
 
+fn payload_boundary_samples() -> Vec<Payload> {
+    use std::net::Ipv6Addr;
+
+    vec![
+        Payload::Sa(vec![codec::Proposal {
+            number: 1,
+            protocol: codec::protocol_id::IKE,
+            spi: vec![0x11, 0x22],
+            transforms: codec::ike_transforms(
+                crate::config::EncryptionAlgorithm::AesGcm16_256,
+                crate::config::PrfAlgorithm::HmacSha2_256,
+                crate::config::IntegrityAlgorithm::None,
+                crate::config::DhGroup::Ecp256,
+            ),
+        }]),
+        Payload::Ke {
+            group: 19,
+            data: vec![4; 65],
+        },
+        Payload::Id {
+            initiator: true,
+            id_type: 2,
+            data: b"peer.example.org".to_vec(),
+        },
+        Payload::Cert {
+            encoding: 4,
+            data: vec![7; 8],
+        },
+        Payload::CertReq {
+            encoding: 4,
+            data: vec![8; 8],
+        },
+        Payload::Auth {
+            method: 2,
+            data: vec![9; 16],
+        },
+        Payload::Nonce(vec![1, 2, 3, 4]),
+        Payload::Notify {
+            protocol: codec::protocol_id::ESP,
+            spi: vec![0xaa, 0xbb, 0xcc, 0xdd],
+            notify_type: codec::notify_type::REKEY_SA,
+            data: vec![5, 6],
+        },
+        Payload::Delete {
+            protocol: codec::protocol_id::ESP,
+            spi_size: 4,
+            spis: vec![0x0102_0304],
+        },
+        Payload::Ts {
+            initiator: true,
+            selectors: vec![codec::TsSelector {
+                ts_type: 8,
+                protocol: 6,
+                start_port: 1000,
+                end_port: 2000,
+                start: IpAddr::V6(Ipv6Addr::LOCALHOST),
+                end: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1)),
+            }],
+        },
+        Payload::Config(vec![codec::ConfigAttribute {
+            type_: 1,
+            value: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))
+                .to_string()
+                .into_bytes(),
+        }]),
+        Payload::Eap(vec![0x02, 0x01, 0x00, 0x05, 0x01]),
+        Payload::Encrypted {
+            next: codec::payload_type::NONE,
+            data: vec![0x42; 16],
+        },
+        Payload::Other {
+            payload_type: codec::payload_type::VENDOR_ID,
+            data: b"shuli-test".to_vec(),
+        },
+    ]
+}
+
+fn set_message_length(message: &mut [u8], length: usize) {
+    message[24..28].copy_from_slice(&(length as u32).to_be_bytes());
+}
+
 #[test]
 fn codec_rejects_truncated_payloads() {
     let header = IkeHeader::new(1, 2, ExchangeType::IkeSaInit, 0x08, 0);
@@ -150,19 +231,51 @@ fn codec_rejects_truncated_payloads() {
         codec::Message::new(header, vec![Payload::Nonce(vec![1, 2, 3, 4])])
             .encode()
             .unwrap();
-    for length in 1..message.len() {
+    for length in 0..message.len() {
+        let truncated = &message[..length];
+        assert!(
+            codec::Message::decode(truncated).is_err(),
+            "accepted {length}/{} bytes with the original length field",
+            message.len()
+        );
         if length >= codec::IKE_HEADER_LEN {
-            let mut truncated = message[..length].to_vec();
-            // A truncated buffer is expected to fail if the header
-            // length still points past the end.
-            if length < message.len() {
-                truncated[24..28]
-                    .copy_from_slice(&(message.len() as u32).to_be_bytes());
-            }
-            let _ = codec::Message::decode(&truncated);
+            let mut adjusted = truncated.to_vec();
+            set_message_length(&mut adjusted, length);
+            assert!(
+                codec::Message::decode(&adjusted).is_err(),
+                "accepted {length}/{} bytes after fixing the length field",
+                message.len()
+            );
         }
     }
     assert!(codec::Message::decode(&message).is_ok());
+}
+
+#[test]
+fn codec_rejects_truncated_payload_boundaries() {
+    for payload in payload_boundary_samples() {
+        let kind = payload.payload_type();
+        let message = codec::Message::new(
+            IkeHeader::new(1, 2, ExchangeType::IkeAuth, 0x08, 0),
+            vec![payload.clone()],
+        )
+        .encode()
+        .unwrap();
+        assert_eq!(
+            codec::Message::decode(&message).unwrap().payloads,
+            vec![payload],
+            "full payload type {kind} must decode"
+        );
+        for length in codec::IKE_HEADER_LEN..message.len() {
+            let mut truncated = message[..length].to_vec();
+            set_message_length(&mut truncated, length);
+            assert!(
+                codec::Message::decode(&truncated).is_err(),
+                "payload type {kind} accepted truncation at {length}/{} bytes",
+                message.len()
+            );
+        }
+    }
 }
 
 #[test]
