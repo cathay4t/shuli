@@ -15,9 +15,12 @@ use std::{
 };
 
 use futures_channel::mpsc::UnboundedSender;
+#[cfg(feature = "enterprise")]
+use shuli_core::eapol::EapolEapFrame;
 use tokio::{io::unix::AsyncFd, task::JoinHandle};
+use wl_nl80211::Ieee80211EapolKeyFrame;
 
-use super::WifiEvent;
+use super::{WifiEvent, WifiState};
 use crate::{ETH_ALEN, ErrorKind, WifiError};
 
 const ETH_P_PAE: u16 = 0x888E;
@@ -29,6 +32,60 @@ pub(crate) struct RawEapolFrame {
     pub(crate) src: [u8; ETH_ALEN],
     /// EAPOL frame starting at the EAPOL header (no Ethernet header).
     pub(crate) payload: Vec<u8>,
+}
+
+/// A parsed control-port payload.
+#[derive(Debug)]
+pub(crate) enum ParsedControlFrame {
+    /// EAPOL-EAP. The payload is available when the enterprise feature is
+    /// enabled; without it the frame is still classified so it can be
+    /// ignored explicitly instead of being reported as malformed.
+    Eap(Vec<u8>),
+    /// EAPOL-Key (4-way or group-key handshake).
+    Key(Ieee80211EapolKeyFrame),
+    /// Truncated, wrong-version, or otherwise unparseable EAPOL.
+    Malformed,
+}
+
+/// Parse one EAPOL PDU from either control-port transport.
+pub(crate) fn parse_control_port_payload(frame: &[u8]) -> ParsedControlFrame {
+    let Some(length) = frame
+        .get(2..4)
+        .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+        .map(u16::from_be_bytes)
+    else {
+        return ParsedControlFrame::Malformed;
+    };
+    if frame.len() < 4 + usize::from(length) {
+        return ParsedControlFrame::Malformed;
+    }
+    #[cfg(feature = "enterprise")]
+    if let Some(eap) = EapolEapFrame::parse(frame) {
+        return ParsedControlFrame::Eap(eap.payload);
+    }
+    #[cfg(not(feature = "enterprise"))]
+    if frame.get(1) == Some(&0u8) {
+        return ParsedControlFrame::Eap(Vec::new());
+    }
+    match Ieee80211EapolKeyFrame::parse(frame) {
+        Some(key) => ParsedControlFrame::Key(key),
+        None => ParsedControlFrame::Malformed,
+    }
+}
+
+/// Whether a raw PAE datagram belongs to the current association attempt.
+pub(crate) fn raw_eapol_applies(
+    state: WifiState,
+    expected_bssid: [u8; ETH_ALEN],
+    frame: &RawEapolFrame,
+) -> bool {
+    frame.src == expected_bssid
+        && matches!(
+            state,
+            WifiState::Authenticating
+                | WifiState::ConnectedWithoutOffloadRekey
+                | WifiState::ConnectedWithOffloadRekey
+        )
 }
 
 /// Where EAPOL frames come from/go to for this interface.
@@ -193,20 +250,38 @@ fn recv_eapol(fd: RawFd) -> io::Result<Option<RawEapolFrame>> {
         return Err(io::Error::last_os_error());
     }
     let n = n as usize;
-    if n == 0 || sll.sll_protocol != ETH_P_PAE.to_be() {
-        return Ok(None);
-    }
-    if sll.sll_halen != ETH_ALEN as u8 {
-        return Ok(None);
+    Ok(decode_pae_datagram(
+        &buf[..n],
+        sll.sll_protocol,
+        &sll.sll_addr,
+        sll.sll_halen,
+    ))
+}
+
+fn decode_pae_datagram(
+    payload: &[u8],
+    protocol: u16,
+    addr: &[u8; 8],
+    halen: u8,
+) -> Option<RawEapolFrame> {
+    if payload.is_empty()
+        || protocol != ETH_P_PAE.to_be()
+        || halen != ETH_ALEN as u8
+    {
+        return None;
     }
     let mut src = [0u8; ETH_ALEN];
-    src.copy_from_slice(&sll.sll_addr[..ETH_ALEN]);
-    Ok(Some(RawEapolFrame {
+    src.copy_from_slice(&addr[..ETH_ALEN]);
+    Some(RawEapolFrame {
         src,
-        payload: buf[..n].to_vec(),
-    }))
+        payload: payload.to_vec(),
+    })
 }
 
 fn io_err(what: &str, e: io::Error) -> WifiError {
     WifiError::new(ErrorKind::Io, format!("{what}: {e}"))
 }
+
+#[cfg(test)]
+#[path = "../unit_tests/client_control_port.rs"]
+mod unit_tests;
