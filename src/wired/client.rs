@@ -2,7 +2,7 @@
 
 //! Unified wired client: 802.1X/EAP and MACsec/MKA.
 
-use shuli_core::{EapConfig, WifiError};
+use shuli_core::{EapConfig, ErrorKind, WifiError};
 
 use crate::{
     eap::{EapClient, EapState},
@@ -36,7 +36,7 @@ pub enum WiredState {
 }
 
 enum Mode {
-    Eap(EapClient),
+    Eap(Box<EapClient>),
     Macsec(Box<MkaSession>),
 }
 
@@ -60,7 +60,7 @@ impl WiredClient {
     ) -> Result<Self, WifiError> {
         let mode = match auth {
             WiredAuth::Eap(eap) => {
-                Mode::Eap(EapClient::init(iface_name, &eap)?)
+                Mode::Eap(Box::new(EapClient::init(iface_name, &eap)?))
             }
             WiredAuth::Macsec(config) => {
                 Mode::Macsec(Box::new(MkaSession::new(iface_name, &config)?))
@@ -76,6 +76,55 @@ impl WiredClient {
         self.state
     }
 
+    fn map_eap_state(state: EapState) -> WiredState {
+        match state {
+            EapState::Init => WiredState::Init,
+            EapState::Authenticating => WiredState::Authenticating,
+            EapState::Connected => WiredState::Connected,
+            EapState::Failed => WiredState::Failed,
+        }
+    }
+
+    /// Report that the physical link went down. EAP drops its
+    /// authentication state; MACsec requires a fresh client because
+    /// its raw socket and security associations are link-bound.
+    pub fn link_down(&mut self) -> WiredState {
+        self.state = match &mut self.mode {
+            Mode::Eap(client) => Self::map_eap_state(client.link_down()),
+            Mode::Macsec(_) => WiredState::Failed,
+        };
+        self.state
+    }
+
+    /// Report that the physical link returned. EAP starts a fresh
+    /// exchange; MACsec must be recreated by the caller.
+    pub fn link_up(&mut self) -> Result<WiredState, WifiError> {
+        self.state = match &mut self.mode {
+            Mode::Eap(client) => Self::map_eap_state(client.link_up()?),
+            Mode::Macsec(_) => {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "MACsec link recovery requires recreating the client",
+                ));
+            }
+        };
+        Ok(self.state)
+    }
+
+    /// Start a fresh EAP authentication exchange.
+    pub fn reauthenticate(&mut self) -> Result<WiredState, WifiError> {
+        self.state = match &mut self.mode {
+            Mode::Eap(client) => Self::map_eap_state(client.reauthenticate()?),
+            Mode::Macsec(_) => {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    "MKA reauthentication uses SAK rotation",
+                ));
+            }
+        };
+        Ok(self.state)
+    }
+
     /// Release resources: remove the MACsec netdev and its SAs.
     pub async fn shutdown(&mut self) -> Result<(), WifiError> {
         match &mut self.mode {
@@ -87,12 +136,7 @@ impl WiredClient {
     /// Advance the wired authentication flow by one step.
     pub async fn run(&mut self) -> Result<WiredState, WifiError> {
         self.state = match &mut self.mode {
-            Mode::Eap(client) => match client.run().await? {
-                EapState::Init => WiredState::Init,
-                EapState::Authenticating => WiredState::Authenticating,
-                EapState::Connected => WiredState::Connected,
-                EapState::Failed => WiredState::Failed,
-            },
+            Mode::Eap(client) => Self::map_eap_state(client.run().await?),
             Mode::Macsec(session) => {
                 if session.run().await? {
                     WiredState::Connected
