@@ -29,3 +29,72 @@ fn installed_sa_packet_numbers_are_not_reapplied() {
     let rx_scs = desired.rx_sc.as_ref().unwrap();
     assert_eq!(rx_scs[0].sa_list.as_ref().unwrap()[0].pn, None);
 }
+
+fn link_attributes(
+    base_index: u32,
+    sci: [u8; 8],
+    replay_window: u32,
+    encrypt: bool,
+) -> Vec<LinkAttribute> {
+    let mut macsec = vec![
+        InfoMacSec::Sci(sci_native(&sci)),
+        InfoMacSec::Port(1),
+        InfoMacSec::IcvLen(16),
+        InfoMacSec::CipherSuite(MacSecCipherId::GcmAes128),
+        InfoMacSec::Encrypt(encrypt),
+        InfoMacSec::Protect(true),
+        InfoMacSec::IncSci(true),
+        InfoMacSec::Es(false),
+        InfoMacSec::Scb(false),
+        InfoMacSec::Validation(MacSecValidate::Strict),
+    ];
+    if replay_window > 0 {
+        macsec.push(InfoMacSec::ReplayProtect(true));
+        macsec.push(InfoMacSec::Window(replay_window));
+    } else {
+        macsec.push(InfoMacSec::ReplayProtect(false));
+    }
+    vec![
+        LinkAttribute::Link(base_index),
+        LinkAttribute::LinkInfo(vec![
+            LinkInfo::Kind(InfoKind::MacSec),
+            LinkInfo::Data(InfoData::MacSec(macsec)),
+        ]),
+    ]
+}
+
+#[test]
+fn existing_macsec_link_is_validated_before_reuse() {
+    let sci = [0x02, 0, 0, 0, 0, 1, 0, 1];
+    let attributes = link_attributes(7, sci, 32, true);
+    assert_eq!(
+        validate_macsec_link("ms0", &attributes, 7, sci, 32, true),
+        Ok(())
+    );
+
+    let error = validate_macsec_link("ms0", &attributes, 8, sci, 32, true)
+        .expect_err("base interface mismatch");
+    assert!(error.contains("base interface"), "{error}");
+
+    let other_sci = [0x02, 0, 0, 0, 0, 2, 0, 1];
+    let error =
+        validate_macsec_link("ms0", &attributes, 7, other_sci, 32, true)
+            .expect_err("SCI mismatch");
+    assert!(error.contains("SCI"), "{error}");
+
+    let error = validate_macsec_link("ms0", &attributes, 7, sci, 32, false)
+        .expect_err("encrypt mismatch");
+    assert!(error.contains("encrypt"), "{error}");
+
+    let error = validate_macsec_link("ms0", &attributes, 7, sci, 64, true)
+        .expect_err("replay window mismatch");
+    assert!(error.contains("replay window"), "{error}");
+}
+
+#[test]
+fn non_macsec_link_is_rejected_for_reuse() {
+    let attributes = vec![LinkAttribute::Link(7)];
+    let error = validate_macsec_link("ms0", &attributes, 7, [1; 8], 0, true)
+        .expect_err("non-macsec link");
+    assert!(error.contains("not a MACsec link"), "{error}");
+}

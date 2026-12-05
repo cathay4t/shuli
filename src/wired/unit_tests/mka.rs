@@ -1,6 +1,248 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::VecDeque;
+
 use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MacsecOp {
+    Ensure {
+        base: String,
+        name: String,
+        sci: [u8; 8],
+        replay_window: u32,
+        encrypt: bool,
+    },
+    RemoveRxSc([u8; 8]),
+    ClearSas,
+    InstallTxSa {
+        an: u8,
+        ki: KeyId,
+        sak_len: usize,
+        active: bool,
+    },
+    InstallRxSa {
+        sci: [u8; 8],
+        an: u8,
+        ki: KeyId,
+        sak_len: usize,
+    },
+    SetTxSaActive(u8),
+    RemoveTxSa(u8),
+    RemoveRxSa {
+        sci: [u8; 8],
+        an: u8,
+    },
+    Shutdown,
+}
+
+struct FakeMkaIo {
+    mac: [u8; 6],
+    now: Instant,
+    random_seed: u8,
+    fail_random: bool,
+    sent: Vec<Vec<u8>>,
+    incoming: VecDeque<crate::eap::EapolFrame>,
+    ops: Vec<MacsecOp>,
+}
+
+impl FakeMkaIo {
+    fn new(now: Instant) -> Self {
+        Self {
+            mac: [0x02, 0, 0, 0, 0, 1],
+            now,
+            random_seed: 1,
+            fail_random: false,
+            sent: Vec::new(),
+            incoming: VecDeque::new(),
+            ops: Vec::new(),
+        }
+    }
+
+    fn advance(&mut self, duration: Duration) {
+        self.now += duration;
+    }
+}
+
+impl MkaIo for FakeMkaIo {
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+
+    fn now(&self) -> Instant {
+        self.now
+    }
+
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WifiError> {
+        if self.fail_random {
+            return Err(mka_err("fake random failure"));
+        }
+        for (offset, byte) in out.iter_mut().enumerate() {
+            *byte = self.random_seed.wrapping_add(offset as u8);
+        }
+        self.random_seed = self.random_seed.wrapping_add(1);
+        Ok(())
+    }
+
+    fn send(&mut self, payload: &[u8]) -> Result<(), WifiError> {
+        self.sent.push(payload.to_vec());
+        Ok(())
+    }
+
+    async fn receive(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<Option<crate::eap::EapolFrame>, WifiError> {
+        Ok(self.incoming.pop_front())
+    }
+
+    async fn ensure_macsec(
+        &mut self,
+        base_iface: &str,
+        name: &str,
+        sci: [u8; 8],
+        replay_window: u32,
+        encrypt: bool,
+    ) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::Ensure {
+            base: base_iface.to_string(),
+            name: name.to_string(),
+            sci,
+            replay_window,
+            encrypt,
+        });
+        Ok(())
+    }
+
+    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::RemoveRxSc(*sci));
+        Ok(())
+    }
+
+    async fn clear_sas(&mut self) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::ClearSas);
+        Ok(())
+    }
+
+    async fn install_tx_sa(
+        &mut self,
+        an: u8,
+        ki: &KeyId,
+        sak: &[u8],
+        active: bool,
+    ) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::InstallTxSa {
+            an,
+            ki: *ki,
+            sak_len: sak.len(),
+            active,
+        });
+        Ok(())
+    }
+
+    async fn install_rx_sa(
+        &mut self,
+        sci: &[u8; 8],
+        an: u8,
+        ki: &KeyId,
+        sak: &[u8],
+    ) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::InstallRxSa {
+            sci: *sci,
+            an,
+            ki: *ki,
+            sak_len: sak.len(),
+        });
+        Ok(())
+    }
+
+    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::SetTxSaActive(an));
+        Ok(())
+    }
+
+    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::RemoveTxSa(an));
+        Ok(())
+    }
+
+    async fn remove_rx_sa(
+        &mut self,
+        sci: &[u8; 8],
+        an: u8,
+    ) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::RemoveRxSa { sci: *sci, an });
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), WifiError> {
+        self.ops.push(MacsecOp::Shutdown);
+        Ok(())
+    }
+}
+
+fn test_config(can_be_key_server: bool, priority: u8) -> MacsecConfig {
+    MacsecConfig {
+        cak: vec![0x11; 16],
+        ckn: vec![0x22; 16],
+        key_server_priority: priority,
+        can_be_key_server,
+        macsec_iface: Some("fake-macsec".to_string()),
+        replay_window: 32,
+        encrypt: true,
+    }
+}
+
+fn test_session(config: &MacsecConfig) -> MkaSession<FakeMkaIo> {
+    MkaSession::new_with_io("fake0", config, FakeMkaIo::new(Instant::now()))
+        .expect("fake MKA session")
+}
+
+fn pdu_from(
+    session: &MkaSession<FakeMkaIo>,
+    mi: [u8; MI_LEN],
+    sci: [u8; 8],
+    mn: u32,
+    key_server: bool,
+    priority: u8,
+) -> MkaPdu {
+    MkaPdu {
+        basic: MkaBasic {
+            version: MKA_VERSION,
+            priority,
+            key_server,
+            macsec_desired: true,
+            macsec_capability: MACSEC_CAP_INTEGRITY_CONFIDENTIALITY,
+            sci,
+            mi,
+            mn,
+            algo_agility: ALGO_AGILITY,
+            ckn: session.ckn.clone(),
+        },
+        live_peers: vec![PeerId {
+            mi: session.mi,
+            mn: session.mn.wrapping_sub(1),
+        }],
+        potential_peers: Vec::new(),
+        sak_use: None,
+        dist_sak: None,
+    }
+}
+
+fn incoming(
+    session: &MkaSession<FakeMkaIo>,
+    src: [u8; 6],
+    pdu: &MkaPdu,
+) -> crate::eap::EapolFrame {
+    let payload = pdu
+        .build_eapol(&PAE_GROUP_ADDR, &src, &session.ick)
+        .expect("build MKPDU");
+    crate::eap::EapolFrame {
+        src,
+        dst: PAE_GROUP_ADDR,
+        payload,
+    }
+}
 
 fn hex(s: &str) -> Vec<u8> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -351,5 +593,353 @@ fn test_mkpdu_rejects_bad_icv() {
     let mut frame = pdu.build_eapol(&da, &sa, &ick).unwrap();
     let last = frame.len() - 1;
     frame[last] ^= 1;
+    assert!(MkaPdu::parse(&frame, &da, &sa, &ick).is_err());
+}
+
+#[tokio::test]
+async fn duplicate_sci_from_another_participant_is_ignored() {
+    let session = test_config(false, 0xff);
+    let mut session = test_session(&session);
+    let sci = [0x33, 0, 0, 0, 0, 1, 0, 1];
+    session.peers.push(live_peer(0x33, sci));
+    session.need_send = false;
+
+    let src = [0x02, 0, 0, 0, 0, 2];
+    let pdu = pdu_from(&session, [0x44; MI_LEN], sci, 2, false, 0xff);
+    session
+        .handle_frame(incoming(&session, src, &pdu))
+        .await
+        .unwrap();
+
+    assert_eq!(session.peers.len(), 1);
+    assert!(!session.need_send);
+    assert!(session.io.sent.is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_own_sci_with_a_different_mi_is_ignored() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let pdu = pdu_from(
+        &session,
+        [0x44; MI_LEN],
+        session.actor_sci(),
+        1,
+        false,
+        0xff,
+    );
+    let src = [0x02, 0, 0, 0, 0, 2];
+    session
+        .handle_frame(incoming(&session, src, &pdu))
+        .await
+        .unwrap();
+    assert!(session.peers.is_empty());
+}
+
+#[tokio::test]
+async fn key_server_election_uses_priority_then_sci() {
+    let config = test_config(true, 0x10);
+    let mut session = test_session(&config);
+    let mut preferred = live_peer(0x11, [0x01, 0, 0, 0, 0, 1, 0, 1]);
+    preferred.key_server = true;
+    preferred.priority = 0x05;
+    let mut other = live_peer(0x22, [0x02, 0, 0, 0, 0, 2, 0, 1]);
+    other.key_server = true;
+    other.priority = 0x20;
+    session.peers.push(preferred);
+    session.peers.push(other);
+
+    session.elect_key_server();
+    assert!(!session.is_key_server);
+    assert_eq!(session.key_server_sci, [0x01, 0, 0, 0, 0, 1, 0, 1]);
+
+    session.peers[0].priority = 0x10;
+    session.elect_key_server();
+    assert!(!session.is_key_server, "lower peer SCI wins a priority tie");
+
+    session.peers[0].sci = [0x03, 0, 0, 0, 0, 1, 0, 1];
+    session.elect_key_server();
+    assert!(session.is_key_server, "local SCI wins a priority tie");
+    assert_eq!(session.key_server_sci, session.actor_sci());
+}
+
+#[tokio::test]
+async fn expired_peer_removal_is_applied_to_macsec() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let sci = [0x51, 0, 0, 0, 0, 1, 0, 1];
+    let mut peer = live_peer(0x51, sci);
+    peer.last_seen = session.io.now() - Duration::from_secs(MKA_LIFE_SECS + 1);
+    session.peers.push(peer);
+
+    session.run().await.unwrap();
+
+    assert!(session.peers.is_empty());
+    assert!(session.io.ops.contains(&MacsecOp::RemoveRxSc(sci)));
+}
+
+#[tokio::test]
+async fn sak_rotation_retires_the_previous_association() {
+    let config = test_config(true, 0x10);
+    let mut session = test_session(&config);
+    session
+        .peers
+        .push(live_peer(0x66, [0x66, 0, 0, 0, 0, 1, 0, 1]));
+
+    session.ensure_sak().await.unwrap();
+    let first = session.lki.expect("first SAK");
+    let first_an = session.lan;
+    session.io.advance(Duration::from_secs(MKA_LIFE_SECS + 1));
+    session.need_new_sak = true;
+    session.ensure_sak().await.unwrap();
+    let second = session.lki.expect("second SAK");
+    assert_eq!(second.kn, first.kn + 1);
+    assert_ne!(session.lan, first_an);
+
+    session.peers[0].rx_ready = true;
+    session.retire_old_sak().await.unwrap();
+
+    assert!(session.oki.is_none());
+    assert_eq!(session.oan, 0);
+    assert!(session.io.ops.contains(&MacsecOp::RemoveTxSa(first_an)));
+    assert!(session.io.ops.contains(&MacsecOp::RemoveRxSa {
+        sci: session.peers[0].sci,
+        an: first_an,
+    }));
+}
+
+#[tokio::test]
+async fn old_sak_is_kept_until_all_live_peers_report_rx_ready() {
+    let config = test_config(true, 0x10);
+    let mut session = test_session(&config);
+    let peer_sci = [0x67, 0, 0, 0, 0, 1, 0, 1];
+    session.peers.push(live_peer(0x67, peer_sci));
+    session.ensure_sak().await.unwrap();
+    let first_an = session.lan;
+    session.io.advance(Duration::from_secs(MKA_LIFE_SECS + 1));
+    session.need_new_sak = true;
+    session.ensure_sak().await.unwrap();
+
+    session.peers[0].rx_ready = false;
+    assert!(!session.all_live_peers_rx_ready());
+    session.retire_old_sak().await.unwrap();
+    assert_eq!(session.oan, first_an);
+
+    session.peers[0].rx_ready = true;
+    assert!(session.all_live_peers_rx_ready());
+    session.retire_old_sak().await.unwrap();
+    assert_eq!(session.oan, 0);
+}
+
+#[tokio::test]
+async fn liveness_requires_the_peer_to_echo_a_recent_mn() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let src = [0x02, 0, 0, 0, 0, 3];
+    let pdu = pdu_from(
+        &session,
+        [0x77; MI_LEN],
+        [0x77, 0, 0, 0, 0, 1, 0, 1],
+        1,
+        false,
+        0xff,
+    );
+
+    session
+        .handle_frame(incoming(&session, src, &pdu))
+        .await
+        .unwrap();
+    assert!(session.peers[0].live);
+
+    session.need_send = false;
+    session
+        .handle_frame(incoming(&session, src, &pdu))
+        .await
+        .unwrap();
+    assert!(!session.need_send, "duplicate MN must not trigger a send");
+
+    let mut newer = pdu.clone();
+    newer.basic.mn = 2;
+    newer.basic.priority = 0x20;
+    session
+        .handle_frame(incoming(&session, src, &newer))
+        .await
+        .unwrap();
+    assert_eq!(session.peers[0].mn, 2);
+    assert_eq!(session.peers[0].priority, 0x20);
+    assert!(session.need_send);
+
+    let mut stale = newer.clone();
+    stale.basic.mn = 1;
+    stale.basic.priority = 0x01;
+    session.need_send = false;
+    session
+        .handle_frame(incoming(&session, src, &stale))
+        .await
+        .unwrap();
+    assert_eq!(session.peers[0].mn, 2);
+    assert_eq!(session.peers[0].priority, 0x20);
+    assert!(!session.need_send);
+}
+
+#[tokio::test]
+async fn bad_icv_and_truncated_mkpdu_are_ignored() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let src = [0x02, 0, 0, 0, 0, 4];
+    let pdu = pdu_from(
+        &session,
+        [0x88; MI_LEN],
+        [0x88, 0, 0, 0, 0, 1, 0, 1],
+        1,
+        false,
+        0xff,
+    );
+    let mut frame = incoming(&session, src, &pdu);
+    let last = frame.payload.len() - 1;
+    frame.payload[last] ^= 0x80;
+    session.handle_frame(frame).await.unwrap();
+    assert!(session.peers.is_empty());
+
+    let short = crate::eap::EapolFrame {
+        src,
+        dst: PAE_GROUP_ADDR,
+        payload: vec![EAPOL_VERSION, EAPOL_TYPE_MKA, 0, 20, 0, 0, 0, 0],
+    };
+    session.handle_frame(short).await.unwrap();
+    assert!(session.peers.is_empty());
+
+    let wrong_type = crate::eap::EapolFrame {
+        src,
+        dst: PAE_GROUP_ADDR,
+        payload: vec![EAPOL_VERSION, 0, 0, 0],
+    };
+    session.handle_frame(wrong_type).await.unwrap();
+    assert!(session.peers.is_empty());
+}
+
+#[tokio::test]
+async fn unsupported_distributed_sak_is_not_installed() {
+    for (cipher_suite, confidentiality_offset) in [
+        (Some([0, 0x80, 0xc2, 0, 1, 0, 0, 3]), 1),
+        (None, 2),
+        (None, 0),
+    ] {
+        let config = test_config(false, 0xff);
+        let mut session = test_session(&config);
+        let peer_sci = [0x99, 0, 0, 0, 0, 1, 0, 1];
+        let mut peer = live_peer(0x99, peer_sci);
+        peer.key_server = true;
+        session.peers.push(peer);
+        session.key_server_sci = peer_sci;
+
+        let mut pdu =
+            pdu_from(&session, [0x99; MI_LEN], peer_sci, 2, true, 0xff);
+        pdu.dist_sak = Some(DistSak {
+            an: 1,
+            confidentiality_offset,
+            kn: 1,
+            cipher_suite,
+            wrapped_sak: vec![0xa5; 24],
+        });
+        let src = [0x02, 0, 0, 0, 0, 5];
+        session
+            .handle_frame(incoming(&session, src, &pdu))
+            .await
+            .unwrap();
+
+        assert!(session.lki.is_none());
+        assert!(!session.io.ops.iter().any(|op| matches!(
+            op,
+            MacsecOp::InstallTxSa { .. } | MacsecOp::InstallRxSa { .. }
+        )));
+    }
+}
+
+#[tokio::test]
+async fn key_server_skips_non_macsec_peers() {
+    let config = test_config(true, 0x10);
+    let mut session = test_session(&config);
+    let mut peer = live_peer(0xab, [0xab, 0, 0, 0, 0, 1, 0, 1]);
+    peer.macsec_capability = MACSEC_CAP_NOT_IMPLEMENTED;
+    session.peers.push(peer);
+
+    session.ensure_sak().await.unwrap();
+
+    assert!(session.lki.is_none());
+    assert!(!session.io.ops.iter().any(|op| matches!(
+        op,
+        MacsecOp::InstallTxSa { .. } | MacsecOp::InstallRxSa { .. }
+    )));
+}
+
+#[tokio::test]
+async fn losing_the_last_live_peer_clears_sas() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    session.lki = Some(KeyId {
+        mi: [1; MI_LEN],
+        kn: 1,
+    });
+    session.lrx = true;
+    session.ltx = true;
+
+    session.drop_unsecure_sak().await.unwrap();
+
+    assert!(session.io.ops.contains(&MacsecOp::ClearSas));
+    assert!(session.lki.is_none());
+    assert!(!session.secured());
+}
+
+#[test]
+fn eap_cak_and_ckn_require_an_msk_and_ignore_mac_order() {
+    let mac1 = [0x00, 0x1b, 0x63, 0x93, 0xfc, 0xbc];
+    let mac2 = [0x00, 0xd0, 0xb7, 0x1a, 0x77, 0x17];
+    assert!(derive_eap_cak(&[0u8; 15], &mac1, &mac2).is_err());
+    assert!(derive_eap_ckn(&[0u8; 15], b"session", &mac1, &mac2).is_err());
+
+    let msk = [0x42u8; 16];
+    assert_eq!(
+        derive_eap_cak(&msk, &mac1, &mac2).unwrap(),
+        derive_eap_cak(&msk, &mac2, &mac1).unwrap()
+    );
+    assert_eq!(
+        derive_eap_ckn(&msk, b"session", &mac1, &mac2).unwrap(),
+        derive_eap_ckn(&msk, b"session", &mac2, &mac1).unwrap()
+    );
+}
+
+#[test]
+fn malformed_parameter_sets_are_rejected() {
+    let ick = [0x42u8; 16];
+    let da = PAE_GROUP_ADDR;
+    let sa = [0x02, 0, 0, 0, 0, 1];
+    assert!(MkaPdu::parse(&[3, 5, 0, 4, 0, 0, 0, 0], &da, &sa, &ick).is_err());
+    assert!(MkaPdu::parse(&[3, 5, 0, 19, 0, 0, 0], &da, &sa, &ick).is_err());
+
+    let mut body = vec![0u8; 32];
+    body[0] = MKA_VERSION;
+    body[3] = 28;
+    let mut pdu = vec![EAPOL_VERSION, EAPOL_TYPE_MKA, 0, 0];
+    pdu.extend_from_slice(&body);
+    let mut frame = pdu.clone();
+    frame[2..4].copy_from_slice(&((body.len() + ICV_LEN) as u16).to_be_bytes());
+    let icv = compute_icv(&ick, &da, &sa, &frame).unwrap();
+    frame.extend_from_slice(&icv);
+    assert!(MkaPdu::parse(&frame, &da, &sa, &ick).is_ok());
+
+    let mut truncated = frame.clone();
+    truncated[2..4].copy_from_slice(&24u16.to_be_bytes());
+    truncated.truncate(4 + 24);
+    assert!(MkaPdu::parse(&truncated, &da, &sa, &ick).is_err());
+
+    let mut bad_length = body.clone();
+    bad_length[3] = 31;
+    let mut frame = vec![EAPOL_VERSION, EAPOL_TYPE_MKA, 0, 0];
+    frame.extend_from_slice(&bad_length);
+    frame[2..4]
+        .copy_from_slice(&((bad_length.len() + ICV_LEN) as u16).to_be_bytes());
+    let icv = compute_icv(&ick, &da, &sa, &frame).unwrap();
+    frame.extend_from_slice(&icv);
     assert!(MkaPdu::parse(&frame, &da, &sa, &ick).is_err());
 }
