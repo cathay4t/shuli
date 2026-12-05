@@ -15,12 +15,13 @@ use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
     BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
-    NL80211_ATTR_AP_ISOLATE, NeighborBand, Station, ap_isolate_attr,
-    bind_control_socket, channel_number, deleted_station_attrs, ft_assoc_ies,
-    handle_control_client, inactivity_timeout, neighbor_operating_class,
-    neighbor_phy_type, nl80211_hidden_ssid_mode, ok, run_control_server,
-    should_answer_probe, start_ap_security_attrs, start_bss,
-    station_blocks_group_rekey, station_inactive_time, stop_bss,
+    NL80211_ATTR_AP_ISOLATE, NeighborBand, Station, akm_suite, ap_isolate_attr,
+    bind_control_socket, build_eap_config, channel_number,
+    deleted_station_attrs, ft_assoc_ies, handle_control_client,
+    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
+    nl80211_hidden_ssid_mode, ok, run_control_server, should_answer_probe,
+    start_ap_security_attrs, start_bss, station_blocks_group_rekey,
+    station_inactive_time, stop_bss,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
@@ -717,4 +718,83 @@ async fn acl_failure_does_not_take_the_bss_off_the_air() {
     assert!(bss.group_rekey_at.is_some());
     assert_eq!(io.acl_calls, 1);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn start_ap_attributes_cover_every_supported_security_mode() {
+    use wl_nl80211::Nl80211Attr;
+
+    for mode in [
+        SecurityMode::Open,
+        SecurityMode::Wpa2Psk,
+        SecurityMode::Wpa2PskSha256,
+        SecurityMode::Sae,
+        SecurityMode::Owe,
+        SecurityMode::Wpa2Eap,
+        SecurityMode::Wpa3Eap,
+        SecurityMode::FtPsk,
+        SecurityMode::FtSae,
+    ] {
+        let attrs = start_ap_security_attrs(&SecurityConfig {
+            mode,
+            ..Default::default()
+        });
+        if mode == SecurityMode::Open {
+            assert!(attrs.is_empty());
+            continue;
+        }
+        assert!(attrs.contains(&Nl80211Attr::ControlPort));
+        assert!(attrs.contains(&Nl80211Attr::WpaVersions(
+            wl_nl80211::Nl80211WpaVersions::WPA2
+        )));
+        assert!(
+            attrs.contains(&Nl80211Attr::AkmSuites(vec![akm_suite(mode)])),
+            "missing AKM for {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn enterprise_bss_requires_an_eap_server_section() {
+    for mode in [SecurityMode::Wpa2Eap, SecurityMode::Wpa3Eap] {
+        let mut bss = crate::config::BssConfig::new("enterprise");
+        bss.security.mode = mode;
+        assert!(build_eap_config(&bss).is_err(), "accepted {mode:?}");
+    }
+    let open = crate::config::BssConfig::new("open");
+    assert!(build_eap_config(&open).unwrap().is_none());
+}
+
+#[test]
+fn owe_rejects_missing_and_invalid_dh_elements() {
+    use shuli_core::wifi_crypto::owe::{OweAuth, find_owe_dh_element};
+
+    assert!(find_owe_dh_element(&[]).is_none());
+    assert!(find_owe_dh_element(&[255, 8, 32]).is_none());
+
+    let mut owe = OweAuth::new();
+    let err = owe.process_sta_dh_element(&[]).unwrap_err();
+    assert!(err.msg.contains("too short"));
+    let err = owe.process_sta_dh_element(&[20, 0, 0, 0, 0]).unwrap_err();
+    assert!(err.msg.contains("too short"));
+
+    let mut wrong_group = vec![20, 0];
+    wrong_group.resize(2 + 65, 0);
+    let err = owe.process_sta_dh_element(&wrong_group).unwrap_err();
+    assert!(err.msg.contains("unsupported OWE group"));
+}
+
+#[tokio::test]
+async fn station_removal_clears_authentication_and_query_state() {
+    let mut bss = test_bss("remove", "wlan-remove", 41);
+    let mac = [0x02, 0, 0, 0, 0, 0x41];
+    bss.stations.insert(mac, test_station(5));
+    bss.sae_sessions.insert(mac, super::SaeSession::default());
+    bss.sa_queries
+        .start(mac, 0x1234, tokio::time::Instant::now());
+    assert!(bss.remove_station(mac));
+    assert!(!bss.stations.contains_key(&mac));
+    assert!(!bss.sae_sessions.contains_key(&mac));
+    assert!(!bss.sa_queries.remove(mac));
+    assert!(!bss.remove_station(mac));
 }
