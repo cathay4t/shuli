@@ -122,9 +122,14 @@ class WpaSupplicantBackend(StaBackend):
         self.wait_connected()
 
     def _config(self) -> str:
+        sae_pwe = (
+            f"sae_pwe={self.scenario.sae_pwe}\n"
+            if self.scenario.security == "sae"
+            else ""
+        )
         base = f"""ctrl_interface={self.control_dir}
 update_config=1
-"""
+{sae_pwe}"""
         if self.scenario.security == "wpa2-psk":
             return base + f"""
 network={{
@@ -140,7 +145,6 @@ network={{
     key_mgmt=SAE
     sae_password="{self.scenario.password}"
     ieee80211w=2
-    sae_pwe={self.scenario.sae_pwe}
 }}
 """
         if self.scenario.security == "owe":
