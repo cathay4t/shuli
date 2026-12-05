@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::time::Duration;
+
+use super::*;
+
+fn entry(ssid: &str) -> WifiEntry {
+    WifiEntry {
+        ssid: ssid.to_string(),
+        password: None,
+        bssid: None,
+        hidden: false,
+        prefered: false,
+        roaming: true,
+        roaming_threshold: shuli_wifi::DEFAULT_ROAM_THRESHOLD_DBM,
+        switch_ssid_lower_than_dbm:
+            shuli_wifi::DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
+        wowlan: false,
+        eap: None,
+        sae_pwe: crate::config::SaePweConfig::Auto,
+        sae_password_id: None,
+        ocv: false,
+        ext_key_id: false,
+        interface: Some("wlan0".to_string()),
+        dns: None,
+        ipv4: None,
+        ipv6: None,
+    }
+}
+
+fn group(ssid: &str) -> Vec<(String, Vec<WifiEntry>)> {
+    vec![("wlan0".to_string(), vec![entry(ssid)])]
+}
+
+fn snapshot(
+    id: u64,
+    link: WifiLinkState,
+    ssid: Option<&str>,
+    last_error: Option<ErrorKind>,
+) -> WifiSnapshot {
+    WifiSnapshot {
+        id,
+        interface: "wlan0".to_string(),
+        link,
+        ssid: ssid.map(str::to_string),
+        last_error,
+    }
+}
+
+fn connected(ssid: &str) -> WifiSnapshot {
+    snapshot(1, WifiLinkState::Connected, Some(ssid), None)
+}
+
+fn apply_action(ssid: &str, settings: NetworkSettings) -> WifiAction {
+    WifiAction::ApplyNetwork {
+        interface: "wlan0".to_string(),
+        ssid: ssid.to_string(),
+        settings,
+    }
+}
+
+#[test]
+fn connected_network_is_applied_only_once() {
+    let mut reconciler = WifiReconciler::default();
+    let groups = group("Home");
+    let expected = apply_action("Home", NetworkSettings::default());
+
+    let decision = reconciler.observe(&connected("Home"), &groups);
+    assert_eq!(decision.actions, vec![expected]);
+    assert!(reconciler.connected());
+    assert_eq!(reconciler.connected_ssid("wlan0"), Some("Home"));
+    assert_eq!(reconciler.applied_ssid("wlan0"), None);
+
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+    assert!(
+        reconciler
+            .observe(&connected("Home"), &groups)
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
+fn static_ipv4_ipv6_and_dns_reach_the_effect() {
+    let mut network = entry("Office");
+    network.dns = Some(DnsConfig {
+        nameservers: vec!["192.0.2.53".to_string()],
+        searches: vec!["example.test".to_string()],
+    });
+    network.ipv4 = Some(IpConfig {
+        auto: false,
+        address: vec![crate::config::IpAddress {
+            ip: "192.0.2.10".to_string(),
+            prefix_length: 24,
+        }],
+        gateway: Some("192.0.2.1".to_string()),
+    });
+    network.ipv6 = Some(IpConfig {
+        auto: false,
+        address: vec![crate::config::IpAddress {
+            ip: "2001:db8::10".to_string(),
+            prefix_length: 64,
+        }],
+        gateway: Some("2001:db8::1".to_string()),
+    });
+    let groups = vec![("wlan0".to_string(), vec![network.clone()])];
+
+    let decision =
+        WifiReconciler::default().observe(&connected("Office"), &groups);
+    let [WifiAction::ApplyNetwork { settings, .. }] =
+        decision.actions.as_slice()
+    else {
+        panic!("expected one network apply action: {decision:?}");
+    };
+    assert_eq!(settings.dns, network.dns);
+    assert_eq!(settings.ipv4, network.ipv4);
+    assert_eq!(settings.ipv6, network.ipv6);
+}
+
+#[test]
+fn transient_state_without_a_link_clears_connected_ssid() {
+    let groups = group("Home");
+    for link in [
+        WifiLinkState::Connecting,
+        WifiLinkState::Roaming,
+        WifiLinkState::Disconnecting,
+    ] {
+        let mut reconciler = WifiReconciler::default();
+        reconciler.observe(&connected("Home"), &groups);
+        reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+        assert_eq!(reconciler.connected_ssid("wlan0"), Some("Home"));
+
+        reconciler.observe(&snapshot(1, link, None, None), &groups);
+        assert_eq!(reconciler.connected_ssid("wlan0"), None);
+        assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+    }
+}
+
+#[test]
+fn failed_and_unavailable_states_report_the_failure_kind() {
+    let groups = group("Home");
+    for link in [
+        WifiLinkState::Retrying,
+        WifiLinkState::Disconnected,
+        WifiLinkState::Unavailable,
+    ] {
+        let mut reconciler = WifiReconciler::default();
+        let auth = reconciler.observe(
+            &snapshot(1, link, None, Some(ErrorKind::WrongPassword)),
+            &groups,
+        );
+        assert_eq!(
+            auth.warnings,
+            vec![WifiWarning::AuthenticationFailure {
+                interface: "wlan0".to_string(),
+            }]
+        );
+        let other = reconciler.observe(
+            &snapshot(1, link, None, Some(ErrorKind::ConnectFailed)),
+            &groups,
+        );
+        assert_eq!(
+            other.warnings,
+            vec![WifiWarning::ConnectionFailure {
+                interface: "wlan0".to_string(),
+            }]
+        );
+        assert!(
+            reconciler
+                .observe(&snapshot(1, link, None, None), &groups)
+                .warnings
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn connected_without_ssid_and_unknown_ssid_are_not_configured() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    let decision = reconciler
+        .observe(&snapshot(1, WifiLinkState::Connected, None, None), &groups);
+    assert!(decision.actions.is_empty());
+    assert_eq!(
+        decision.warnings,
+        vec![WifiWarning::ConnectedWithoutSsid {
+            interface: "wlan0".to_string(),
+        }]
+    );
+
+    let decision = reconciler.observe(&connected("Guest"), &groups);
+    assert!(decision.actions.is_empty());
+    assert_eq!(
+        decision.warnings,
+        vec![WifiWarning::NoConfigEntry {
+            interface: "wlan0".to_string(),
+            ssid: "Guest".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn failed_ip_setup_uses_capped_exponential_backoff() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    let start = Instant::now();
+    reconciler.observe(&connected("Home"), &groups);
+    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+
+    reconciler.ip_result("wlan0", "Home", Err(&error), start);
+    assert_eq!(
+        reconciler.retry_deadline("wlan0"),
+        Some(start + IP_RETRY_INITIAL)
+    );
+    assert!(
+        reconciler
+            .due_retries(&groups, start + Duration::from_secs(9))
+            .is_empty()
+    );
+    let first = reconciler.due_retries(&groups, start + IP_RETRY_INITIAL);
+    assert_eq!(
+        first,
+        vec![apply_action("Home", NetworkSettings::default())]
+    );
+
+    let second_at = start + IP_RETRY_INITIAL;
+    reconciler.ip_result("wlan0", "Home", Err(&error), second_at);
+    assert_eq!(
+        reconciler.retry_deadline("wlan0"),
+        Some(second_at + IP_RETRY_INITIAL * 2)
+    );
+
+    let third_at = second_at + IP_RETRY_INITIAL * 2;
+    reconciler.due_retries(&groups, third_at);
+    reconciler.ip_result("wlan0", "Home", Err(&error), third_at);
+    assert_eq!(
+        reconciler.retry_deadline("wlan0"),
+        Some(third_at + IP_RETRY_INITIAL * 4)
+    );
+
+    for _ in 0..20 {
+        let deadline = reconciler.retry_deadline("wlan0").unwrap();
+        reconciler.due_retries(&groups, deadline);
+        reconciler.ip_result("wlan0", "Home", Err(&error), deadline);
+    }
+    let deadline = reconciler.retry_deadline("wlan0").unwrap();
+    reconciler.due_retries(&groups, deadline);
+    reconciler.ip_result("wlan0", "Home", Err(&error), deadline);
+    assert_eq!(
+        reconciler.retry_deadline("wlan0"),
+        Some(deadline + IP_RETRY_MAX)
+    );
+}
+
+#[test]
+fn ip_success_cancels_a_pending_retry() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    let now = Instant::now();
+    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Err(&error), now);
+    assert!(reconciler.next_retry_at().is_some());
+
+    reconciler.ip_result("wlan0", "Home", Ok(()), now);
+    assert_eq!(reconciler.next_retry_at(), None);
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+}
+
+#[test]
+fn retries_are_independent_per_interface() {
+    let groups = vec![
+        ("wlan0".to_string(), vec![entry("Home")]),
+        ("wlan1".to_string(), vec![entry("Office")]),
+    ];
+    let mut reconciler = WifiReconciler::default();
+    let now = Instant::now();
+    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.observe(
+        &WifiSnapshot {
+            id: 2,
+            interface: "wlan1".to_string(),
+            link: WifiLinkState::Connected,
+            ssid: Some("Office".to_string()),
+            last_error: None,
+        },
+        &groups,
+    );
+    reconciler.ip_result("wlan0", "Home", Err(&error), now);
+    reconciler.ip_result("wlan1", "Office", Err(&error), now);
+
+    assert_eq!(reconciler.next_retry_at(), Some(now + IP_RETRY_INITIAL));
+    let actions = reconciler.due_retries(&groups, now + IP_RETRY_INITIAL);
+    assert_eq!(actions.len(), 2);
+    assert!(actions.contains(&WifiAction::ApplyNetwork {
+        interface: "wlan0".to_string(),
+        ssid: "Home".to_string(),
+        settings: NetworkSettings::default(),
+    }));
+    assert!(actions.contains(&WifiAction::ApplyNetwork {
+        interface: "wlan1".to_string(),
+        ssid: "Office".to_string(),
+        settings: NetworkSettings::default(),
+    }));
+}
+
+#[test]
+fn interface_removal_forgets_state_and_readdition_reapplies() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+
+    reconciler.interface_removed(1);
+    assert_eq!(reconciler.connected_ssid("wlan0"), None);
+    assert_eq!(reconciler.applied_ssid("wlan0"), None);
+
+    let decision = reconciler.observe(
+        &snapshot(2, WifiLinkState::Connected, Some("Home"), None),
+        &groups,
+    );
+    assert_eq!(
+        decision.actions,
+        vec![apply_action("Home", NetworkSettings::default())]
+    );
+}
+
+#[test]
+fn switching_ssid_queues_the_new_network_and_resets_backoff() {
+    let groups =
+        vec![("wlan0".to_string(), vec![entry("Home"), entry("Office")])];
+    let mut reconciler = WifiReconciler::default();
+    let now = Instant::now();
+    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Err(&error), now);
+    assert!(reconciler.next_retry_at().is_some());
+
+    let decision = reconciler.observe(&connected("Office"), &groups);
+    assert_eq!(
+        decision.actions,
+        vec![apply_action("Office", NetworkSettings::default())]
+    );
+    assert_eq!(reconciler.next_retry_at(), None);
+}
