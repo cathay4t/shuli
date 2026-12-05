@@ -9,10 +9,11 @@
 use std::{collections::HashMap, future::Future, io, pin::Pin};
 
 use shuli_core::{ErrorKind, WifiError};
+use tokio::sync::mpsc;
 
 use crate::{
     config::DnsConfig,
-    dhcp,
+    dhcp::{self, DhcpUpdate, DhcpV4Session},
     ip::{self, IpResource},
     state::NetworkSettings,
 };
@@ -33,6 +34,7 @@ pub(crate) trait NetworkBackend {
     fn apply<'a>(
         &'a mut self,
         request: NetworkRequest<'a>,
+        updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
     ) -> BoxFuture<'a, Result<Self::Applied, WifiError>>;
 
     fn cleanup<'a>(
@@ -40,6 +42,12 @@ pub(crate) trait NetworkBackend {
         interface: &'a str,
         applied: Self::Applied,
     ) -> BoxFuture<'a, Result<(), WifiError>>;
+
+    fn update_dns(
+        &mut self,
+        interface: &str,
+        dns: Option<DnsConfig>,
+    ) -> Result<(), WifiError>;
 }
 
 /// Owns the resources installed for every interface.
@@ -62,6 +70,7 @@ impl<B: NetworkBackend> NetworkManager<B> {
     pub(crate) async fn apply(
         &mut self,
         request: NetworkRequest<'_>,
+        updates: &mpsc::UnboundedSender<DhcpUpdate>,
     ) -> Result<(), WifiError> {
         let interface = request.interface.to_string();
         let ssid = request.ssid.to_string();
@@ -73,9 +82,34 @@ impl<B: NetworkBackend> NetworkManager<B> {
                 request.ssid
             );
         }
-        let applied = self.backend.apply(request).await?;
+        let applied = self.backend.apply(request, updates).await?;
         self.applied.insert(interface, (ssid, applied));
         Ok(())
+    }
+
+    /// Apply a DNS update from the DHCP renewal task only while the
+    /// originating network is still active.
+    pub(crate) fn update_dns(
+        &mut self,
+        interface: &str,
+        ssid: &str,
+        dns: Option<DnsConfig>,
+    ) {
+        if !self.is_active(interface, ssid) {
+            log::debug!(
+                "ignoring stale DHCP DNS update for {ssid} on {interface}"
+            );
+            return;
+        }
+        if let Err(error) = self.backend.update_dns(interface, dns) {
+            log::warn!("DHCP DNS update on {interface} failed: {error}");
+        }
+    }
+
+    pub(crate) fn is_active(&self, interface: &str, ssid: &str) -> bool {
+        self.applied
+            .get(interface)
+            .is_some_and(|(active_ssid, _)| active_ssid == ssid)
     }
 
     pub(crate) async fn cleanup(
@@ -168,6 +202,7 @@ impl DnsRegistry {
 
 pub(crate) struct SystemAppliedNetwork {
     resources: Vec<IpResource>,
+    dhcp: Option<DhcpV4Session>,
 }
 
 /// Production network backend.
@@ -270,21 +305,28 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
     fn apply<'a>(
         &'a mut self,
         request: NetworkRequest<'a>,
+        updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
     ) -> BoxFuture<'a, Result<Self::Applied, WifiError>> {
         Box::pin(async move {
             let iface_name = request.interface;
             let mut dns = request.settings.dns.clone();
             let mut resources = Vec::new();
+            let mut dhcp_session = None;
 
             let result = async {
                 if let Some(ipv4) = request.settings.ipv4.as_ref()
                     && ipv4.auto
                 {
-                    let lease = dhcp::run_dhcpv4(iface_name).await?;
-                    resources.extend(lease.resources);
+                    let lease = dhcp::run_dhcpv4(
+                        iface_name,
+                        request.ssid,
+                        updates.clone(),
+                    )
+                    .await?;
                     if dns.is_none() {
                         dns = lease.dns;
                     }
+                    dhcp_session = Some(lease.session);
                 }
 
                 if let Some(ipv6) = request.settings.ipv6.as_ref()
@@ -307,13 +349,19 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
             .await;
 
             if let Err(error) = result {
+                if let Some(session) = dhcp_session.take() {
+                    session.shutdown().await;
+                }
                 ip::remove_ip_resources(&resources).await;
                 if let Err(dns_error) = self.sync_dns(iface_name, None) {
                     log::warn!("DNS rollback on {iface_name}: {dns_error}");
                 }
                 return Err(error);
             }
-            Ok(SystemAppliedNetwork { resources })
+            Ok(SystemAppliedNetwork {
+                resources,
+                dhcp: dhcp_session,
+            })
         })
     }
 
@@ -323,9 +371,20 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
         applied: Self::Applied,
     ) -> BoxFuture<'a, Result<(), WifiError>> {
         Box::pin(async move {
+            if let Some(session) = applied.dhcp {
+                session.shutdown().await;
+            }
             ip::remove_ip_resources(&applied.resources).await;
             self.sync_dns(interface, None)
         })
+    }
+
+    fn update_dns(
+        &mut self,
+        interface: &str,
+        dns: Option<DnsConfig>,
+    ) -> Result<(), WifiError> {
+        self.sync_dns(interface, dns)
     }
 }
 

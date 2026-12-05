@@ -17,6 +17,7 @@ impl NetworkBackend for FakeBackend {
     fn apply<'a>(
         &'a mut self,
         request: NetworkRequest<'a>,
+        _updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
     ) -> BoxFuture<'a, Result<Self::Applied, WifiError>> {
         Box::pin(async move {
             self.events
@@ -49,6 +50,15 @@ impl NetworkBackend for FakeBackend {
             Ok(())
         })
     }
+
+    fn update_dns(
+        &mut self,
+        interface: &str,
+        _dns: Option<DnsConfig>,
+    ) -> Result<(), WifiError> {
+        self.events.lock().unwrap().push(format!("dns {interface}"));
+        Ok(())
+    }
 }
 
 fn settings() -> NetworkSettings {
@@ -64,21 +74,28 @@ async fn switching_networks_cleans_up_the_old_ssid_first() {
     };
     let mut manager = NetworkManager::new(backend);
     let settings = settings();
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
 
     manager
-        .apply(NetworkRequest {
-            interface: "wlan0",
-            ssid: "Home",
-            settings: &settings,
-        })
+        .apply(
+            NetworkRequest {
+                interface: "wlan0",
+                ssid: "Home",
+                settings: &settings,
+            },
+            &updates,
+        )
         .await
         .unwrap();
     manager
-        .apply(NetworkRequest {
-            interface: "wlan0",
-            ssid: "Office",
-            settings: &settings,
-        })
+        .apply(
+            NetworkRequest {
+                interface: "wlan0",
+                ssid: "Office",
+                settings: &settings,
+            },
+            &updates,
+        )
         .await
         .unwrap();
 
@@ -101,14 +118,18 @@ async fn cleanup_is_idempotent_and_cleanup_all_drains_state() {
     };
     let mut manager = NetworkManager::new(backend);
     let settings = settings();
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
 
     for (interface, ssid) in [("wlan0", "Home"), ("wlan1", "Office")] {
         manager
-            .apply(NetworkRequest {
-                interface,
-                ssid,
-                settings: &settings,
-            })
+            .apply(
+                NetworkRequest {
+                    interface,
+                    ssid,
+                    settings: &settings,
+                },
+                &updates,
+            )
             .await
             .unwrap();
     }
@@ -140,6 +161,7 @@ async fn a_failed_apply_drops_the_old_ownership() {
     };
     let mut manager = NetworkManager::new(backend);
     let settings = settings();
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
 
     // Seed an applied network without using the failing backend method.
     manager.applied.insert(
@@ -147,11 +169,14 @@ async fn a_failed_apply_drops_the_old_ownership() {
         ("Home".to_string(), "Home".to_string()),
     );
     let error = manager
-        .apply(NetworkRequest {
-            interface: "wlan0",
-            ssid: "Office",
-            settings: &settings,
-        })
+        .apply(
+            NetworkRequest {
+                interface: "wlan0",
+                ssid: "Office",
+                settings: &settings,
+            },
+            &updates,
+        )
         .await
         .unwrap_err();
     assert!(error.msg.contains("apply failed"));
@@ -171,23 +196,66 @@ async fn cleanup_failure_does_not_block_the_new_network() {
     };
     let mut manager = NetworkManager::new(backend);
     let settings = settings();
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
     manager.applied.insert(
         "wlan0".to_string(),
         ("Home".to_string(), "Home".to_string()),
     );
 
     manager
-        .apply(NetworkRequest {
-            interface: "wlan0",
-            ssid: "Office",
-            settings: &settings,
-        })
+        .apply(
+            NetworkRequest {
+                interface: "wlan0",
+                ssid: "Office",
+                settings: &settings,
+            },
+            &updates,
+        )
         .await
         .unwrap();
     assert_eq!(
         *events.lock().unwrap(),
         vec!["cleanup wlan0 Home", "apply wlan0 Office"]
     );
+}
+
+#[tokio::test]
+async fn dns_updates_are_filtered_by_the_active_ssid() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let backend = FakeBackend {
+        events: events.clone(),
+        ..Default::default()
+    };
+    let mut manager = NetworkManager::new(backend);
+    let settings = settings();
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
+    manager
+        .apply(
+            NetworkRequest {
+                interface: "wlan0",
+                ssid: "Home",
+                settings: &settings,
+            },
+            &updates,
+        )
+        .await
+        .unwrap();
+
+    manager.update_dns("wlan0", "Home", None);
+    manager.update_dns("wlan0", "Old", None);
+    manager.update_dns("wlan1", "Home", None);
+    assert_eq!(*events.lock().unwrap().last().unwrap(), "dns wlan0");
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.starts_with("dns"))
+            .count(),
+        1
+    );
+    assert!(manager.is_active("wlan0", "Home"));
+    assert!(!manager.is_active("wlan0", "Old"));
 }
 
 #[test]
