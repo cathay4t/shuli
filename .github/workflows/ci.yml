@@ -82,6 +82,11 @@ jobs:
           cargo clippy -p shuli-wired --all-targets
           --features wired-integration-tests -- -D warnings
 
+      - name: Clippy with daemon integration tests
+        run: >-
+          cargo clippy -p shulid --all-targets
+          --features daemon-integration-tests -- -D warnings
+
   unit:
     name: Unit tests
     needs:
@@ -159,7 +164,7 @@ jobs:
       - name: Install wired test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y iproute2 iputils-ping kmod
+          sudo apt-get install -y dnsmasq iproute2 iputils-ping kmod
 
       - name: Record test environment
         run: |
@@ -172,6 +177,13 @@ jobs:
           sudo -E cargo test -p shuli-wired --lib \
             --features wired-integration-tests 2>&1 | \
             tee artifacts/wired/test.log
+
+      - name: Run daemon veth and DHCP tests
+        run: |
+          set -o pipefail
+          sudo -E cargo test -p shulid --bin shulid \
+            --features daemon-integration-tests 2>&1 | \
+            tee -a artifacts/wired/test.log
 
       - name: Collect failure artifacts
         if: failure()

@@ -26,3 +26,6 @@ rmsd_yaml.workspace = true
 rtnetlink.workspace = true
 futures-util.workspace = true
 mozim.workspace = true
+
+[features]
+daemon-integration-tests = []
