@@ -1243,6 +1243,15 @@ impl ApDaemon {
     }
 
     async fn shutdown(&mut self) {
+        let station_macs: Vec<[u8; 6]> = self
+            .bss
+            .iter()
+            .filter(|bss| bss.running)
+            .flat_map(|bss| bss.stations.keys().copied())
+            .collect();
+        for mac in station_macs {
+            let _ = self.disassociate(mac, 3).await;
+        }
         {
             let mut io = NetlinkApIo {
                 handle: &mut self.handle,
