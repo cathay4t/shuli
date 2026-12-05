@@ -390,6 +390,9 @@ fn raw_message(message: Nl80211Message) -> Nl80211EventMsg {
     )
 }
 
+// Test scaffolding only: netlink wire-format parsing and serialization
+// are owned by netlink-packet-nl80211. This helper exercises shuli's
+// raw fallback when the typed message is malformed.
 fn raw_message_with_payload(
     cmd: Nl80211Command,
     payload: Vec<u8>,
@@ -503,33 +506,6 @@ fn malformed_disconnect_messages_keep_the_default_info() {
     let info = disconnect_info_from_message(&msg, local);
     assert_eq!(info.reason, None);
     assert_eq!(info.from_ap, None);
-}
-
-#[test]
-fn event_decoder_rejects_malformed_attributes_and_frames() {
-    let malformed_attrs = raw_message_with_payload(
-        Nl80211Command::Associate,
-        vec![0x00, 0x40, 0x00, 0x00],
-    );
-    assert!(Nl80211Event::parse(malformed_attrs).is_err());
-
-    let missing_frame = raw_message(Nl80211Message {
-        cmd: Nl80211Command::Frame,
-        attributes: Vec::new(),
-    });
-    assert!(Nl80211Event::parse(missing_frame).is_err());
-
-    let malformed_frame = raw_message(Nl80211Message {
-        cmd: Nl80211Command::Frame,
-        attributes: vec![Nl80211Attr::Frame(vec![0x00])],
-    });
-    assert!(Nl80211Event::parse(malformed_frame).is_err());
-
-    let missing_control_frame = raw_message(Nl80211Message {
-        cmd: Nl80211Command::ControlPortFrame,
-        attributes: Vec::new(),
-    });
-    assert!(Nl80211Event::parse(missing_control_frame).is_err());
 }
 
 #[test]

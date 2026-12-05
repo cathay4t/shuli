@@ -233,9 +233,9 @@ fn closed_event_sender_reports_delivery_failure() {
 #[test]
 fn stale_associate_and_connect_results_keep_the_old_generation() {
     use genetlink::RawGenlMessage;
-    use netlink_packet_core::NetlinkMessage;
+    use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
     use netlink_packet_generic::GenlMessage;
-    use wl_nl80211::{Nl80211Command, Nl80211Event, Nl80211Message};
+    use wl_nl80211::{Nl80211Command, Nl80211Message};
 
     use super::{AttemptGeneration, WifiEvent, WifiEventSender};
 
@@ -257,11 +257,13 @@ fn stale_associate_and_connect_results_keep_the_old_generation() {
     let (tx, mut rx) = futures_channel::mpsc::unbounded();
     let attempt = AttemptGeneration::default();
     let sender = WifiEventSender::new(tx, attempt.clone());
-    assert!(sender.kernel(message(Nl80211Command::Associate)));
-    assert!(sender.kernel(message(Nl80211Command::Connect)));
+    let expected = [Nl80211Command::Associate, Nl80211Command::Connect];
+    for cmd in expected {
+        assert!(sender.kernel(message(cmd)));
+    }
 
     assert_eq!(attempt.bump(), 1);
-    for expected in ["associated", "connect"] {
+    for expected in expected {
         let WifiEvent::Kernel {
             message,
             generation,
@@ -271,13 +273,10 @@ fn stale_associate_and_connect_results_keep_the_old_generation() {
         };
         assert_eq!(generation, 0);
         assert_ne!(generation, attempt.current());
-        match (expected, Nl80211Event::parse(message).expect("parse")) {
-            ("associated", Nl80211Event::Associated(_))
-            | ("connect", Nl80211Event::ConnectResult(_)) => {}
-            (expected, other) => {
-                panic!("expected {expected}, got {other:?}")
-            }
-        }
+        let NetlinkPayload::InnerMessage(raw) = message.payload else {
+            panic!("expected generic netlink payload");
+        };
+        assert_eq!(Nl80211Command::from(raw.header.cmd), expected);
     }
 }
 
