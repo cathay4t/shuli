@@ -128,28 +128,21 @@ def require_first_wifi_interface(
     from .hwsim import get_nic_name_by_perm_mac
 
     expected = get_nic_name_by_perm_mac(mac)
-    require(
-        expected is not None,
-        f"no hwsim interface with MAC {mac}",
-        module_level=module_level,
-    )
+    if expected is None:
+        pytest.skip(f"no hwsim interface with MAC {mac}")
     result = exec_cmd(["iw", "dev"], check=False)
-    require(
-        result[0] == 0,
-        "failed to enumerate WiFi interfaces",
-        module_level=module_level,
-    )
+    if result[0] != 0:
+        pytest.skip("failed to enumerate WiFi interfaces")
     first = None
     for line in result[1].splitlines():
         line = line.strip()
         if line.startswith("Interface "):
             first = line.split(None, 1)[1]
             break
-    require(
-        first == expected,
-        f"first WiFi interface is {first}, expected hwsim {expected}",
-        module_level=module_level,
-    )
+    if first != expected:
+        pytest.skip(
+            f"first WiFi interface is {first}, expected hwsim {expected}"
+        )
 
 
 def userland_version(tool: str) -> tuple[int, int]:

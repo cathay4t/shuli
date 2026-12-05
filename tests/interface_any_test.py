@@ -33,9 +33,13 @@ from .testlib.wifi import (
     wifi_env,  # noqa: F401  (module-scoped fixture)
 )
 
-require_hwsim()
-require_tools("hostapd", "dnsmasq")
-require_first_wifi_interface(HWSIM0_PERM_MAC)
+@pytest.fixture(scope="module")
+def interface_any_env(wifi_env):
+    require_hwsim()
+    require_tools("hostapd", "dnsmasq")
+    require_first_wifi_interface(HWSIM0_PERM_MAC)
+    yield wifi_env
+
 
 SHULI_CONFIG = run_path("any-config.yml")
 SHULI_LOG = run_path("any-shulid.log")
@@ -195,7 +199,7 @@ def _flush_iface_ip(nic):
 
 
 class TestInterfaceAny:
-    def test_interface_any_applies_static_ip(self, wifi_env):
+    def test_interface_any_applies_static_ip(self, interface_any_env):
         nic = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
         assert nic
         _flush_iface_ip(nic)
@@ -231,7 +235,7 @@ class TestInterfaceAny:
         finally:
             _terminate_shulid(daemon_proc)
 
-    def test_absent_interface_applies_dhcp(self, wifi_env):
+    def test_absent_interface_applies_dhcp(self, interface_any_env):
         nic = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
         assert nic
         _flush_iface_ip(nic)
