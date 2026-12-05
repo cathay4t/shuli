@@ -128,7 +128,7 @@ struct IpRetry {
 }
 
 /// Stateful, side-effect-free WiFi reconciliation.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct WifiReconciler {
     connected: bool,
     interface_ids: HashMap<u64, String>,
@@ -136,9 +136,32 @@ pub(crate) struct WifiReconciler {
     applied_ifaces: HashMap<String, String>,
     failure_counts: HashMap<String, u32>,
     retries: HashMap<String, IpRetry>,
+    retry_initial: Duration,
+}
+
+impl Default for WifiReconciler {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            interface_ids: HashMap::new(),
+            connected_ifaces: HashMap::new(),
+            applied_ifaces: HashMap::new(),
+            failure_counts: HashMap::new(),
+            retries: HashMap::new(),
+            retry_initial: IP_RETRY_INITIAL,
+        }
+    }
 }
 
 impl WifiReconciler {
+    #[cfg(test)]
+    pub(crate) fn with_retry_initial(retry_initial: Duration) -> Self {
+        Self {
+            retry_initial,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn connected(&self) -> bool {
         self.connected
     }
@@ -290,7 +313,7 @@ impl WifiReconciler {
                     .unwrap_or(0)
                     .saturating_add(1);
                 self.failure_counts.insert(interface.to_string(), failures);
-                let delay = retry_delay(failures);
+                let delay = retry_delay(failures, self.retry_initial);
                 self.retries.insert(
                     interface.to_string(),
                     IpRetry {
@@ -382,11 +405,9 @@ fn find_entry<'a>(
     )
 }
 
-fn retry_delay(failures: u32) -> Duration {
+fn retry_delay(failures: u32, initial: Duration) -> Duration {
     let exponent = failures.saturating_sub(1).min(16);
-    IP_RETRY_INITIAL
-        .saturating_mul(1u32 << exponent)
-        .min(IP_RETRY_MAX)
+    initial.saturating_mul(1u32 << exponent).min(IP_RETRY_MAX)
 }
 
 #[cfg(test)]
