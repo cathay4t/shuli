@@ -25,6 +25,17 @@ require_interop_userland()
 
 AP_BACKENDS = ("shuli-apd", "hostapd")
 STA_BACKENDS = ("shulid", "wpa_supplicant")
+# The same-shuli pairing is a daemon wiring check, not a second copy of
+# the protocol matrix. Keep one representative per core connection path.
+SHULI_APD_SMOKE = {"open", "wpa2-psk", "sae-h2e"}
+AP_CASES = tuple(
+    pytest.param("shuli-apd", scenario, id=f"{scenario.key}-shuli-apd")
+    for scenario in SCENARIOS
+    if scenario.key in SHULI_APD_SMOKE
+) + tuple(
+    pytest.param("hostapd", scenario, id=f"{scenario.key}-hostapd")
+    for scenario in SCENARIOS
+)
 
 
 @pytest.fixture(scope="module")
@@ -48,12 +59,7 @@ def _assert_data_path() -> None:
     assert retry_till_true_or_timeout(5, ping_ap)
 
 
-@pytest.mark.parametrize(
-    "ap_backend", AP_BACKENDS, ids=AP_BACKENDS
-)
-@pytest.mark.parametrize(
-    "scenario", SCENARIOS, ids=[scenario.key for scenario in SCENARIOS]
-)
+@pytest.mark.parametrize("ap_backend,scenario", AP_CASES)
 def test_shulid_against_ap(clean_env, ap_backend, scenario):
     ap = make_ap_backend(ap_backend, scenario)
     sta = make_sta_backend("shulid", scenario)
