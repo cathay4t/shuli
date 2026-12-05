@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use netlink_packet_core::Nla;
+use shuli_core::{ErrorKind, WifiError};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -13,17 +14,20 @@ use wl_nl80211::Nl80211Attr;
 use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
-    BtmRequest, ControlCall, MAX_CONTROL_LINE, NL80211_ATTR_AP_ISOLATE,
-    NeighborBand, ap_isolate_attr, bind_control_socket, channel_number,
-    deleted_station_attrs, ft_assoc_ies, handle_control_client,
-    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
-    nl80211_hidden_ssid_mode, ok, run_control_server, should_answer_probe,
-    start_ap_security_attrs, station_blocks_group_rekey, station_inactive_time,
+    BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
+    NL80211_ATTR_AP_ISOLATE, NeighborBand, Station, ap_isolate_attr,
+    bind_control_socket, channel_number, deleted_station_attrs, ft_assoc_ies,
+    handle_control_client, inactivity_timeout, neighbor_operating_class,
+    neighbor_phy_type, nl80211_hidden_ssid_mode, ok, run_control_server,
+    should_answer_probe, start_ap_security_attrs, start_bss,
+    station_blocks_group_rekey, station_inactive_time, stop_bss,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
     control::{ApControlClient, ApControlRequest, ApControlResponse},
-    ies, wpa,
+    ies,
+    io::ApIo,
+    wpa,
 };
 
 #[test]
@@ -516,4 +520,201 @@ async fn control_client_reports_a_closed_daemon_channel() {
     client.read_line(&mut line).await.unwrap();
     assert_eq!(line, "ERR daemon is shutting down\n");
     task.await.unwrap().unwrap();
+}
+
+#[derive(Default)]
+struct FakeIo {
+    start_fail: bool,
+    stop_fail: bool,
+    acl_fail: bool,
+    starts: Vec<(u32, usize)>,
+    stops: Vec<u32>,
+    acl_calls: usize,
+}
+
+impl ApIo for FakeIo {
+    async fn start_ap(
+        &mut self,
+        if_index: u32,
+        attributes: Vec<Nl80211Attr>,
+    ) -> Result<(), WifiError> {
+        self.starts.push((if_index, attributes.len()));
+        if self.start_fail {
+            Err(WifiError::new(ErrorKind::Io, "scripted START_AP failure"))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn stop_ap(&mut self, if_index: u32) -> Result<(), WifiError> {
+        self.stops.push(if_index);
+        if self.stop_fail {
+            Err(WifiError::new(ErrorKind::Io, "scripted STOP_AP failure"))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn set_mac_acl(
+        &mut self,
+        _if_index: u32,
+        _policy: u32,
+        _macs: &[[u8; 6]],
+    ) -> Result<(), WifiError> {
+        self.acl_calls += 1;
+        if self.acl_fail {
+            Err(WifiError::new(ErrorKind::NoSupport, "scripted ACL failure"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn test_station(aid: u16) -> Station {
+    Station {
+        aid,
+        wpa: None,
+        auth: None,
+        eap: None,
+        ptk: None,
+        eapol_replay: 0,
+        ptk_rekey: None,
+        group_rekey: None,
+    }
+}
+
+fn test_bss(ssid: &str, iface: &str, if_index: u32) -> BssRuntime {
+    let config = crate::config::BssConfig::new(ssid);
+    let group = wpa::GroupKeys::new(&config.security);
+    BssRuntime {
+        config,
+        radio: crate::config::RadioConfig::default(),
+        wiphy: 1,
+        iface: iface.to_string(),
+        if_index,
+        bssid: [0x02, 0, 0, 0, (if_index & 0xff) as u8, 0],
+        freq: 2412,
+        channel: 1,
+        beacon_interval: 100,
+        rates: vec![0x82],
+        basic_rates: vec![0x82],
+        inactivity_timer_supported: true,
+        legacy_band: ies::LegacyBand::from_hw_mode("g"),
+        country_ie: None,
+        phy_ies: Default::default(),
+        require_ht: false,
+        require_vht: false,
+        require_he: false,
+        require_eht: false,
+        radar: false,
+        dfs_cac_time_ms: 0,
+        created: true,
+        running: false,
+        next_aid: 1,
+        stations: std::collections::HashMap::new(),
+        sae_sessions: std::collections::HashMap::new(),
+        sa_queries: Default::default(),
+        ft_sessions: std::collections::HashMap::new(),
+        group,
+        group_rekey_at: None,
+        group_rekeys: 0,
+        ptk_rekeys: 0,
+        pmksa_hits: 0,
+        okc_hits: 0,
+        pmksa_misses: 0,
+        acl_rejections: 0,
+        max_num_sta_rejections: 0,
+        acl: crate::acl::MacAcl::default(),
+        psk_auth: None,
+        psk_file: None,
+        eap_config: None,
+        eapol: None,
+    }
+}
+
+#[tokio::test]
+async fn bss_start_failure_leaves_runtime_state_unchanged() {
+    let mut bss = test_bss("start", "wlan-start", 11);
+    bss.next_aid = 9;
+    bss.stations.insert([0x02, 0, 0, 0, 0, 9], test_station(4));
+    let mut io = FakeIo {
+        start_fail: true,
+        ..Default::default()
+    };
+    assert!(start_bss(&mut io, &mut bss).await.is_err());
+    assert!(!bss.running);
+    assert_eq!(bss.next_aid, 9);
+    assert!(bss.stations.contains_key(&[0x02, 0, 0, 0, 0, 9]));
+
+    io.start_fail = false;
+    start_bss(&mut io, &mut bss).await.unwrap();
+    assert!(bss.running);
+    assert_eq!(bss.next_aid, 9);
+    assert_eq!(io.starts.len(), 2);
+    assert!(io.starts[0].1 > 0);
+}
+
+#[tokio::test]
+async fn bss_stop_failure_preserves_station_state_until_success() {
+    let mut bss = test_bss("stop", "wlan-stop", 12);
+    let mut io = FakeIo::default();
+    start_bss(&mut io, &mut bss).await.unwrap();
+    bss.next_aid = 8;
+    bss.group_rekey_at = Some(tokio::time::Instant::now());
+    bss.stations.insert([0x02, 0, 0, 0, 0, 8], test_station(3));
+
+    io.stop_fail = true;
+    assert!(stop_bss(&mut io, &mut bss).await.is_err());
+    assert!(bss.running);
+    assert_eq!(bss.next_aid, 8);
+    assert!(bss.stations.contains_key(&[0x02, 0, 0, 0, 0, 8]));
+
+    io.stop_fail = false;
+    stop_bss(&mut io, &mut bss).await.unwrap();
+    assert!(!bss.running);
+    assert_eq!(bss.next_aid, 1);
+    assert!(bss.stations.is_empty());
+    assert!(bss.group_rekey_at.is_none());
+}
+
+#[tokio::test]
+async fn multi_bss_restart_keeps_other_bss_state_isolated() {
+    let mut first = test_bss("first", "wlan-first", 21);
+    let mut second = test_bss("second", "wlan-second", 22);
+    let mut io = FakeIo::default();
+    start_bss(&mut io, &mut first).await.unwrap();
+    start_bss(&mut io, &mut second).await.unwrap();
+    stop_bss(&mut io, &mut first).await.unwrap();
+    assert!(!first.running);
+    assert!(second.running);
+
+    start_bss(&mut io, &mut first).await.unwrap();
+    assert!(first.running);
+    assert!(second.running);
+    assert_eq!(io.starts.len(), 3);
+    assert_eq!(io.stops, vec![21]);
+}
+
+#[tokio::test]
+async fn acl_failure_does_not_take_the_bss_off_the_air() {
+    let path = std::env::temp_dir()
+        .join(format!("shuli-ap-deny-{}.conf", std::process::id()));
+    std::fs::write(&path, "02:00:00:00:00:07\n").unwrap();
+    let mut bss = test_bss("acl", "wlan-acl", 31);
+    bss.acl = crate::acl::MacAcl::load(Default::default(), None, Some(&path))
+        .unwrap();
+    bss.config.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        ..Default::default()
+    };
+    let mut io = FakeIo {
+        acl_fail: true,
+        ..Default::default()
+    };
+    start_bss(&mut io, &mut bss).await.unwrap();
+    assert!(bss.running);
+    assert!(bss.group_rekey_at.is_some());
+    assert_eq!(io.acl_calls, 1);
+    let _ = std::fs::remove_file(&path);
 }

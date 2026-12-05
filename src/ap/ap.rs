@@ -37,7 +37,7 @@ use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
     Nl80211HtWiphyChannelType, Nl80211Message, Nl80211MulticastGroup,
-    Nl80211StartAp, Nl80211StationInfo, Nl80211StopAp, Nl80211WpaVersions,
+    Nl80211StartAp, Nl80211StationInfo, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -48,9 +48,13 @@ use crate::{
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, EapolPacketType, RawEapol},
-    ies, mlme, nl,
+    ies,
+    io::{ApIo, NetlinkApIo},
+    mlme, nl,
     phy::{self, PhyIes},
-    pmksa, wpa,
+    pmksa,
+    sa_query::{SaQueryDue, SaQueryTracker},
+    wpa,
 };
 
 const AID_MAX: u16 = 2007;
@@ -153,12 +157,6 @@ struct FtPmkR0 {
     pmk: PmkR0,
 }
 
-/// Outstanding SA Query for a station (802.11w, 802.11-2020 §12.6.21).
-struct SaQuery {
-    txid: u16,
-    deadline: tokio::time::Instant,
-}
-
 #[derive(Default)]
 struct SaeSession {
     challenged: bool,
@@ -198,7 +196,7 @@ struct BssRuntime {
     next_aid: u16,
     stations: HashMap<[u8; 6], Station>,
     sae_sessions: HashMap<[u8; 6], SaeSession>,
-    sa_queries: HashMap<[u8; 6], SaQuery>,
+    sa_queries: SaQueryTracker,
     ft_sessions: HashMap<[u8; 6], FtSession>,
     /// GTK/IGTK shared by every station of this BSS.
     group: wpa::GroupKeys,
@@ -983,7 +981,10 @@ impl ApDaemon {
                 )
                 .await?;
             }
-            start_bss(&mut handle, bss).await?;
+            let mut io = NetlinkApIo {
+                handle: &mut handle,
+            };
+            start_bss(&mut io, bss).await?;
         }
 
         let control_path = config
@@ -1160,9 +1161,14 @@ impl ApDaemon {
             freq,
             wiphy
         );
-        for index in &radio_bsses {
-            if self.bss[*index].running {
-                stop_bss(&mut self.handle, &mut self.bss[*index]).await?;
+        {
+            let mut io = NetlinkApIo {
+                handle: &mut self.handle,
+            };
+            for index in &radio_bsses {
+                if self.bss[*index].running {
+                    stop_bss(&mut io, &mut self.bss[*index]).await?;
+                }
             }
         }
 
@@ -1214,8 +1220,13 @@ impl ApDaemon {
             )
             .await?;
         }
-        for index in &radio_bsses {
-            start_bss(&mut self.handle, &mut self.bss[*index]).await?;
+        {
+            let mut io = NetlinkApIo {
+                handle: &mut self.handle,
+            };
+            for index in &radio_bsses {
+                start_bss(&mut io, &mut self.bss[*index]).await?;
+            }
         }
         log::warn!(
             "DFS recovery completed on {} MHz (channel {})",
@@ -1226,9 +1237,14 @@ impl ApDaemon {
     }
 
     async fn shutdown(&mut self) {
-        for bss in &mut self.bss {
-            if bss.running {
-                let _ = stop_bss(&mut self.handle, bss).await;
+        {
+            let mut io = NetlinkApIo {
+                handle: &mut self.handle,
+            };
+            for bss in &mut self.bss {
+                if bss.running {
+                    let _ = stop_bss(&mut io, bss).await;
+                }
             }
         }
         for bss in &self.bss {
@@ -1297,7 +1313,7 @@ impl ApDaemon {
         }
         let removed = self.bss[index].stations.remove(&mac).is_some();
         self.bss[index].sae_sessions.remove(&mac);
-        self.bss[index].sa_queries.remove(&mac);
+        self.bss[index].sa_queries.remove(mac);
         if removed {
             log::info!(
                 "{}: kernel removed station {}",
@@ -1350,7 +1366,7 @@ impl ApDaemon {
             STYPE_DEAUTH | STYPE_DISASSOC => {
                 self.bss[index].stations.remove(&sa);
                 self.bss[index].sae_sessions.remove(&sa);
-                self.bss[index].sa_queries.remove(&sa);
+                self.bss[index].sa_queries.remove(sa);
                 Ok(())
             }
             STYPE_ACTION => self.handle_action(index, sa, raw).await,
@@ -1404,12 +1420,7 @@ impl ApDaemon {
         // identifier. The kernel/firmware answers our protected request.
         if raw.len() >= 28 && raw[24] == 8 && raw[25] == 1 {
             let txid = u16::from_le_bytes([raw[26], raw[27]]);
-            if self.bss[index]
-                .sa_queries
-                .get(&sta)
-                .is_some_and(|query| query.txid == txid)
-            {
-                self.bss[index].sa_queries.remove(&sta);
+            if self.bss[index].sa_queries.answered(sta, txid) {
                 log::debug!("SA Query answered by {}", format_mac(sta));
             }
             return Ok(());
@@ -2037,7 +2048,7 @@ impl ApDaemon {
         }
         let aid = self.bss[index].aid();
         // A new (re)association supersedes any SA Query in flight.
-        self.bss[index].sa_queries.remove(&sta);
+        self.bss[index].sa_queries.remove(sta);
         if reassoc
             && let Some(session) = self.bss[index].ft_sessions.remove(&sta)
         {
@@ -3123,42 +3134,67 @@ impl ApDaemon {
         getrandom::fill(&mut txid).expect("RNG");
         let txid = u16::from_le_bytes(txid);
         let bss = &self.bss[index];
-        let body = [8u8, 0u8, txid.to_le_bytes()[0], txid.to_le_bytes()[1]];
-        let frame = ies::action_frame(mac, bss.bssid, &body);
+        let frame = sa_query_frame(mac, bss.bssid, txid);
         let (if_index, freq) = (bss.if_index, bss.freq);
         if let Err(e) =
             nl::send_frame(&mut self.handle, if_index, freq, frame).await
         {
             return err(&e.to_string());
         }
-        self.bss[index].sa_queries.insert(
+        self.bss[index].sa_queries.start(
             mac,
-            SaQuery {
-                txid,
-                deadline: tokio::time::Instant::now()
-                    + std::time::Duration::from_secs(2),
-            },
+            txid,
+            tokio::time::Instant::now(),
         );
         ok("sa query started")
     }
 
     async fn expire_sa_queries(&mut self) {
         let now = tokio::time::Instant::now();
-        let mut expired = Vec::new();
-        for (index, bss) in self.bss.iter().enumerate() {
-            for (mac, query) in &bss.sa_queries {
-                if query.deadline <= now {
-                    expired.push((index, *mac));
+        let due: Vec<(usize, SaQueryDue)> = self
+            .bss
+            .iter()
+            .enumerate()
+            .flat_map(|(index, bss)| {
+                bss.sa_queries
+                    .due(now)
+                    .into_iter()
+                    .map(move |due| (index, due))
+            })
+            .collect();
+        for (index, due) in due {
+            match due {
+                SaQueryDue::Retry(mac) => {
+                    let mut txid = [0u8; 2];
+                    getrandom::fill(&mut txid).expect("RNG");
+                    let txid = u16::from_le_bytes(txid);
+                    let bss = &self.bss[index];
+                    let frame = sa_query_frame(mac, bss.bssid, txid);
+                    let (if_index, freq) = (bss.if_index, bss.freq);
+                    if let Err(e) =
+                        nl::send_frame(&mut self.handle, if_index, freq, frame)
+                            .await
+                    {
+                        log::warn!(
+                            "{}: failed to retry SA Query to {}: {e}",
+                            self.bss[index].iface,
+                            format_mac(mac)
+                        );
+                    }
+                    if self.bss[index].sa_queries.retry(mac, txid, now) {
+                        log::debug!("retried SA Query to {}", format_mac(mac));
+                    }
+                }
+                SaQueryDue::Expire(mac) => {
+                    if self.bss[index].sa_queries.remove(mac) {
+                        log::warn!(
+                            "SA Query to {} timed out; disassociating",
+                            format_mac(mac)
+                        );
+                        self.disassociate(mac, 6).await;
+                    }
                 }
             }
-        }
-        for (index, mac) in expired {
-            self.bss[index].sa_queries.remove(&mac);
-            log::warn!(
-                "SA Query to {} timed out; disassociating",
-                format_mac(mac)
-            );
-            self.disassociate(mac, 6).await;
         }
     }
 
@@ -3514,7 +3550,7 @@ impl ApDaemon {
                     );
                     self.bss[index].stations.remove(mac);
                     self.bss[index].sae_sessions.remove(mac);
-                    self.bss[index].sa_queries.remove(mac);
+                    self.bss[index].sa_queries.remove(*mac);
                 }
             }
         }
@@ -3558,10 +3594,13 @@ impl ApDaemon {
                     return err("no matching BSS");
                 }
                 let mut matched = Vec::new();
+                let mut io = NetlinkApIo {
+                    handle: &mut self.handle,
+                };
                 for index in indices {
                     let bss = &mut self.bss[index];
                     if bss.running
-                        && let Err(e) = stop_bss(&mut self.handle, bss).await
+                        && let Err(e) = stop_bss(&mut io, bss).await
                     {
                         return err(&e.to_string());
                     }
@@ -3575,10 +3614,13 @@ impl ApDaemon {
                     return err("no matching BSS");
                 }
                 let mut matched = Vec::new();
+                let mut io = NetlinkApIo {
+                    handle: &mut self.handle,
+                };
                 for index in indices {
                     let bss = &mut self.bss[index];
                     if !bss.running
-                        && let Err(e) = start_bss(&mut self.handle, bss).await
+                        && let Err(e) = start_bss(&mut io, bss).await
                     {
                         return err(&e.to_string());
                     }
@@ -3644,7 +3686,7 @@ impl ApDaemon {
         let _ = nl::delete_station(&mut self.handle, if_index, mac).await;
         self.bss[index].stations.remove(&mac);
         self.bss[index].sae_sessions.remove(&mac);
-        self.bss[index].sa_queries.remove(&mac);
+        self.bss[index].sa_queries.remove(mac);
         ok("disassociated")
     }
 }
@@ -3866,6 +3908,11 @@ fn parse_mac_text(value: &str) -> Result<[u8; 6], WifiError> {
     Ok(mac)
 }
 
+fn sa_query_frame(mac: [u8; 6], bssid: [u8; 6], txid: u16) -> Vec<u8> {
+    let body = [8u8, 0u8, txid.to_le_bytes()[0], txid.to_le_bytes()[1]];
+    ies::action_frame(mac, bssid, &body)
+}
+
 fn ok(message: &str) -> ApControlResponse {
     ApControlResponse {
         ok: true,
@@ -4045,7 +4092,7 @@ async fn prepare_bsses(
             next_aid: 1,
             stations: HashMap::new(),
             sae_sessions: HashMap::new(),
-            sa_queries: HashMap::new(),
+            sa_queries: SaQueryTracker::default(),
             ft_sessions: HashMap::new(),
             group,
             group_rekey_at: None,
@@ -4200,7 +4247,7 @@ fn start_ap_security_attrs(security: &SecurityConfig) -> Vec<Nl80211Attr> {
 }
 
 async fn start_bss(
-    handle: &mut Nl80211Handle,
+    io: &mut impl ApIo,
     bss: &mut BssRuntime,
 ) -> Result<(), WifiError> {
     let head = ies::beacon_head(
@@ -4266,17 +4313,11 @@ async fn start_bss(
         bss.if_index,
         bss.freq
     );
-    nl::drain(handle.start_ap(attrs).execute().await)
-        .await
-        .map_err(|e| {
-            WifiError::new(
-                e.kind,
-                format!("START_AP on {}: {}", bss.iface, e.msg),
-            )
-        })?;
+    io.start_ap(bss.if_index, attrs).await.map_err(|e| {
+        WifiError::new(e.kind, format!("START_AP on {}: {}", bss.iface, e.msg))
+    })?;
     if let Some((policy, macs)) = bss.acl.kernel_acl()
-        && let Err(e) =
-            nl::set_mac_acl(handle, bss.if_index, policy, &macs).await
+        && let Err(e) = io.set_mac_acl(bss.if_index, policy, &macs).await
     {
         log::warn!(
             "{}: driver MAC ACL unavailable; userspace enforcement remains \
@@ -4406,11 +4447,10 @@ fn ap_isolate_attr(enabled: bool) -> Option<Nl80211Attr> {
 }
 
 async fn stop_bss(
-    handle: &mut Nl80211Handle,
+    io: &mut impl ApIo,
     bss: &mut BssRuntime,
 ) -> Result<(), WifiError> {
-    let attrs = Nl80211StopAp::new(bss.if_index).build();
-    nl::drain(handle.stop_ap(attrs).execute().await).await?;
+    io.stop_ap(bss.if_index).await?;
     bss.running = false;
     bss.group_rekey_at = None;
     bss.next_aid = 1;

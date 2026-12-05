@@ -12,10 +12,12 @@ mod config;
 mod control;
 mod eapol;
 mod ies;
+mod io;
 mod mlme;
 mod nl;
 mod phy;
 mod pmksa;
+mod sa_query;
 mod wpa;
 
 pub use self::{
