@@ -31,6 +31,7 @@ rtnetlink.workspace = true
 
 [features]
 wired-integration-tests = []
+fuzzing = []
 
 [dev-dependencies]
 rustls.workspace = true

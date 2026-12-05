@@ -279,3 +279,8 @@ pub(crate) use crate::nl80211::drain_request;
 #[cfg(test)]
 #[path = "../unit_tests/client_mod.rs"]
 mod unit_tests;
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_control_port(data: &[u8]) {
+    let _ = control_port::parse_control_port_payload(data);
+}

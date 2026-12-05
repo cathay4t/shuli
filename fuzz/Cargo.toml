@@ -1,0 +1,72 @@
+[package]
+name = "shuli-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+netlink-packet-core = "1.0.0-rc2"
+netlink-packet-route = "1.0.0-rc2"
+wl-nl80211 = "1.0.0-rc1"
+shuli-core = { path = "../src/core", features = [
+    "eap",
+    "wifi-crypto",
+    "fuzzing",
+] }
+shuli-ap = { path = "../src/ap", features = ["fuzzing"] }
+shuli-wifi = { path = "../src/wifi", features = ["fuzzing"] }
+shuli-wired = { path = "../src/wired", features = ["fuzzing"] }
+shuli-ipsec = { path = "../src/ipsec", features = ["fuzzing"] }
+
+[[bin]]
+name = "eap"
+path = "fuzz_targets/eap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ap_frames"
+path = "fuzz_targets/ap_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wifi_ies"
+path = "fuzz_targets/wifi_ies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sae_owe_ft"
+path = "fuzz_targets/sae_owe_ft.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mka"
+path = "fuzz_targets/mka.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ikev2"
+path = "fuzz_targets/ikev2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "route_attrs"
+path = "fuzz_targets/route_attrs.rs"
+test = false
+doc = false
+bench = false

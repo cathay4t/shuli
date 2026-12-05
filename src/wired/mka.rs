@@ -361,6 +361,11 @@ impl MkaPdu {
         Self::parse_body(&eapol[4..icv_start]).map(Some)
     }
 
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn fuzz_parse_body(body: &[u8]) {
+        let _ = Self::parse_body(body);
+    }
+
     fn parse_body(body: &[u8]) -> Result<Self, WifiError> {
         if body.len() < 32 {
             return Err(mka_err("MKPDU too short"));

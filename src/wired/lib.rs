@@ -16,3 +16,22 @@ pub use self::{
     client::{WiredAuth, WiredClient, WiredState},
     mka::{DEFAULT_MACSEC_IFACE, MacsecConfig},
 };
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    //! Parser entry points used only by the out-of-tree fuzz targets.
+
+    pub fn mka_pdu(data: &[u8]) {
+        crate::mka::MkaPdu::fuzz_parse_body(data);
+    }
+
+    pub fn mka_eapol(data: &[u8]) {
+        let _ = crate::mka::MkaPdu::parse(
+            data,
+            &[0x01, 0x80, 0xc2, 0x00, 0x00, 0x03],
+            &[0x02, 0, 0, 0, 0, 1],
+            &[0x5a; 16],
+        );
+    }
+}

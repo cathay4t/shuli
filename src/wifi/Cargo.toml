@@ -20,6 +20,7 @@ path = "lib.rs"
 default = ["enterprise"]
 enterprise = ["shuli-core/eap"]
 hwsim-tests = []
+fuzzing = []
 
 [dependencies]
 shuli-core = { workspace = true, features = [

@@ -48,3 +48,18 @@ pub use self::{
     },
     scan::{BssInfo, SecurityType},
 };
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    //! Parser entry points used only by the out-of-tree fuzz targets.
+
+    pub fn ies(data: &[u8]) {
+        let _ = crate::nl80211::extract_rsn_from_ies(data);
+        let _ = crate::scan::detect_security(data);
+    }
+
+    pub fn control_port(data: &[u8]) {
+        crate::client::fuzz_parse_control_port(data);
+    }
+}

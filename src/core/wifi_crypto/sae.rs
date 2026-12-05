@@ -983,3 +983,12 @@ fn u64_from_mac(mac: &[u8; 6]) -> u64 {
     buf[2..8].copy_from_slice(mac);
     u64::from_be_bytes(buf)
 }
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    /// Parse a SAE Commit element chain without running the handshake.
+    pub fn commit_elements(data: &[u8]) {
+        let _ = super::parse_commit_elements(data);
+    }
+}

@@ -3,9 +3,12 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  push:
+    tags:
+      - "v*"
 
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -93,6 +96,9 @@ jobs:
           --features xfrm-integration-tests,strongswan-interop-tests
           -- -D warnings
 
+      - name: Build fuzz targets
+        run: cargo check --manifest-path fuzz/Cargo.toml --all-targets
+
   unit:
     name: Unit tests
     needs:
@@ -139,6 +145,7 @@ jobs:
             --github-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Enforce changed-line coverage
+        if: github.event_name == 'pull_request'
         run: |
           git fetch --no-tags origin \
             "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF"
