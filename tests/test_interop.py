@@ -5,7 +5,10 @@
 import pytest
 
 from .testlib.ap_backends import make_ap_backend
-from .testlib.capabilities import require_hwsim, require_tools
+from .testlib.capabilities import (
+    require_hwsim,
+    require_interop_userland,
+)
 from .testlib.hwsim import (
     HwsimEnv,
     add_station_ip,
@@ -13,11 +16,14 @@ from .testlib.hwsim import (
     ping_ap,
 )
 from .testlib.retry import retry_till_true_or_timeout
-from .testlib.scenario import SCENARIOS
+from .testlib.scenario import NEGATIVE_SCENARIOS, SCENARIOS
 from .testlib.sta_backends import make_sta_backend
 
 require_hwsim()
-require_tools("hostapd", "wpa_supplicant", "wpa_cli")
+require_interop_userland()
+
+AP_BACKENDS = ("shuli-apd", "hostapd")
+STA_BACKENDS = ("shulid", "wpa_supplicant")
 
 
 @pytest.fixture(scope="module")
@@ -36,8 +42,13 @@ def clean_env(hwsim_env):
     hwsim_env.reset_station()
 
 
+def _assert_data_path() -> None:
+    add_station_ip()
+    assert retry_till_true_or_timeout(5, ping_ap)
+
+
 @pytest.mark.parametrize(
-    "ap_backend", ["shuli-apd", "hostapd"], ids=["shuli-apd", "hostapd"]
+    "ap_backend", AP_BACKENDS, ids=AP_BACKENDS
 )
 @pytest.mark.parametrize(
     "scenario", SCENARIOS, ids=[scenario.key for scenario in SCENARIOS]
@@ -48,8 +59,7 @@ def test_shulid_against_ap(clean_env, ap_backend, scenario):
     try:
         ap.start()
         sta.start()
-        add_station_ip()
-        assert retry_till_true_or_timeout(5, ping_ap)
+        _assert_data_path()
     finally:
         sta.stop()
         ap.stop()
@@ -64,8 +74,55 @@ def test_wpa_supplicant_against_shuli_apd(clean_env, scenario):
     try:
         ap.start()
         sta.start()
-        add_station_ip()
-        assert retry_till_true_or_timeout(5, ping_ap)
+        _assert_data_path()
+    finally:
+        sta.stop()
+        ap.stop()
+
+
+@pytest.mark.parametrize(
+    "ap_backend", AP_BACKENDS, ids=AP_BACKENDS
+)
+@pytest.mark.parametrize(
+    "sta_backend", STA_BACKENDS, ids=STA_BACKENDS
+)
+def test_wrong_password_is_rejected(
+    clean_env, ap_backend, sta_backend
+):
+    scenario = NEGATIVE_SCENARIOS[0]
+    ap = make_ap_backend(ap_backend, scenario)
+    sta = make_sta_backend(sta_backend, scenario)
+    try:
+        ap.start()
+        sta.start(wait=False)
+        sta.wait_failure()
+        assert sta.proc is not None and sta.proc.poll() is None
+        assert not sta.is_connected()
+    finally:
+        sta.stop()
+        ap.stop()
+
+
+@pytest.mark.parametrize(
+    "ap_backend", AP_BACKENDS, ids=AP_BACKENDS
+)
+def test_shulid_recovers_when_ap_restarts(clean_env, ap_backend):
+    scenario = next(
+        item for item in SCENARIOS if item.key == "wpa2-psk"
+    )
+    ap = make_ap_backend(ap_backend, scenario)
+    sta = make_sta_backend("shulid", scenario)
+    try:
+        ap.start()
+        sta.start()
+        _assert_data_path()
+        connected = sta.connection_count()
+        assert connected >= 1
+        ap.stop()
+        ap.start()
+        sta.wait_connected(since=connected)
+        assert sta.connection_count() >= 2
+        _assert_data_path()
     finally:
         sta.stop()
         ap.stop()

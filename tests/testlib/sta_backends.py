@@ -7,10 +7,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .capabilities import require_scenario_capabilities
 from .cmdlib import exec_cmd
-from .capabilities import require_tools
 from .hwsim import TEST_NIC, binary, ensure_run_dir, wait_for
-from .scenario import WifiScenario
+from .scenario import WifiScenario, eap_credentials
+
+
+PMF_WPA = {"disabled": 0, "optional": 1, "required": 2}
+SAE_PWE_WPA = {"auto": 0, "hnp": 1, "h2e": 2}
 
 
 class StaBackend:
@@ -23,11 +27,20 @@ class StaBackend:
         self.config_path: Path | None = None
         self.log_file = None
 
-    def start(self) -> None:
+    def start(self, *, wait: bool = True) -> None:
+        require_scenario_capabilities(self.scenario, self.name)
+
+    def wait_connected(self, timeout: float = 20.0, *, since: int = 0) -> None:
         raise NotImplementedError
 
-    def wait_connected(self, timeout: float = 20.0) -> None:
+    def wait_failure(self, timeout: float = 20.0) -> None:
         raise NotImplementedError
+
+    def connection_count(self) -> int:
+        return 0
+
+    def is_connected(self) -> bool:
+        return False
 
     def stop(self) -> None:
         if self.proc is not None:
@@ -51,23 +64,12 @@ class StaBackend:
 class ShulidBackend(StaBackend):
     name = "shulid"
 
-    def start(self) -> None:
+    def start(self, *, wait: bool = True) -> None:
+        super().start(wait=wait)
         out = ensure_run_dir()
         self.config_path = out / f"{self.scenario.key}-shulid.yml"
         self.log_path = out / f"{self.scenario.key}-shulid.log"
-        password = (
-            f'    password: "{self.scenario.password}"\n'
-            if self.scenario.password
-            else ""
-        )
-        self.config_path.write_text(
-            f"""---
-version: 1
-wifis:
-  - ssid: {self.scenario.ssid}
-    interface: {TEST_NIC}
-{password}"""
-        )
+        self.config_path.write_text(self._config())
         self.log_file = open(self.log_path, "w")
         self.proc = subprocess.Popen(
             [str(binary("shulid", "shulid")), str(self.config_path)],
@@ -76,23 +78,74 @@ wifis:
             env={**os.environ, "RUST_LOG": "info"},
             start_new_session=True,
         )
-        self.wait_connected()
+        if wait:
+            self.wait_connected()
 
-    def wait_connected(self, timeout: float = 20.0) -> None:
+    def _config(self) -> str:
+        scenario = self.scenario
+        password = (
+            f'    password: "{scenario.station_secret}"\n'
+            if scenario.station_secret
+            else ""
+        )
+        hidden = "    hidden: true\n" if scenario.hidden else ""
+        sae_pwe = (
+            f"    sae_pwe: {scenario.sae_pwe}\n"
+            if scenario.security == "sae"
+            else ""
+        )
+        eap = ""
+        if scenario.is_enterprise:
+            creds = eap_credentials()
+            eap = f"""    eap:
+      identity: {creds["identity"]}
+      ca_cert: {creds["ca_cert"]}
+      client_cert: {creds["client_cert"]}
+      client_key: {creds["client_key"]}
+      server_name: {creds["server_name"]}
+"""
+        return f"""---
+version: 1
+wifis:
+  - ssid: {scenario.ssid}
+    interface: {TEST_NIC}
+{password}{hidden}{sae_pwe}{eap}"""
+
+    def wait_connected(self, timeout: float = 20.0, *, since: int = 0) -> None:
         ok = wait_for(
-            lambda: "connection established" in self._read_log(), timeout
+            lambda: self.connection_count() > since, timeout
         )
         if not ok:
             raise RuntimeError(
                 f"shulid did not connect; log:\n{self._read_log()}"
             )
 
+    def wait_failure(self, timeout: float = 20.0) -> None:
+        def failed() -> bool:
+            log = self._read_log()
+            return (
+                "authentication failed on" in log
+                or "connection failed on" in log
+            )
+
+        if not wait_for(failed, timeout):
+            raise RuntimeError(
+                f"shulid did not report the failed authentication; "
+                f"log:\n{self._read_log()}"
+            )
+
+    def connection_count(self) -> int:
+        return self._read_log().count("connection established")
+
+    def is_connected(self) -> bool:
+        return self.connection_count() > 0
+
 
 class WpaSupplicantBackend(StaBackend):
     name = "wpa_supplicant"
 
-    def start(self) -> None:
-        require_tools("wpa_supplicant", "wpa_cli", module_level=False)
+    def start(self, *, wait: bool = True) -> None:
+        super().start(wait=wait)
         executable = shutil.which("wpa_supplicant")
         out = ensure_run_dir()
         self.control_dir = out / f"{self.scenario.key}-wpa-ctrl"
@@ -101,7 +154,7 @@ class WpaSupplicantBackend(StaBackend):
         self.log_path = out / f"{self.scenario.key}-wpa.log"
         self.config_path.write_text(self._config())
         self.log_file = open(self.log_path, "w")
-        debug = ["-dd"] if os.environ.get("SHULI_WPA_DEBUG") == "1" else []
+        debug = ["-dd"] if os.environ.get("SHULI_WPA_DEBUG") == "1" else ["-d"]
         self.proc = subprocess.Popen(
             [
                 executable,
@@ -112,84 +165,90 @@ class WpaSupplicantBackend(StaBackend):
                 "-D",
                 "nl80211",
                 *debug,
-                "-f",
-                str(self.log_path),
             ],
             stdout=self.log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        self.wait_connected()
+        if wait:
+            self.wait_connected()
+
+    def _network_security(self) -> str:
+        scenario = self.scenario
+        ieee80211w = PMF_WPA[scenario.pmf]
+        if scenario.security in {"wpa2-psk", "wpa2-psk-sha256"}:
+            key_mgmt = (
+                "WPA-PSK-SHA256"
+                if scenario.security == "wpa2-psk-sha256"
+                else "WPA-PSK"
+            )
+            return f"""    key_mgmt={key_mgmt}
+    psk="{scenario.station_secret}"
+    ieee80211w={ieee80211w}
+"""
+        if scenario.security == "sae":
+            return f"""    key_mgmt=SAE
+    sae_password="{scenario.station_secret}"
+    ieee80211w=2
+"""
+        if scenario.security == "owe":
+            return """    key_mgmt=OWE
+    ieee80211w=2
+"""
+        if scenario.is_enterprise:
+            creds = eap_credentials()
+            key_mgmt = (
+                "WPA-EAP-SHA256"
+                if scenario.security == "wpa3-eap"
+                else "WPA-EAP"
+            )
+            return f"""    key_mgmt={key_mgmt}
+    eap=TLS
+    identity="{creds["identity"]}"
+    ca_cert="{creds["ca_cert"]}"
+    client_cert="{creds["client_cert"]}"
+    private_key="{creds["client_key"]}"
+    domain_suffix_match="{creds["server_name"]}"
+    ieee80211w={ieee80211w}
+"""
+        return "    key_mgmt=NONE\n"
 
     def _config(self) -> str:
+        scenario = self.scenario
         sae_pwe = (
-            f"sae_pwe={self.scenario.sae_pwe}\n"
-            if self.scenario.security == "sae"
+            f"sae_pwe={SAE_PWE_WPA[scenario.sae_pwe]}\n"
+            if scenario.security == "sae"
             else ""
         )
-        base = f"""ctrl_interface={self.control_dir}
+        hidden = "    scan_ssid=1\n" if scenario.hidden else ""
+        return f"""ctrl_interface={self.control_dir}
 update_config=1
-{sae_pwe}"""
-        if self.scenario.security == "wpa2-psk":
-            return base + f"""
+{sae_pwe}
 network={{
-    ssid="{self.scenario.ssid}"
-    key_mgmt=WPA-PSK
-    psk="{self.scenario.password}"
-}}
-"""
-        if self.scenario.security == "sae":
-            return base + f"""
-network={{
-    ssid="{self.scenario.ssid}"
-    key_mgmt=SAE
-    sae_password="{self.scenario.password}"
-    ieee80211w=2
-}}
-"""
-        if self.scenario.security == "owe":
-            return base + f"""
-network={{
-    ssid="{self.scenario.ssid}"
-    key_mgmt=OWE
-    ieee80211w=2
-}}
-"""
-        return base + f"""
-network={{
-    ssid="{self.scenario.ssid}"
-    key_mgmt=NONE
-}}
+    ssid="{scenario.ssid}"
+{hidden}{self._network_security()}}}
 """
 
-    def wait_connected(self, timeout: float = 20.0) -> None:
+    def _status(self) -> str:
+        rc, out, err = exec_cmd(
+            [
+                "wpa_cli",
+                "-p",
+                str(self.control_dir),
+                "-i",
+                TEST_NIC,
+                "status",
+            ],
+            check=False,
+        )
+        return out + err if rc == 0 else ""
+
+    def wait_connected(self, timeout: float = 20.0, *, since: int = 0) -> None:
         def connected() -> bool:
-            rc, out, _ = exec_cmd(
-                [
-                    "wpa_cli",
-                    "-p",
-                    str(self.control_dir),
-                    "-i",
-                    TEST_NIC,
-                    "status",
-                ],
-                check=False,
-            )
-            return rc == 0 and "wpa_state=COMPLETED" in out
+            return "wpa_state=COMPLETED" in self._status()
 
         if not wait_for(connected, timeout):
-            rc, status, status_err = exec_cmd(
-                [
-                    "wpa_cli",
-                    "-p",
-                    str(self.control_dir),
-                    "-i",
-                    TEST_NIC,
-                    "status",
-                ],
-                check=False,
-            )
-            rc2, networks, networks_err = exec_cmd(
+            rc, networks, networks_err = exec_cmd(
                 [
                     "wpa_cli",
                     "-p",
@@ -203,10 +262,27 @@ network={{
             raise RuntimeError(
                 "wpa_supplicant did not connect; log:\n"
                 + self._read_log()
-                + f"\nwpa_cli status rc={rc}: {status}{status_err}"
-                + f"\nwpa_cli list_networks rc={rc2}: "
+                + f"\nwpa_cli status: {self._status()}"
+                + f"\nwpa_cli list_networks rc={rc}: "
                 + f"{networks}{networks_err}"
             )
+
+    def wait_failure(self, timeout: float = 20.0) -> None:
+        def failed() -> bool:
+            log = self._read_log()
+            return (
+                "pre-shared key may be incorrect" in log
+                or "4-Way Handshake failed" in log
+            )
+
+        if not wait_for(failed, timeout):
+            raise RuntimeError(
+                "wpa_supplicant did not report the failed authentication; "
+                f"status: {self._status()}\nlog:\n{self._read_log()}"
+            )
+
+    def is_connected(self) -> bool:
+        return "wpa_state=COMPLETED" in self._status()
 
     def stop(self) -> None:
         if self.proc is not None and self.control_dir:

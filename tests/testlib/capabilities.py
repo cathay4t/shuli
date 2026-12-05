@@ -8,6 +8,7 @@ into a passing skipped test.  Local developers can opt into skips with
 """
 
 import os
+import re
 import shutil
 
 import pytest
@@ -112,3 +113,78 @@ def require_first_wifi_interface(
         f"first WiFi interface is {first}, expected hwsim {expected}",
         module_level=module_level,
     )
+
+
+def userland_version(tool: str) -> tuple[int, int]:
+    rc, out, err = exec_cmd([tool, "-v"], check=False)
+    require(rc == 0, f"failed to query {tool} version: {err}")
+    match = re.search(r"\bv(\d+)\.(\d+)", out + err)
+    require(match is not None, f"cannot parse {tool} version: {out}{err}")
+    return int(match.group(1)), int(match.group(2))
+
+
+def require_userland_version(
+    tool: str,
+    minimum: tuple[int, int],
+    reason: str,
+    *,
+    module_level: bool = True,
+) -> None:
+    version = userland_version(tool)
+    require(
+        version >= minimum,
+        f"{tool} {minimum[0]}.{minimum[1]}+ is required for {reason}; "
+        f"found {version[0]}.{version[1]}",
+        module_level=module_level,
+    )
+
+
+def require_interop_userland(*, module_level: bool = True) -> None:
+    """Require the independent implementations and their feature baseline."""
+    require_tools(
+        "hostapd", "wpa_supplicant", "wpa_cli",
+        module_level=module_level,
+    )
+    # OWE needs 2.8; FT and 802.11k/v process coverage needs 2.10.
+    for tool in ("hostapd", "wpa_supplicant"):
+        require_userland_version(
+            tool,
+            (2, 10),
+            "the OWE, EAP-TLS, PMF, FT, and 802.11k/v matrix",
+            module_level=module_level,
+        )
+
+
+def require_scenario_capabilities(
+    scenario, backend: str, *, module_level: bool = False
+) -> None:
+    """Fail closed when a backend cannot express a scenario's features."""
+    if backend in {"hostapd", "wpa_supplicant"}:
+        tool = backend
+        require_tools(tool, module_level=module_level)
+        minimum = {
+            "sae": (2, 2),
+            "owe": (2, 8),
+        }.get(scenario.security, (2, 0))
+        require_userland_version(
+            tool,
+            minimum,
+            f"scenario {scenario.key}",
+            module_level=module_level,
+        )
+    if scenario.is_enterprise:
+        from .scenario import eap_credentials
+
+        for name, path in eap_credentials().items():
+            if name in {
+                "ca_cert",
+                "client_cert",
+                "client_key",
+                "server_cert",
+                "server_key",
+            }:
+                require_file(
+                    str(path),
+                    f"EAP-TLS credential is missing: {path}",
+                    module_level=module_level,
+                )
