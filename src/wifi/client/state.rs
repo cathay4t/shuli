@@ -507,6 +507,30 @@ pub(crate) struct AuthSession {
     pub(crate) sae_hnp_attempted: bool,
 }
 
+/// Setup state of the kernel connection quality monitor (CQM) for the
+/// current association.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CqmState {
+    /// CQM has not been attempted for this association yet.
+    #[default]
+    Untried,
+    /// `SET_CQM` succeeded and notifications are expected.
+    Armed,
+    /// `SET_CQM` failed or is unsupported; poll the signal for this
+    /// association instead of retrying the request every poll tick.
+    Unavailable,
+}
+
+impl CqmState {
+    pub(crate) fn needs_setup(self) -> bool {
+        self == Self::Untried
+    }
+
+    pub(crate) fn is_armed(self) -> bool {
+        self == Self::Armed
+    }
+}
+
 /// Roaming state: in-flight FT roams, roam scans, BTM/RRM bookkeeping
 /// and the CQM/background-scan triggers.
 #[derive(Default)]
@@ -548,10 +572,10 @@ pub(crate) struct RoamEngine {
     /// `ROAM_COOLDOWN_SECS` afterwards so equal-signal BSSes do not
     /// ping-pong the client.
     pub(crate) last_roam: Option<std::time::Instant>,
-    /// Whether the kernel connection quality monitor (CQM) is armed with
-    /// the roam threshold; when true the connected state waits for
-    /// `NL80211_CMD_NOTIFY_CQM` events instead of polling the signal.
-    pub(crate) cqm_armed: bool,
+    /// Setup state of the kernel connection quality monitor (CQM) for
+    /// this association. Only `Armed` waits for
+    /// `NL80211_CMD_NOTIFY_CQM`; the other states poll the signal.
+    pub(crate) cqm: CqmState,
     /// Whether the scan in flight was started by the low-frequency
     /// proactive background scan: only a strictly stronger BSS qualifies
     /// for a same-ESS roam (an equal-signal one would ping-pong on every
@@ -627,6 +651,12 @@ impl AuthSession {
 }
 
 impl RoamEngine {
+    /// CQM is scoped to one association. Every new authentication
+    /// attempt and every lost link starts from an untried monitor.
+    pub(crate) fn reset_cqm(&mut self) {
+        self.cqm = CqmState::Untried;
+    }
+
     /// Drop the per-attempt roam, BTM/RRM and cooldown bookkeeping that
     /// must not survive a network-list update. Runtime CQM and
     /// background-scan flags keep their previous reset scope.
@@ -641,7 +671,7 @@ impl RoamEngine {
         self.pending_nr_dialog = None;
         self.neighbor_report_responses = 0;
         self.last_roam = None;
-        self.cqm_armed = false;
+        self.reset_cqm();
         self.post_connect_scan = false;
     }
 }
@@ -838,9 +868,10 @@ impl WaitDeadline {
 #[cfg(test)]
 mod tests {
     use super::{
-        BssidIgnoreList, Link, NetworkUpdate, ResumeAction, RoamEngine,
-        WaitDeadline, WifiState, bssid_ignore_timeout_secs, connection_is_live,
-        network_update_action, pmksa_stale_ssids, resume_action,
+        BssidIgnoreList, CqmState, Link, NetworkUpdate, ResumeAction,
+        RoamEngine, WaitDeadline, WifiState, bssid_ignore_timeout_secs,
+        connection_is_live, network_update_action, pmksa_stale_ssids,
+        resume_action,
     };
     #[cfg(feature = "enterprise")]
     use crate::EapConfig;
@@ -955,14 +986,32 @@ mod tests {
     #[test]
     fn roam_reset_clears_runtime_cqm_and_post_connect_flags() {
         let mut roam = RoamEngine {
-            cqm_armed: true,
+            cqm: CqmState::Armed,
             post_connect_scan: true,
             post_connect_scan_at: Some(std::time::Instant::now()),
             ..RoamEngine::default()
         };
         roam.reset();
-        assert!(!roam.cqm_armed);
+        assert_eq!(roam.cqm, CqmState::Untried);
         assert!(!roam.post_connect_scan);
+    }
+
+    #[test]
+    fn cqm_setup_is_attempted_once_per_association() {
+        let mut roam = RoamEngine::default();
+        assert!(roam.cqm.needs_setup());
+        assert!(!roam.cqm.is_armed());
+
+        roam.cqm = CqmState::Unavailable;
+        assert!(!roam.cqm.needs_setup());
+        assert!(!roam.cqm.is_armed());
+
+        roam.cqm = CqmState::Armed;
+        assert!(!roam.cqm.needs_setup());
+        assert!(roam.cqm.is_armed());
+
+        roam.reset();
+        assert!(roam.cqm.needs_setup());
     }
 
     #[test]

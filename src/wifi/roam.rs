@@ -36,7 +36,7 @@ use wl_nl80211::{
 
 use crate::{
     ETH_ALEN, ErrorKind, NetworkConfig, WifiError, WifiIface,
-    client::{MlmeMode, WifiEvent, WifiState},
+    client::{CqmState, MlmeMode, WifiEvent, WifiState},
     config::SaePwe,
     crypto::{
         ft::{
@@ -518,12 +518,12 @@ impl WifiIface {
     /// Arm the kernel connection quality monitor (`NL80211_CMD_SET_CQM`)
     /// with the connected network's roam threshold, so the kernel
     /// reports a `NL80211_CMD_NOTIFY_CQM` event when the AP's signal
-    /// drops. Returns true when armed; false when the driver has no CQM
-    /// support (mac80211 with beacon filtering and no hardware CQM), in
-    /// which case the caller keeps polling the signal instead.
-    pub(crate) async fn arm_cqm(&mut self) -> bool {
+    /// drops. Returns `Unavailable` when the driver has no CQM support
+    /// (mac80211 with beacon filtering and no hardware CQM), in which
+    /// case the caller keeps polling the signal for this association.
+    pub(crate) async fn arm_cqm(&mut self) -> CqmState {
         let Some(threshold) = self.roam_threshold() else {
-            return false;
+            return CqmState::Unavailable;
         };
         let attrs = Nl80211Cqm::new(self.core.nl.if_index)
             .rssi_thold(threshold)
@@ -535,15 +535,23 @@ impl WifiIface {
                     "kernel CQM armed: roam below {threshold} dBm (hysteresis \
                      {CQM_RSSI_HYST_DBM} dBm)"
                 );
-                true
+                CqmState::Armed
             }
-            Err(e) => {
+            Err(e) if crate::client::is_eopnotsupp(&e) => {
                 log::debug!(
                     "kernel CQM not supported ({e}); polling the signal every \
                      {}s instead",
                     crate::client::ROAM_SIGNAL_CHECK_SECS
                 );
-                false
+                CqmState::Unavailable
+            }
+            Err(e) => {
+                log::warn!(
+                    "kernel CQM setup failed ({e}); polling the signal every \
+                     {}s until the next association",
+                    crate::client::ROAM_SIGNAL_CHECK_SECS
+                );
+                CqmState::Unavailable
             }
         }
     }
@@ -954,7 +962,7 @@ impl WifiIface {
         self.roam.post_connect_scan_at = None;
         self.roam.post_connect_scan_done = true;
         // The target association must arm CQM with its own threshold.
-        self.roam.cqm_armed = false;
+        self.roam.reset_cqm();
         // An FT roam only applies within the connected network (the FT
         // context is bound to the current SSID); a different configured
         // SSID always goes through a full reconnection.
@@ -1112,6 +1120,7 @@ impl WifiIface {
             target.bssid,
             target.freq_mhz
         );
+        self.roam.reset_cqm();
         // FT authentication carries the MDIE + FTIE in NL80211_ATTR_IE;
         // NL80211_ATTR_AUTH_DATA is rejected for AUTHTYPE_FT.
         let attrs = Nl80211Authenticate::new(self.core.nl.if_index)

@@ -147,7 +147,7 @@ pub use manager::{
     WifiSubscriptionEvent,
 };
 pub(crate) use state::{
-    AuthSession, BssidIgnoreList, ControlPortMode, FastReconnect,
+    AuthSession, BssidIgnoreList, ControlPortMode, CqmState, FastReconnect,
     FourWayCompletion, IfaceCore, Link, MlmeMode, NetworkUpdate, ResumeAction,
     RoamEngine, ScanEngine, WifiIface, WifiState, WiphyCaps, WowlanState,
     association_result_applies, connection_is_live, network_update_action,

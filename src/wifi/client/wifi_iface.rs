@@ -570,6 +570,7 @@ impl WifiIface {
         self.assoc_comeback_retries = 0;
         self.retry_after_rejection = false;
         self.link.pending_fourway = None;
+        self.roam.reset_cqm();
         self.state = WifiState::FailedAuthentication;
     }
 
@@ -582,6 +583,7 @@ impl WifiIface {
         self.assoc_comeback_retries = 0;
         self.link.pending_fourway = None;
         self.retry_after_rejection = true;
+        self.roam.reset_cqm();
         self.state = WifiState::Failed;
     }
 
@@ -1169,15 +1171,15 @@ impl WifiIface {
                 let ap_roams = self.caps.mlme == MlmeMode::SoftMac
                     && self.link.network.roaming
                     && self.link.bss_info.ap_supports_signal_roam();
-                if !self.roam.cqm_armed && ap_roams {
-                    self.roam.cqm_armed = self.arm_cqm().await;
+                if ap_roams && self.roam.cqm.needs_setup() {
+                    self.roam.cqm = self.arm_cqm().await;
                 }
                 // The armed one-shot post-connect best-BSS scan bounds
                 // the wait so it fires shortly after the link is up.
                 let wait = crate::roam::connected_wait_duration(
                     std::time::Instant::now(),
                     ap_roams,
-                    self.roam.cqm_armed,
+                    self.roam.cqm.is_armed(),
                     self.roam.post_connect_scan_at,
                 );
                 let mut resumed = false;
@@ -1238,7 +1240,7 @@ impl WifiIface {
                             });
                         if post_connect_due {
                             self.post_connect_best_bss_scan().await;
-                        } else if self.roam.cqm_armed {
+                        } else if self.roam.cqm.is_armed() {
                             self.check_background_roam().await;
                         } else {
                             self.check_roam_conditions().await;

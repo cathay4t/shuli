@@ -347,11 +347,16 @@ impl ShuliNl80211Connection {
         drain_request(self.conn_handle.set_wowlan(attrs).execute().await).await
     }
 
+    /// Configure the kernel connection quality monitor. Returns the raw
+    /// nl80211 error so callers can distinguish `-EOPNOTSUPP` from
+    /// transient setup failures.
     pub(crate) async fn set_cqm(
         &mut self,
         attrs: Vec<Nl80211Attr>,
-    ) -> Result<(), WifiError> {
-        drain_request(self.conn_handle.set_cqm(attrs).execute().await).await
+    ) -> Result<(), Nl80211Error> {
+        let mut stream = self.conn_handle.set_cqm(attrs).execute().await;
+        while let Some(_msg) = stream.try_next().await? {}
+        Ok(())
     }
 
     pub(crate) async fn set_pmksa(

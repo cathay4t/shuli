@@ -274,6 +274,7 @@ impl WifiIface {
         self.assoc_comeback_retries += 1;
         self.assoc_comeback_delay = Some(delay);
         self.fast_reconnect = Some(FastReconnect::SameBss);
+        self.roam.reset_cqm();
         self.state = WifiState::Failed;
         log::warn!(
             "ASSOCIATE temporarily rejected by BSS {:02x?} (status={status}); \
@@ -1359,6 +1360,7 @@ impl WifiIface {
         // The connection is gone: disarm a pending one-shot
         // post-connect scan so the next connection arms a fresh one.
         self.disarm_post_connect_scan();
+        self.roam.reset_cqm();
         self.link.assoc_done = false;
         self.link.pending_fourway = None;
         // For a socket-owned connection the kernel keeps its connection

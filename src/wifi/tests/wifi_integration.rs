@@ -50,8 +50,8 @@ use crate::{
     ErrorKind, KnownBss, LinkStatus, SecurityType, WifiClient as WifiManager,
     WifiConfig, WifiInterface,
     client::{
-        ASSOC_COMEBACK_FALLBACK_MS, ControlPortMode, FastReconnect, MlmeMode,
-        RETRY_BACKOFF_INIT_SEC, WifiDriver as WifiClient, WifiEvent,
+        ASSOC_COMEBACK_FALLBACK_MS, ControlPortMode, CqmState, FastReconnect,
+        MlmeMode, RETRY_BACKOFF_INIT_SEC, WifiDriver as WifiClient, WifiEvent,
         WifiIfaceState, WifiState,
     },
     config::TestModeOverride,
@@ -4404,6 +4404,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
         let iface = client.ifaces.values_mut().next().unwrap();
         iface.state = WifiState::Authenticating;
         iface.link.assoc_done = false;
+        iface.roam.cqm = CqmState::Unavailable;
         (iface.event_tx.clone(), iface.link.bss_info.bssid)
     };
 
@@ -4467,6 +4468,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
             "a temporary rejection must not blacklist the BSS"
         );
         assert!(!iface.scan.retry_scan);
+        assert_eq!(iface.roam.cqm, CqmState::Untried);
     }
 
     // The duplicate CONNECT failure is consumed by the comeback wait
@@ -4501,6 +4503,9 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     );
     assert_eq!(iface.link.pending_connect_failures, 0);
     assert!(!iface.bssid_ignore.is_ignored(&bssid));
+    // Model a stale armed state from the lost association. Starting the
+    // direct same-BSS authentication must reset it for the new link.
+    iface.roam.cqm = CqmState::Armed;
 
     // The wait leads straight into the same-BSS retry, not a scan.
     let retry = run_bounded(
@@ -4513,6 +4518,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     assert_eq!(retry.state, WifiState::Authenticating);
     let iface = client.ifaces.values_mut().next().unwrap();
     assert_eq!(iface.link.bss_info.bssid, bssid);
+    assert_eq!(iface.roam.cqm, CqmState::Untried);
     shutdown_client(&mut client).await;
 }
 

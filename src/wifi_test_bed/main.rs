@@ -13,6 +13,8 @@ use std::{
     process::{Command, ExitCode},
 };
 
+use nix::unistd::geteuid;
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let command = match cli::parse(args.iter().skip(1).cloned()) {
@@ -31,7 +33,7 @@ fn main() -> ExitCode {
         cases::print_list();
         return ExitCode::SUCCESS;
     }
-    if unsafe { libc::geteuid() } != 0 {
+    if !geteuid().is_root() {
         return elevate(&args);
     }
 

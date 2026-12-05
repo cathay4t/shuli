@@ -315,6 +315,11 @@ impl WifiIface {
     pub(crate) async fn send_out_auth_request(
         &mut self,
     ) -> Result<(), WifiError> {
+        // The kernel connection quality monitor is armed for one
+        // association only. Reset here so every direct authentication
+        // path, including same-BSS fast reconnect, re-arms it after the
+        // new association completes.
+        self.roam.reset_cqm();
         self.auth.method = None;
         self.link.assoc_done = false;
         self.link.fourway = None;
