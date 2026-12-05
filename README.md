@@ -30,8 +30,9 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
   interfaces, Child SA rekeying, NAT-T, DPD, and ownership-scoped XFRM
   cleanup.  No libreswan or strongSwan runtime dependency.
 * **Hardening** - WoWLAN (opt-in), OCV, Extended Key ID, Transition
-  Disable, and BIP cipher negotiation (GMAC-256/CMAC-256/GMAC-128/
-  CMAC-128).
+  Disable, BIP cipher negotiation (GMAC-256/CMAC-256/GMAC-128/
+  CMAC-128), and rejection of DHCP Classless Static Routes to mitigate
+  TunnelVision (CVE-2024-3661).
 * **WiFi access point** - `shuli-apd` creates AP/BSS interfaces and runs
   the userspace AP MLME, WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS),
   802.11r FT, 802.11k/v, and a `shuli-apctl` control CLI.
@@ -383,6 +384,19 @@ lacking of user request:
 - OWE on `FullMAC/NL80211_CMD_CONNECT`
 - FT roaming on `FullMAC/NL80211_CMD_CONNECT`
 - SAE-PK
+
+### DHCP Classless Static Routes
+
+`shulid` intentionally does not support DHCP Classless Static Routes
+(RFC 3442 option 121) or the Microsoft variant (option 249). It does not
+request either option, and it ignores them if a DHCP server sends them
+anyway.
+
+This is a deliberate mitigation for TunnelVision (CVE-2024-3661), where
+a DHCP server can install routes that override VPN or IPsec policy.
+`shulid` only uses the DHCP Router option (3) for a default route. If a
+network requires split routes, configure them statically or express them
+as IPsec traffic selectors.
 
 ## Contact
 
