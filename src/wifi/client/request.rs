@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure builders for the nl80211 commands issued by the client state
+//! machine.
+//!
+//! Keeping these plans free of [`WifiIface`](super::WifiIface) state
+//! makes the exact wire attributes testable without a netlink socket.
+//! The async methods only execute the plan through the real connection.
+
+use netlink_packet_core::DefaultNla;
+use wl_nl80211::{
+    Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Associate, Nl80211Attr,
+    Nl80211AuthType, Nl80211Authenticate, Nl80211Connect, Nl80211Pmksa,
+    Nl80211UseMfp, Nl80211WpaVersions, ft_psk_ie_cipher,
+    ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
+    sae_ext_key_ie_with_pmkid_cipher, sae_ie_with_pmkid_cipher,
+    wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
+    wpa2_psk_ie_with_pmkid_cipher, wpa2_psk_sha256_ie_with_pmkid_cipher,
+};
+
+use super::{ControlPortMode, MlmeMode};
+use crate::{
+    ETH_ALEN, ErrorKind, SecurityType, WifiError,
+    nl80211::{NL80211_ATTR_CONTROL_PORT, extract_rsn_from_ies},
+};
+
+/// How a configured security mode enters the connection state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionEntry {
+    /// FullMAC `NL80211_CMD_CONNECT`; firmware performs authentication and
+    /// association.
+    FullMacConnect,
+    /// SoftMAC open-system `NL80211_CMD_AUTHENTICATE`; association follows
+    /// from the AUTHENTICATE result.
+    OpenSystemAuthenticate,
+    /// SoftMAC userspace SAE exchange.
+    SaeAuthenticate,
+}
+
+/// Why `security` cannot be joined on a FullMAC wiphy.
+pub(crate) fn fullmac_security_rejection(
+    security: SecurityType,
+) -> Option<&'static str> {
+    match security {
+        SecurityType::Sae
+        | SecurityType::SaeExtKey
+        | SecurityType::FtSae
+        | SecurityType::FtSaeExtKey => Some(
+            "WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)",
+        ),
+        SecurityType::FtPsk => Some("802.11r FT-PSK requires a SoftMAC driver"),
+        SecurityType::Owe => {
+            Some("OWE is not supported on FullMAC drivers yet")
+        }
+        SecurityType::Unsupported => Some("unsupported security mode"),
+        SecurityType::Open
+        | SecurityType::Wpa2Psk
+        | SecurityType::Wpa2PskSha256
+        | SecurityType::Wpa2Ent
+        | SecurityType::Wpa2EntSha256 => None,
+    }
+}
+
+/// Pick the pre-association path for one connection attempt.
+pub(crate) fn connection_entry(
+    security: SecurityType,
+    mlme: MlmeMode,
+    pmksa_in_use: bool,
+) -> Result<ConnectionEntry, &'static str> {
+    if security == SecurityType::Unsupported {
+        return Err("unsupported security mode");
+    }
+    if mlme == MlmeMode::FullMac {
+        return match fullmac_security_rejection(security) {
+            Some(reason) => Err(reason),
+            None => Ok(ConnectionEntry::FullMacConnect),
+        };
+    }
+    if pmksa_in_use
+        || !matches!(
+            security,
+            SecurityType::Sae
+                | SecurityType::SaeExtKey
+                | SecurityType::FtSae
+                | SecurityType::FtSaeExtKey
+        )
+    {
+        Ok(ConnectionEntry::OpenSystemAuthenticate)
+    } else {
+        Ok(ConnectionEntry::SaeAuthenticate)
+    }
+}
+
+/// The RSNE sent in an association request and in 4-way Message 2.
+pub(crate) fn rsne_for_security(
+    security: SecurityType,
+    group_mgmt_cipher: Ieee80211CipherSuite,
+    pmkid: Option<[u8; 16]>,
+) -> Vec<u8> {
+    match security {
+        SecurityType::Sae => sae_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher),
+        SecurityType::SaeExtKey => {
+            sae_ext_key_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
+        }
+        SecurityType::FtSae => ft_sae_ie_cipher(pmkid, group_mgmt_cipher),
+        SecurityType::FtSaeExtKey => {
+            ft_sae_ext_key_ie_cipher(pmkid, group_mgmt_cipher)
+        }
+        SecurityType::Wpa2Psk => {
+            wpa2_psk_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
+        }
+        SecurityType::Wpa2PskSha256 => {
+            wpa2_psk_sha256_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
+        }
+        SecurityType::Wpa2Ent => wpa2_ent_ie_cipher(group_mgmt_cipher),
+        SecurityType::Wpa2EntSha256 => {
+            wpa2_ent_sha256_ie_cipher(group_mgmt_cipher)
+        }
+        SecurityType::FtPsk => ft_psk_ie_cipher(pmkid, group_mgmt_cipher),
+        SecurityType::Owe => owe_ie_cipher(group_mgmt_cipher),
+        SecurityType::Open | SecurityType::Unsupported => Vec::new(),
+    }
+}
+
+fn connect_akm(security: SecurityType) -> Ieee80211AkmSuite {
+    match security {
+        SecurityType::Wpa2Psk => Ieee80211AkmSuite::Psk,
+        SecurityType::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
+        SecurityType::Wpa2Ent => Ieee80211AkmSuite::Ieee8021x,
+        SecurityType::Wpa2EntSha256 => Ieee80211AkmSuite::Ieee8021xSha256,
+        _ => unreachable!("validated by fullmac_security_rejection"),
+    }
+}
+
+fn connect_mfp(
+    security: SecurityType,
+    ap_mfp_capable: bool,
+) -> Option<Nl80211UseMfp> {
+    match security {
+        SecurityType::Wpa2EntSha256 => Some(Nl80211UseMfp::Required),
+        SecurityType::Wpa2Ent
+        | SecurityType::Wpa2Psk
+        | SecurityType::Wpa2PskSha256 => {
+            ap_mfp_capable.then_some(Nl80211UseMfp::Required)
+        }
+        _ => None,
+    }
+}
+
+/// Attributes and derived state for one `NL80211_CMD_CONNECT`.
+#[derive(Debug)]
+pub(crate) struct ConnectRequestPlan {
+    pub(crate) attrs: Vec<Nl80211Attr>,
+    /// RSNE to echo in the 4-way Message 2 before the kernel reports a
+    /// driver-rewritten `NL80211_ATTR_REQ_IE`.
+    pub(crate) assoc_wpa_ie: Vec<u8>,
+    /// Whether userspace EAPOL transport must be ready before the request.
+    pub(crate) needs_control_port: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn connect_request_plan(
+    if_index: u32,
+    ssid: &str,
+    bssid: [u8; ETH_ALEN],
+    freq_mhz: u32,
+    security: SecurityType,
+    group_mgmt_cipher: Ieee80211CipherSuite,
+    pmkid: Option<[u8; 16]>,
+    ap_mfp_capable: bool,
+    control_port: ControlPortMode,
+) -> Result<ConnectRequestPlan, WifiError> {
+    if let Some(reason) = fullmac_security_rejection(security) {
+        return Err(WifiError::new(ErrorKind::NoSupport, reason.to_string())
+            .with_ssid(ssid.to_string()));
+    }
+
+    let ie = if security == SecurityType::Open {
+        Vec::new()
+    } else {
+        rsne_for_security(security, group_mgmt_cipher, pmkid)
+    };
+    let assoc_wpa_ie = extract_rsn_from_ies(&ie).unwrap_or_default();
+    let mut builder = Nl80211Connect::new(if_index)
+        .ssid(ssid)
+        .mac(bssid)
+        .frequency(freq_mhz)
+        .auth_type(Nl80211AuthType::OpenSystem)
+        .privacy(security != SecurityType::Open)
+        .socket_owner(true);
+
+    if security != SecurityType::Open {
+        builder = builder
+            .wpa_versions(Nl80211WpaVersions::WPA2)
+            .ciphers_pairwise(vec![Ieee80211CipherSuite::Ccmp128])
+            .cipher_group(Ieee80211CipherSuite::Ccmp128)
+            .akm_suites(vec![connect_akm(security)])
+            .ie(ie)
+            // Keep the data port closed until the userspace 4-way
+            // handshake authorizes the station.
+            .replace(Nl80211Attr::Other(DefaultNla::new(
+                NL80211_ATTR_CONTROL_PORT,
+                Vec::new(),
+            )));
+        if let Some(mfp) = connect_mfp(security, ap_mfp_capable) {
+            builder = builder.use_mfp(mfp);
+        }
+        if control_port == ControlPortMode::Nl80211 {
+            builder = builder.control_port_over_nl80211(true);
+        }
+    }
+
+    Ok(ConnectRequestPlan {
+        attrs: builder.build(),
+        assoc_wpa_ie,
+        needs_control_port: security != SecurityType::Open,
+    })
+}
+
+/// Attributes and derived state for one `NL80211_CMD_ASSOCIATE`.
+#[derive(Debug)]
+pub(crate) struct AssociateRequestPlan {
+    pub(crate) attrs: Vec<Nl80211Attr>,
+    pub(crate) assoc_wpa_ie: Vec<u8>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn associate_request_plan(
+    if_index: u32,
+    ssid: &str,
+    bssid: [u8; ETH_ALEN],
+    freq_mhz: u32,
+    security: SecurityType,
+    ie: Vec<u8>,
+    mfp: Option<Nl80211UseMfp>,
+    control_port: ControlPortMode,
+) -> AssociateRequestPlan {
+    let assoc_wpa_ie = if security == SecurityType::Owe {
+        extract_rsn_from_ies(&ie).unwrap_or_default()
+    } else if security.is_ft() {
+        // FT Message 2 is built from the FT key hierarchy.
+        Vec::new()
+    } else {
+        ie.clone()
+    };
+    let mut builder = Nl80211Associate::new(if_index)
+        .ssid(ssid)
+        .mac(bssid)
+        .frequency(freq_mhz);
+    if !ie.is_empty() {
+        builder = builder.ie(ie);
+    }
+    if let Some(mfp) = mfp {
+        builder = builder.use_mfp(mfp);
+    }
+    builder = builder.socket_owner(true);
+    if security != SecurityType::Open
+        && control_port == ControlPortMode::Nl80211
+    {
+        builder = builder.control_port_over_nl80211(true);
+    }
+    AssociateRequestPlan {
+        attrs: builder.build(),
+        assoc_wpa_ie,
+    }
+}
+
+/// Attributes for an open-system `NL80211_CMD_AUTHENTICATE`.
+pub(crate) fn open_system_auth_attrs(
+    if_index: u32,
+    ssid: &str,
+    bssid: [u8; ETH_ALEN],
+    freq_mhz: u32,
+) -> Vec<Nl80211Attr> {
+    Nl80211Authenticate::new(if_index)
+        .ssid(ssid)
+        .mac(bssid)
+        .frequency(freq_mhz)
+        .auth_type(Nl80211AuthType::OpenSystem)
+        .build()
+}
+
+/// Attributes for a SAE commit or confirm `NL80211_CMD_AUTHENTICATE`.
+pub(crate) fn sae_auth_attrs(
+    if_index: u32,
+    ssid: &str,
+    bssid: [u8; ETH_ALEN],
+    freq_mhz: u32,
+    auth_data: Vec<u8>,
+) -> Vec<Nl80211Attr> {
+    Nl80211Authenticate::new(if_index)
+        .ssid(ssid)
+        .mac(bssid)
+        .frequency(freq_mhz)
+        .auth_type(Nl80211AuthType::Sae)
+        .auth_data(auth_data)
+        .build()
+}
+
+/// Attributes for offloading one PMKSA to the driver/firmware cache.
+pub(crate) fn pmksa_set_attrs(
+    if_index: u32,
+    bssid: [u8; ETH_ALEN],
+    pmkid: [u8; 16],
+    pmk: [u8; 32],
+    lifetime_secs: u32,
+    reauth_percent: u8,
+) -> Vec<Nl80211Attr> {
+    Nl80211Pmksa::new(if_index)
+        .pmkid(pmkid.to_vec())
+        .mac(bssid)
+        .pmk(pmk.to_vec())
+        .pmk_lifetime(lifetime_secs)
+        .pmk_reauth_threshold(reauth_percent)
+        .build()
+}
+
+#[cfg(test)]
+#[path = "../unit_tests/client_requests.rs"]
+mod unit_tests;

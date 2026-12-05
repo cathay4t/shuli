@@ -13,11 +13,10 @@
 
 use netlink_packet_core::NetlinkMessage;
 use wl_nl80211::{
-    Ieee80211ReasonCode, Ieee80211StatusCode, Nl80211Attr, Nl80211Authenticate,
-    Nl80211Disconnect, Nl80211Event, Nl80211Key, Nl80211KeyDefaultType,
-    Nl80211RekeyOffload, Nl80211SchedScanMatch, Nl80211SchedScanMatchAttr,
-    Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr, Nl80211Wowlan,
-    Nl80211WowlanTriggersSupport,
+    Ieee80211ReasonCode, Ieee80211StatusCode, Nl80211Attr, Nl80211Disconnect,
+    Nl80211Event, Nl80211Key, Nl80211KeyDefaultType, Nl80211RekeyOffload,
+    Nl80211SchedScanMatch, Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan,
+    Nl80211SchedScanPlanAttr, Nl80211Wowlan, Nl80211WowlanTriggersSupport,
 };
 
 #[cfg(feature = "enterprise")]
@@ -135,6 +134,7 @@ mod connect;
 mod control_port;
 mod events;
 mod manager;
+pub(crate) mod request;
 mod state;
 mod wifi_client;
 mod wifi_iface;

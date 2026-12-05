@@ -10,7 +10,13 @@
 
 use crate::{
     ETH_ALEN, ErrorKind, WifiError, WifiIface,
-    client::{ControlPortMode, MlmeMode},
+    client::{
+        ControlPortMode,
+        request::{
+            ConnectionEntry, connection_entry, open_system_auth_attrs,
+            sae_auth_attrs,
+        },
+    },
     crypto::sae::SaeAuth,
     scan::SecurityType,
 };
@@ -451,35 +457,38 @@ impl WifiIface {
             self.ensure_control_port()?;
         }
 
-        if self.caps.mlme == MlmeMode::FullMac {
-            return self.send_out_connect_request().await;
-        }
-
-        if self.link.pmksa_in_use.is_some()
-            || !matches!(
-                self.link.bss_info.security,
-                SecurityType::Sae
-                    | SecurityType::SaeExtKey
-                    | SecurityType::FtSae
-                    | SecurityType::FtSaeExtKey
-            )
-        {
-            // Open-system authentication: open, OWE, WPA2-PSK, FT-PSK,
-            // and cached-PMKSA connections. OWE's DH exchange happens in
-            // the association request/response; the PSK AKMs derive the
-            // PMK from the passphrase via PBKDF2.
-            log::info!(
-                "open-system AUTHENTICATE ({:?} network)",
-                self.link.bss_info.security
-            );
-            let attrs =
-                wl_nl80211::Nl80211Authenticate::new(self.core.nl.if_index)
-                    .ssid(self.link.network.ssid.as_str())
-                    .mac(self.link.bss_info.bssid)
-                    .frequency(self.link.bss_info.freq_mhz)
-                    .auth_type(wl_nl80211::Nl80211AuthType::OpenSystem)
-                    .build();
-            return self.core.nl.authenticate(attrs).await;
+        let entry = connection_entry(
+            self.link.bss_info.security,
+            self.caps.mlme,
+            self.link.pmksa_in_use.is_some(),
+        )
+        .map_err(|reason| {
+            WifiError::new(ErrorKind::NoSupport, reason.to_string())
+                .with_ssid(self.link.network.ssid.clone())
+        })?;
+        match entry {
+            ConnectionEntry::FullMacConnect => {
+                return self.send_out_connect_request().await;
+            }
+            ConnectionEntry::OpenSystemAuthenticate => {
+                // Open-system authentication: open, OWE, WPA2-PSK,
+                // FT-PSK, and cached-PMKSA connections. OWE's DH
+                // exchange happens in the association
+                // request/response; the PSK AKMs derive the PMK from
+                // the passphrase via PBKDF2.
+                log::info!(
+                    "open-system AUTHENTICATE ({:?} network)",
+                    self.link.bss_info.security
+                );
+                let attrs = open_system_auth_attrs(
+                    self.core.nl.if_index,
+                    &self.link.network.ssid,
+                    self.link.bss_info.bssid,
+                    self.link.bss_info.freq_mhz,
+                );
+                return self.core.nl.authenticate(attrs).await;
+            }
+            ConnectionEntry::SaeAuthenticate => {}
         }
 
         let password =
@@ -527,14 +536,14 @@ impl WifiIface {
         self.auth.method = Some(method);
 
         let auth_data = self.auth.method.as_mut().unwrap().initial_frame()?;
-        let attrs = wl_nl80211::Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(self.link.network.ssid.as_str())
-            .mac(self.link.bss_info.bssid)
-            .frequency(self.link.bss_info.freq_mhz)
-            .auth_type(wl_nl80211::Nl80211AuthType::Sae)
-            // NL80211_ATTR_AUTH_DATA: SAE commit (trans||status||body)
-            .auth_data(auth_data.clone())
-            .build();
+        // NL80211_ATTR_AUTH_DATA: SAE commit (trans||status||body).
+        let attrs = sae_auth_attrs(
+            self.core.nl.if_index,
+            &self.link.network.ssid,
+            self.link.bss_info.bssid,
+            self.link.bss_info.freq_mhz,
+            auth_data.clone(),
+        );
         self.core.nl.authenticate(attrs).await?;
         // remember the commit so a lost frame is answered with a
         // retransmission (SAE Sync) instead of a full rescan cycle.

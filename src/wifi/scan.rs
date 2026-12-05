@@ -21,7 +21,9 @@ use wl_nl80211::{
 use crate::{
     DEFAULT_SWITCH_SSID_LOWER_THAN_DBM, ETH_ALEN, ErrorKind, NetworkConfig,
     ShuliNl80211Connection, WifiError, WifiIface,
-    client::{MlmeMode, WifiEvent, WifiState},
+    client::{
+        MlmeMode, WifiEvent, WifiState, request::fullmac_security_rejection,
+    },
     nl80211::{
         extract_bssid, extract_freq, extract_ies, extract_privacy,
         extract_signal_dbm, extract_ssid_from_ies,
@@ -491,21 +493,7 @@ impl WifiIface {
         if self.caps.mlme == MlmeMode::SoftMac {
             return None;
         }
-        match security {
-            SecurityType::Sae
-            | SecurityType::SaeExtKey
-            | SecurityType::FtSae
-            | SecurityType::FtSaeExtKey => Some(
-                "WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)",
-            ),
-            SecurityType::FtPsk => {
-                Some("802.11r FT-PSK requires a SoftMAC driver")
-            }
-            SecurityType::Owe => {
-                Some("OWE is not supported on FullMAC drivers yet")
-            }
-            _ => None,
-        }
+        fullmac_security_rejection(security)
     }
 
     pub(crate) async fn send_out_scan_request(
