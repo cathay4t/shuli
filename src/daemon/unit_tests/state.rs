@@ -189,8 +189,15 @@ fn connected_without_ssid_and_unknown_ssid_are_not_configured() {
         }]
     );
 
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
     let decision = reconciler.observe(&connected("Guest"), &groups);
-    assert!(decision.actions.is_empty());
+    assert_eq!(
+        decision.actions,
+        vec![WifiAction::CleanupNetwork {
+            interface: "wlan0".to_string(),
+        }]
+    );
     assert_eq!(
         decision.warnings,
         vec![WifiWarning::NoConfigEntry {
@@ -314,7 +321,12 @@ fn interface_removal_forgets_state_and_readdition_reapplies() {
     reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
     assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
 
-    reconciler.interface_removed(1);
+    assert_eq!(
+        reconciler.interface_removed(1),
+        vec![WifiAction::CleanupNetwork {
+            interface: "wlan0".to_string(),
+        }]
+    );
     assert_eq!(reconciler.connected_ssid("wlan0"), None);
     assert_eq!(reconciler.applied_ssid("wlan0"), None);
 
@@ -326,6 +338,38 @@ fn interface_removal_forgets_state_and_readdition_reapplies() {
         decision.actions,
         vec![apply_action("Home", NetworkSettings::default())]
     );
+    assert!(reconciler.interface_removed(999).is_empty());
+}
+
+#[test]
+fn losing_the_link_cleans_the_applied_network() {
+    let groups = group("Home");
+    for link in [
+        WifiLinkState::Retrying,
+        WifiLinkState::Disconnected,
+        WifiLinkState::Unavailable,
+    ] {
+        let mut reconciler = WifiReconciler::default();
+        reconciler.observe(&connected("Home"), &groups);
+        reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+        let decision =
+            reconciler.observe(&snapshot(1, link, None, None), &groups);
+        assert_eq!(
+            decision.actions,
+            vec![WifiAction::CleanupNetwork {
+                interface: "wlan0".to_string(),
+            }]
+        );
+        assert_eq!(reconciler.applied_ssid("wlan0"), None);
+
+        // A duplicate disconnect snapshot must not repeat cleanup.
+        assert!(
+            reconciler
+                .observe(&snapshot(1, link, None, None), &groups)
+                .actions
+                .is_empty()
+        );
+    }
 }
 
 #[test]
