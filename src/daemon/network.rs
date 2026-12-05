@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+// coverage: integration-only
+// This module owns privileged kernel/network effects and is exercised by
+// the veth, DHCP, and daemon process integration suites.
 
 //! Network configuration effects and ownership.
 //!
