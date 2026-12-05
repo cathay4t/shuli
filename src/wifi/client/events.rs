@@ -5,12 +5,12 @@ use netlink_packet_core::{NetlinkPayload, Nla};
 use shuli_core::eapol::EapolEapFrame;
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211AkmSuite, Ieee80211AuthFrame,
-    Ieee80211EapolFrame, Ieee80211EapolKeyFrame, Ieee80211Frame, Nl80211Attr,
-    Nl80211Command, Nl80211Message, Nl80211UseMfp, Nl80211WowlanWakeup,
-    ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher,
-    owe_ie_cipher, rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_cipher,
-    sae_ie_cipher, wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
-    wpa2_psk_ie_cipher, wpa2_psk_sha256_ie_cipher,
+    Ieee80211EapolFrame, Ieee80211Frame, Nl80211Attr, Nl80211Command,
+    Nl80211Message, Nl80211UseMfp, Nl80211WowlanWakeup, ft_psk_ie_cipher,
+    ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
+    rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_cipher, sae_ie_cipher,
+    wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher,
+    wpa2_psk_sha256_ie_cipher,
 };
 
 use super::{
@@ -20,8 +20,13 @@ use super::{
     Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
     Nl80211RekeyOffload, OweAuth, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX,
     SecurityType, WifiError, WifiEvent, WifiIface, WifiState,
-    association_result_applies, fatal_disconnect_error, fmt_transition_disable,
-    is_fatal_disconnect_reason, owe, request::sae_auth_attrs,
+    association_result_applies,
+    control_port::{
+        ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
+    },
+    fatal_disconnect_error, fmt_transition_disable, is_fatal_disconnect_reason,
+    owe,
+    request::sae_auth_attrs,
     wowlan_wakeup_requires_reconnect,
 };
 #[cfg(feature = "enterprise")]
@@ -439,23 +444,12 @@ impl WifiIface {
         &mut self,
         frame: super::control_port::RawEapolFrame,
     ) {
-        if frame.src != self.link.bss_info.bssid {
+        if !raw_eapol_applies(self.state, self.link.bss_info.bssid, &frame) {
             log::trace!(
-                "ignoring raw EAPOL from {:02x?} (expected BSSID {:02x?})",
+                "ignoring raw EAPOL from {:02x?} in state {:?} (expected                  BSSID {:02x?}, {} bytes)",
                 frame.src,
-                self.link.bss_info.bssid
-            );
-            return;
-        }
-        if !matches!(
-            self.state,
-            WifiState::Authenticating
-                | WifiState::ConnectedWithoutOffloadRekey
-                | WifiState::ConnectedWithOffloadRekey
-        ) {
-            log::debug!(
-                "ignoring raw EAPOL in state {:?} ({} bytes)",
                 self.state,
+                self.link.bss_info.bssid,
                 frame.payload.len()
             );
             return;
@@ -1945,22 +1939,24 @@ impl WifiIface {
     pub(crate) async fn handle_control_port_frame(&mut self, frame: &[u8]) {
         // 802.1X EAP frames (EAPOL type 0) arrive on the
         // same control port as EAPOL-Key frames.
-        #[cfg(feature = "enterprise")]
-        if let Some(eap) = EapolEapFrame::parse(frame) {
-            self.handle_eap_frame(&eap.payload).await;
-            return;
-        }
-        #[cfg(not(feature = "enterprise"))]
-        if frame.get(1) == Some(&0u8) {
-            log::debug!(
-                "ignoring EAPOL-EAP frame without the enterprise feature"
-            );
-            return;
-        }
-
-        let Some(parsed) = Ieee80211EapolKeyFrame::parse(frame) else {
-            log::debug!("unparseable control port frame");
-            return;
+        let parsed = match parse_control_port_payload(frame) {
+            ParsedControlFrame::Eap(payload) => {
+                #[cfg(feature = "enterprise")]
+                self.handle_eap_frame(&payload).await;
+                #[cfg(not(feature = "enterprise"))]
+                {
+                    let _ = payload;
+                    log::debug!(
+                        "ignoring EAPOL-EAP frame without the enterprise                          feature"
+                    );
+                }
+                return;
+            }
+            ParsedControlFrame::Malformed => {
+                log::debug!("unparseable control port frame");
+                return;
+            }
+            ParsedControlFrame::Key(key) => key,
         };
 
         log::debug!(
