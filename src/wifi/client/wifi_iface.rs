@@ -5,20 +5,20 @@ use wl_nl80211::{Ieee80211ReasonCode, Nl80211Command, Nl80211WowlanWakeup};
 
 use super::{
     AUTH_EVENT_TIMEOUT_SECS, AuthMethod, AuthSession, BssidIgnoreList,
-    ControlPort, ControlPortMode, ErrorKind, FAST_RECONNECT_DELAY_MS,
-    FastReconnect, IfaceCore, Link, MAX_SCHED_SCAN_SSIDS, MlmeMode,
-    NetworkConfig, NetworkUpdate, Nl80211Attr, Nl80211Disconnect, Nl80211Event,
-    Nl80211SchedScanMatch, Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan,
-    Nl80211SchedScanPlanAttr, Nl80211Wowlan, Nl80211WowlanTriggersSupport,
-    PmksaCache, RETRY_AUTH_SEC, RETRY_BACKOFF_INIT_SEC, RETRY_BACKOFF_MAX_SEC,
-    ResumeAction, RoamEngine, SAE_COMMIT_RETRANSMIT_TIMEOUT_SECS, SAE_SYNC_MAX,
-    SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_STOP_ECHO_TIMEOUT_SECS,
-    SCHED_SCAN_WATCHDOG_SECS, STARTUP_RETRY_SEC, ScanEngine,
+    ControlPort, ControlPortMode, ErrorKind, FastReconnect, IfaceCore, Link,
+    MAX_SCHED_SCAN_SSIDS, MlmeMode, NetworkConfig, NetworkUpdate, Nl80211Attr,
+    Nl80211Disconnect, Nl80211Event, Nl80211SchedScanMatch,
+    Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr,
+    Nl80211Wowlan, Nl80211WowlanTriggersSupport, PmksaCache,
+    RETRY_BACKOFF_INIT_SEC, RETRY_BACKOFF_MAX_SEC, ResumeAction, RoamEngine,
+    SAE_COMMIT_RETRANSMIT_TIMEOUT_SECS, SAE_SYNC_MAX, SCHED_SCAN_INTERVAL_SEC,
+    SCHED_SCAN_STOP_ECHO_TIMEOUT_SECS, SCHED_SCAN_WATCHDOG_SECS, ScanEngine,
     ShuliNl80211Connection, WifiConfig, WifiError, WifiEvent,
     WifiEventReceiver, WifiEventSender, WifiIface, WifiState, WiphyCaps,
     WowlanState, best_retry_candidate, connection_is_live, drain_request,
-    format_ssids, is_eopnotsupp, network_update_action, next_sched_scan_ssids,
-    pmksa_stale_ssids, resume_action, wiphy_mlme_caps, wiphy_sched_scan_caps,
+    failure_retry_delay, format_ssids, is_eopnotsupp, network_update_action,
+    next_scan_retry_interval, next_sched_scan_ssids, pmksa_stale_ssids,
+    resume_action, wiphy_mlme_caps, wiphy_sched_scan_caps,
     wiphy_wowlan_support,
 };
 use crate::{BssInfo, ETH_ALEN};
@@ -1283,23 +1283,13 @@ impl WifiIface {
                 if startup_retry {
                     self.scan.startup_fast_retry = false;
                 }
-                let wait = if self.state == WifiState::Failed
-                    && let Some(delay) = self.assoc_comeback_delay
-                {
-                    // The AP asked us to come back after this SA Query
-                    // interval; retry the same BSS then.
-                    delay
-                } else if fast.is_some() {
-                    std::time::Duration::from_millis(FAST_RECONNECT_DELAY_MS)
-                } else if self.state == WifiState::FailedAuthentication {
-                    std::time::Duration::from_secs(RETRY_AUTH_SEC)
-                } else if startup_retry {
-                    std::time::Duration::from_secs(STARTUP_RETRY_SEC)
-                } else {
-                    std::time::Duration::from_secs(
-                        self.scan.scan_retry_interval,
-                    )
-                };
+                let wait = failure_retry_delay(
+                    self.state,
+                    fast,
+                    self.assoc_comeback_delay,
+                    startup_retry,
+                    self.scan.scan_retry_interval,
+                );
                 log::info!("{:?}; retrying in {:?}", self.state, wait);
                 let remaining = self.wait_remaining(wait);
                 // Pump events instead of sleeping blindly: the kernel
@@ -1376,8 +1366,9 @@ impl WifiIface {
                     // `RETRY_BACKOFF_INIT_SEC` on the next failure.
                     if !startup_retry {
                         self.scan.scan_retry_interval =
-                            (self.scan.scan_retry_interval * 2)
-                                .min(RETRY_BACKOFF_MAX_SEC);
+                            next_scan_retry_interval(
+                                self.scan.scan_retry_interval,
+                            );
                     }
                 }
                 // The retry wait is over; the next state arms its own.

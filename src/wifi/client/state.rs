@@ -5,9 +5,10 @@ use wl_nl80211::Nl80211WowlanTriggersSupport;
 #[cfg(feature = "enterprise")]
 use super::EapPeer;
 use super::{
-    AttemptGeneration, AuthMethod, ControlPort, FourWayState, OweAuth,
-    PmksaCache, PmksaEntry, SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS,
-    WifiEventReceiver, WifiEventSender,
+    AttemptGeneration, AuthMethod, ControlPort, FAST_RECONNECT_DELAY_MS,
+    FourWayState, OweAuth, PmksaCache, PmksaEntry, RETRY_AUTH_SEC,
+    RETRY_BACKOFF_MAX_SEC, SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS,
+    STARTUP_RETRY_SEC, WifiEventReceiver, WifiEventSender,
 };
 use crate::{
     BssInfo, ETH_ALEN, NetworkConfig, ShuliNl80211Connection, WifiConfig,
@@ -240,6 +241,34 @@ pub(crate) fn resume_action(
         WifiState::FailedAuthentication => ResumeAction::IgnoreAuthBackoff,
         _ => ResumeAction::None,
     }
+}
+
+/// Wait before the next drive cycle after a failed connection attempt.
+pub(crate) fn failure_retry_delay(
+    state: WifiState,
+    fast_reconnect: Option<FastReconnect>,
+    assoc_comeback_delay: Option<std::time::Duration>,
+    startup_retry: bool,
+    scan_retry_interval: u64,
+) -> std::time::Duration {
+    if state == WifiState::Failed
+        && let Some(delay) = assoc_comeback_delay
+    {
+        delay
+    } else if fast_reconnect.is_some() {
+        std::time::Duration::from_millis(FAST_RECONNECT_DELAY_MS)
+    } else if state == WifiState::FailedAuthentication {
+        std::time::Duration::from_secs(RETRY_AUTH_SEC)
+    } else if startup_retry {
+        std::time::Duration::from_secs(STARTUP_RETRY_SEC)
+    } else {
+        std::time::Duration::from_secs(scan_retry_interval)
+    }
+}
+
+/// Double the host-scan retry backoff, capped at the configured maximum.
+pub(crate) fn next_scan_retry_interval(current: u64) -> u64 {
+    current.saturating_mul(2).min(RETRY_BACKOFF_MAX_SEC)
 }
 
 pub(crate) struct IfaceCore {
@@ -709,7 +738,14 @@ impl BssidIgnoreList {
     /// count. Re-adding an already listed BSSID restarts its timeout and
     /// escalates the next expiry like wpa_supplicant.
     pub(crate) fn add(&mut self, bssid: [u8; ETH_ALEN]) -> u32 {
-        let now = std::time::Instant::now();
+        self.add_at(bssid, std::time::Instant::now())
+    }
+
+    fn add_at(
+        &mut self,
+        bssid: [u8; ETH_ALEN],
+        now: std::time::Instant,
+    ) -> u32 {
         if let Some(entry) =
             self.entries.iter_mut().find(|entry| entry.bssid == bssid)
         {
@@ -734,7 +770,14 @@ impl BssidIgnoreList {
 
     /// Whether `bssid` is currently in the ignore list.
     pub(crate) fn is_ignored(&self, bssid: &[u8; ETH_ALEN]) -> bool {
-        let now = std::time::Instant::now();
+        self.is_ignored_at(bssid, std::time::Instant::now())
+    }
+
+    fn is_ignored_at(
+        &self,
+        bssid: &[u8; ETH_ALEN],
+        now: std::time::Instant,
+    ) -> bool {
         self.entries
             .iter()
             .any(|entry| entry.bssid == *bssid && entry.deadline > now)

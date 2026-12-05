@@ -221,8 +221,9 @@ pub(crate) use state::{
     AuthSession, BssidIgnoreList, ControlPortMode, CqmState, FastReconnect,
     FourWayCompletion, IfaceCore, Link, MlmeMode, NetworkUpdate, ResumeAction,
     RoamEngine, ScanEngine, WifiIface, WifiState, WiphyCaps, WowlanState,
-    association_result_applies, connection_is_live, network_update_action,
-    pmksa_stale_ssids, resume_action,
+    association_result_applies, connection_is_live, failure_retry_delay,
+    network_update_action, next_scan_retry_interval, pmksa_stale_ssids,
+    resume_action,
 };
 pub use wifi_client::StationBssParameters;
 #[cfg(test)]
