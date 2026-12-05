@@ -10,6 +10,7 @@ from .testlib.capabilities import (
     require_interop_userland,
 )
 from .testlib.hwsim import (
+    HWSIM0_PERM_MAC,
     HwsimEnv,
     add_station_ip,
     build_shuli_binaries,
@@ -98,6 +99,29 @@ def test_wrong_password_is_rejected(
         sta.wait_failure()
         assert sta.proc is not None and sta.proc.poll() is None
         assert not sta.is_connected()
+    finally:
+        sta.stop()
+        ap.stop()
+
+
+@pytest.mark.parametrize(
+    "ap_backend", AP_BACKENDS, ids=AP_BACKENDS
+)
+def test_shulid_recovers_after_deauthentication(clean_env, ap_backend):
+    scenario = next(
+        item for item in SCENARIOS if item.key == "wpa2-psk"
+    )
+    ap = make_ap_backend(ap_backend, scenario)
+    sta = make_sta_backend("shulid", scenario)
+    try:
+        ap.start()
+        sta.start()
+        _assert_data_path()
+        connected = sta.connection_count()
+        ap.deauthenticate(HWSIM0_PERM_MAC)
+        sta.wait_connected(since=connected)
+        assert sta.connection_count() > connected
+        _assert_data_path()
     finally:
         sta.stop()
         ap.stop()

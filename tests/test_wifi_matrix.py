@@ -76,6 +76,7 @@ def test_pytest_scenarios_cover_the_m6_security_matrix():
         "wpa2-enterprise",
         "wpa3-enterprise",
         "hidden-wpa2",
+        "ft-psk",
     }
     assert [scenario.key for scenario in NEGATIVE_SCENARIOS] == [
         "wrong-password"
@@ -137,6 +138,26 @@ def test_backend_configs_express_the_selected_features(tmp_path):
     sta = make_sta_backend("wpa_supplicant", enterprise)
     sta.control_dir = tmp_path / "eap-ctrl"
     assert "eap=TLS" in sta._config()
+
+    ft = by_key["ft-psk"]
+    shuli_ap = make_ap_backend("shuli-apd", ft)
+    shuli_ap.control_dir = tmp_path / "ft.sock"
+    ft_config = shuli_ap._config(tmp_path)
+    assert "mode: ft-psk" in ft_config
+    assert "mobility_domain: a1b2" in ft_config
+    hostapd = make_ap_backend("hostapd", ft)
+    hostapd_config = hostapd._config(tmp_path)
+    assert "wpa_key_mgmt=FT-PSK" in hostapd_config
+    assert "mobility_domain=a1b2" in hostapd_config
+    sta = make_sta_backend("wpa_supplicant", ft)
+    sta.control_dir = tmp_path / "ft-ctrl"
+    assert "key_mgmt=FT-PSK" in sta._config()
+
+    hostapd = make_ap_backend("hostapd", by_key["open"])
+    hostapd.control_dir = tmp_path / "hostapd-ctrl"
+    assert f"ctrl_interface={hostapd.control_dir}" in hostapd._config(
+        tmp_path
+    )
 
     hidden = by_key["hidden-wpa2"]
     shuli_ap = make_ap_backend("shuli-apd", hidden)
