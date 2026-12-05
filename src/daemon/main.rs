@@ -580,6 +580,7 @@ async fn run_wired_interface(
 ) -> Result<bool, shuli_core::WifiError> {
     let (auth, ip_iface) = wired_auth_and_ip_iface(entry)?;
     let is_macsec = matches!(auth, shuli_wired::WiredAuth::Macsec(_));
+    log::info!("shulid: wired port {} starting ({ip_iface})", entry.name);
     let mut connected = false;
     let mut dhcp_session = None;
     loop {
@@ -593,6 +594,10 @@ async fn run_wired_interface(
                 log::warn!("wired init {} failed: {e}", entry.name);
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
+                        log::info!(
+                            "shutting down wired port {} during retry",
+                            entry.name
+                        );
                         shutdown_dhcp_session(&mut dhcp_session).await;
                         return Ok(connected);
                     },
@@ -601,6 +606,7 @@ async fn run_wired_interface(
                 continue;
             }
         };
+        log::info!("shulid: wired port {} client ready", entry.name);
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -730,6 +736,10 @@ async fn run_wired_interface(
         // Backoff before the next attempt.
         tokio::select! {
             _ = shutdown_rx.changed() => {
+                log::info!(
+                    "shutting down wired port {} during retry",
+                    entry.name
+                );
                 shutdown_dhcp_session(&mut dhcp_session).await;
                 return Ok(connected);
             },
