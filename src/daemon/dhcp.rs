@@ -27,6 +27,10 @@ use tokio::{
 use crate::{config::DnsConfig, ip::IpResource};
 
 const DHCP_TIMEOUT_SEC: u32 = 30;
+/// Requested DHCPv4 options. Options 121 and 249 are deliberately absent:
+/// honoring classless static routes enables TunnelVision
+/// (CVE-2024-3661), where a DHCP server can redirect traffic around a VPN.
+const DHCPV4_REQUESTED_OPTIONS: &[u8] = &[1, 3, 6, 12, 15, 26, 42, 119];
 
 /// Update sent from the DHCP renewal task to the daemon event loop.
 #[derive(Debug)]
@@ -152,6 +156,7 @@ pub(crate) async fn run_dhcpv4(
 
     let mut dhcp_config = DhcpV4Config::new(iface_name);
     dhcp_config.set_timeout_sec(DHCP_TIMEOUT_SEC);
+    dhcp_config.override_request_dhcp_opts(DHCPV4_REQUESTED_OPTIONS);
 
     let mut dhcp_client =
         DhcpV4Client::init(dhcp_config, None).await.map_err(|e| {
@@ -183,6 +188,7 @@ pub(crate) async fn run_dhcpv4(
         }
     };
 
+    warn_ignored_classless_routes(iface_name, &lease);
     let resources = apply_dhcpv4_lease(iface_name, &lease).await?;
     let dns = lease_dns(&lease);
     send_lease_update(&updates, iface_name, ssid, &dns);
@@ -253,6 +259,7 @@ async fn run_lease_session<C, A>(
             state = client.run() => match state {
                 Ok(DhcpV4State::Done(new_lease)) => {
                     let new_lease = *new_lease;
+                    warn_ignored_classless_routes(&interface, &new_lease);
                     let new_plan = DhcpResourcePlan::from(&new_lease);
                     if new_plan != plan {
                         match applier.apply(&interface, &new_lease).await {
@@ -398,9 +405,10 @@ async fn apply_dhcpv4_lease(
         lease.prefix_length()
     );
 
-    // RFC 3442: when Classless Static Routes (option 121) are present,
-    // the Router option must be ignored.  A 0.0.0.0/0 entry is the
-    // default route; every other entry is installed as given.
+    // Only the Router option is honored. Classless Static Routes
+    // (RFC 3442 option 121 and the Microsoft option 249 variant) are
+    // intentionally rejected because they enable TunnelVision
+    // (CVE-2024-3661).
     for (destination, prefix_length, gateway) in dhcp_routes(lease) {
         if prefix_length == 0 {
             if let Some(route) = crate::ip::add_default_route(
@@ -428,21 +436,32 @@ async fn apply_dhcpv4_lease(
     Ok(resources)
 }
 
-/// Turn a DHCPv4 lease into the routes to install.  Option 121 takes
-/// precedence over the Router option (RFC 3442 section 3.1).
+/// Turn a DHCPv4 lease into the routes to install.
+///
+/// Only the Router option (3) is used. Classless Static Routes
+/// (RFC 3442 option 121) and their Microsoft variant (option 249) are
+/// ignored to mitigate TunnelVision (CVE-2024-3661), where a DHCP
+/// server can install routes that override VPN policy.
 fn dhcp_routes(lease: &DhcpV4Lease) -> Vec<(Ipv4Addr, u8, Ipv4Addr)> {
-    if let Some(routes) = &lease.classless_routes {
-        return routes
-            .iter()
-            .map(|route| (route.destination, route.prefix_length, route.router))
-            .collect();
-    }
     lease
         .gateways
         .as_ref()
         .and_then(|gateways| gateways.first())
         .map(|gateway| vec![(Ipv4Addr::UNSPECIFIED, 0, *gateway)])
         .unwrap_or_default()
+}
+
+fn warn_ignored_classless_routes(interface: &str, lease: &DhcpV4Lease) {
+    if lease
+        .classless_routes
+        .as_ref()
+        .is_some_and(|routes| !routes.is_empty())
+    {
+        log::warn!(
+            "Ignoring DHCP classless static routes on {interface} to mitigate \
+             CVE-2024-3661 (TunnelVision)"
+        );
+    }
 }
 
 /// Enable IPv6 Router Advertisement (SLAAC) on the interface by

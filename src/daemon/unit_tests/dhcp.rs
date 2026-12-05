@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use super::*;
 
 #[test]
-fn classless_routes_override_the_router_option() {
+fn classless_routes_are_ignored_for_tunnelvision_mitigation() {
     let mut lease = DhcpV4Lease::default();
     lease.gateways = Some(vec![Ipv4Addr::new(192, 0, 2, 254)]);
     assert_eq!(
@@ -34,15 +34,27 @@ fn classless_routes_override_the_router_option() {
     ]);
     assert_eq!(
         dhcp_routes(&lease),
-        vec![
-            (Ipv4Addr::UNSPECIFIED, 0, Ipv4Addr::new(198, 51, 100, 1)),
-            (
-                Ipv4Addr::new(10, 0, 0, 0),
-                8,
-                Ipv4Addr::new(198, 51, 100, 2)
-            ),
-        ]
+        vec![(Ipv4Addr::UNSPECIFIED, 0, Ipv4Addr::new(192, 0, 2, 254))],
+        "option 121 must not override the Router option"
     );
+
+    lease.gateways = None;
+    assert!(
+        dhcp_routes(&lease).is_empty(),
+        "option 121 must not install routes without Router option 3"
+    );
+}
+
+#[test]
+fn dhcp_requests_exclude_classless_static_routes() {
+    assert!(!DHCPV4_REQUESTED_OPTIONS.contains(&121));
+    assert!(!DHCPV4_REQUESTED_OPTIONS.contains(&249));
+    for required in [1, 3, 6, 12, 15, 26, 42, 119] {
+        assert!(
+            DHCPV4_REQUESTED_OPTIONS.contains(&required),
+            "missing DHCP option {required}"
+        );
+    }
 }
 
 #[test]
