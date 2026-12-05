@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use netlink_packet_core::Nla;
+use rstest::rstest;
+use wl_nl80211::{
+    Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
+    Nl80211Ssid, Nl80211UseMfp, Nl80211WpaVersions,
+};
+
+use super::*;
+use crate::{ETH_ALEN, ErrorKind};
+
+const SSID: &str = "Test-WIFI";
+const BSSID: [u8; ETH_ALEN] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
+const FREQ: u32 = 5180;
+const PMKID: [u8; 16] = [0x11; 16];
+
+const ALL_SECURITY: [SecurityType; 12] = [
+    SecurityType::Open,
+    SecurityType::Wpa2Psk,
+    SecurityType::Wpa2PskSha256,
+    SecurityType::Wpa2Ent,
+    SecurityType::Wpa2EntSha256,
+    SecurityType::Owe,
+    SecurityType::Sae,
+    SecurityType::FtPsk,
+    SecurityType::FtSae,
+    SecurityType::SaeExtKey,
+    SecurityType::FtSaeExtKey,
+    SecurityType::Unsupported,
+];
+
+fn attr_count(attrs: &[Nl80211Attr], attr: &Nl80211Attr) -> usize {
+    attrs.iter().filter(|candidate| *candidate == attr).count()
+}
+
+fn control_port_flag(attrs: &[Nl80211Attr]) -> bool {
+    attrs.iter().any(|attr| {
+        matches!(
+            attr,
+            Nl80211Attr::Other(nla)
+                if nla.kind() == crate::nl80211::NL80211_ATTR_CONTROL_PORT
+                    && nla.value().is_empty()
+        )
+    })
+}
+
+#[test]
+fn connect_request_for_wpa2_psk_has_every_expected_attribute() {
+    let plan = connect_request_plan(
+        7,
+        SSID,
+        BSSID,
+        FREQ,
+        SecurityType::Wpa2Psk,
+        Ieee80211CipherSuite::BipCmac128,
+        None,
+        false,
+        ControlPortMode::Nl80211,
+    )
+    .expect("WPA2-PSK is supported on FullMAC");
+    let rsne = rsne_for_security(
+        SecurityType::Wpa2Psk,
+        Ieee80211CipherSuite::BipCmac128,
+        None,
+    );
+    let expected = [
+        Nl80211Attr::IfIndex(7),
+        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Mac(BSSID),
+        Nl80211Attr::WiphyFreq(FREQ),
+        Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
+        Nl80211Attr::Privacy,
+        Nl80211Attr::SocketOwner,
+        Nl80211Attr::WpaVersions(Nl80211WpaVersions::WPA2),
+        Nl80211Attr::CiphersPairwise(vec![Ieee80211CipherSuite::Ccmp128]),
+        Nl80211Attr::CipherGroup(Ieee80211CipherSuite::Ccmp128),
+        Nl80211Attr::AkmSuites(vec![Ieee80211AkmSuite::Psk]),
+        Nl80211Attr::Ie(rsne.clone()),
+        Nl80211Attr::ControlPortOverNl80211,
+    ];
+    assert_eq!(plan.attrs.len(), expected.len() + 1);
+    for attr in expected {
+        assert!(plan.attrs.contains(&attr), "missing {attr:?}");
+    }
+    assert!(control_port_flag(&plan.attrs));
+    assert_eq!(plan.assoc_wpa_ie, rsne);
+    assert!(plan.needs_control_port);
+}
+
+#[test]
+fn connect_request_open_has_no_rsn_or_control_port_state() {
+    let plan = connect_request_plan(
+        3,
+        SSID,
+        BSSID,
+        FREQ,
+        SecurityType::Open,
+        Ieee80211CipherSuite::BipCmac128,
+        Some(PMKID),
+        true,
+        ControlPortMode::Nl80211,
+    )
+    .expect("open is supported");
+    let expected = [
+        Nl80211Attr::IfIndex(3),
+        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Mac(BSSID),
+        Nl80211Attr::WiphyFreq(FREQ),
+        Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
+        Nl80211Attr::SocketOwner,
+    ];
+    assert_eq!(plan.attrs.len(), expected.len());
+    for attr in expected {
+        assert!(plan.attrs.contains(&attr), "missing {attr:?}");
+    }
+    assert!(!plan.attrs.contains(&Nl80211Attr::Privacy));
+    assert!(
+        !plan
+            .attrs
+            .contains(&Nl80211Attr::WpaVersions(Nl80211WpaVersions::WPA2))
+    );
+    assert!(!plan.attrs.contains(&Nl80211Attr::ControlPortOverNl80211));
+    assert!(!control_port_flag(&plan.attrs));
+    assert!(plan.assoc_wpa_ie.is_empty());
+    assert!(!plan.needs_control_port);
+}
+
+#[test]
+fn connect_request_mfp_matrix_matches_the_security_mode() {
+    for (security, capable, expected) in [
+        (SecurityType::Wpa2Psk, false, None),
+        (SecurityType::Wpa2Psk, true, Some(Nl80211UseMfp::Required)),
+        (SecurityType::Wpa2Ent, true, Some(Nl80211UseMfp::Required)),
+        (
+            SecurityType::Wpa2EntSha256,
+            false,
+            Some(Nl80211UseMfp::Required),
+        ),
+    ] {
+        let plan = connect_request_plan(
+            1,
+            SSID,
+            BSSID,
+            FREQ,
+            security,
+            Ieee80211CipherSuite::BipCmac128,
+            None,
+            capable,
+            ControlPortMode::RawEapol,
+        )
+        .expect("FullMAC security mode");
+        assert_eq!(
+            plan.attrs.iter().find_map(|attr| match attr {
+                Nl80211Attr::UseMfp(mfp) => Some(*mfp),
+                _ => None,
+            }),
+            expected,
+            "unexpected MFP for {security:?}, capable={capable}"
+        );
+    }
+}
+
+#[rstest]
+#[case(SecurityType::Open, None)]
+#[case(SecurityType::Wpa2Psk, None)]
+#[case(SecurityType::FtPsk, Some("802.11r FT-PSK requires a SoftMAC driver"))]
+#[case(
+    SecurityType::Sae,
+    Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
+)]
+#[case(
+    SecurityType::SaeExtKey,
+    Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
+)]
+#[case(
+    SecurityType::FtSae,
+    Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
+)]
+#[case(
+    SecurityType::FtSaeExtKey,
+    Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
+)]
+#[case(SecurityType::Owe, Some("OWE is not supported on FullMAC drivers yet"))]
+#[case(SecurityType::Unsupported, Some("unsupported security mode"))]
+fn fullmac_security_rejection_matches_the_connection_command(
+    #[case] security: SecurityType,
+    #[case] expected: Option<&str>,
+) {
+    assert_eq!(fullmac_security_rejection(security), expected);
+}
+
+#[test]
+fn every_security_type_has_a_direct_connection_entry() {
+    for security in ALL_SECURITY {
+        let fullmac = connection_entry(security, MlmeMode::FullMac, false);
+        let softmac = connection_entry(security, MlmeMode::SoftMac, false);
+        match security {
+            SecurityType::Open
+            | SecurityType::Wpa2Psk
+            | SecurityType::Wpa2PskSha256
+            | SecurityType::Wpa2Ent
+            | SecurityType::Wpa2EntSha256 => {
+                assert_eq!(fullmac, Ok(ConnectionEntry::FullMacConnect));
+                assert_eq!(
+                    softmac,
+                    Ok(ConnectionEntry::OpenSystemAuthenticate)
+                );
+            }
+            SecurityType::Sae
+            | SecurityType::SaeExtKey
+            | SecurityType::FtSae
+            | SecurityType::FtSaeExtKey => {
+                assert!(fullmac.is_err(), "{security:?}");
+                assert_eq!(
+                    softmac,
+                    Ok(ConnectionEntry::SaeAuthenticate),
+                    "{security:?}"
+                );
+            }
+            SecurityType::Owe | SecurityType::FtPsk => {
+                assert!(fullmac.is_err(), "{security:?}");
+                assert_eq!(
+                    softmac,
+                    Ok(ConnectionEntry::OpenSystemAuthenticate),
+                    "{security:?}"
+                );
+            }
+            SecurityType::Unsupported => {
+                assert!(fullmac.is_err());
+                assert!(softmac.is_err());
+            }
+        }
+    }
+    // A cached PMKID always uses open-system authentication, including
+    // for SAE: the association carries the PMKID and skips the SAE
+    // exchange entirely.
+    assert_eq!(
+        connection_entry(SecurityType::Sae, MlmeMode::SoftMac, true),
+        Ok(ConnectionEntry::OpenSystemAuthenticate)
+    );
+}
+
+#[test]
+fn every_security_mode_builds_the_expected_rsne() {
+    for security in ALL_SECURITY {
+        let ie = rsne_for_security(
+            security,
+            Ieee80211CipherSuite::BipCmac128,
+            Some(PMKID),
+        );
+        match security {
+            SecurityType::Open | SecurityType::Unsupported => {
+                assert!(ie.is_empty(), "{security:?}");
+            }
+            SecurityType::Owe
+            | SecurityType::Wpa2Ent
+            | SecurityType::Wpa2EntSha256 => {
+                assert!(!ie.is_empty(), "{security:?}");
+                assert!(
+                    !ie.windows(PMKID.len()).any(|window| window == PMKID),
+                    "{security:?} RSNE must not carry a PMKID"
+                );
+            }
+            _ => {
+                assert!(!ie.is_empty(), "{security:?}");
+                assert!(
+                    ie.windows(PMKID.len()).any(|window| window == PMKID),
+                    "{security:?} must carry the supplied PMKID"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn associate_request_echoes_only_the_rsn_part_of_the_ies() {
+    let rsne = rsne_for_security(
+        SecurityType::Owe,
+        Ieee80211CipherSuite::BipCmac128,
+        None,
+    );
+    let mut ie = rsne.clone();
+    ie.extend_from_slice(&[0xdd, 0x02, 0x00, 0x00]); // OWE DH element
+    let plan = associate_request_plan(
+        9,
+        SSID,
+        BSSID,
+        FREQ,
+        SecurityType::Owe,
+        ie.clone(),
+        Some(Nl80211UseMfp::Required),
+        ControlPortMode::Nl80211,
+    );
+    let expected = [
+        Nl80211Attr::IfIndex(9),
+        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Mac(BSSID),
+        Nl80211Attr::WiphyFreq(FREQ),
+        Nl80211Attr::Ie(ie),
+        Nl80211Attr::UseMfp(Nl80211UseMfp::Required),
+        Nl80211Attr::SocketOwner,
+        Nl80211Attr::ControlPortOverNl80211,
+    ];
+    assert_eq!(plan.attrs.len(), expected.len());
+    for attr in expected {
+        assert!(plan.attrs.contains(&attr), "missing {attr:?}");
+    }
+    assert_eq!(plan.assoc_wpa_ie, rsne);
+}
+
+#[test]
+fn associate_request_open_never_requests_a_control_port() {
+    let plan = associate_request_plan(
+        4,
+        SSID,
+        BSSID,
+        FREQ,
+        SecurityType::Open,
+        Vec::new(),
+        None,
+        ControlPortMode::Nl80211,
+    );
+    assert!(plan.assoc_wpa_ie.is_empty());
+    assert!(!plan.attrs.contains(&Nl80211Attr::Ie(Vec::new())));
+    assert!(
+        !plan
+            .attrs
+            .contains(&Nl80211Attr::UseMfp(Nl80211UseMfp::Required))
+    );
+    assert!(!plan.attrs.contains(&Nl80211Attr::ControlPortOverNl80211));
+}
+
+#[test]
+fn associate_ft_starts_the_4way_from_the_ft_key_hierarchy() {
+    let ie = rsne_for_security(
+        SecurityType::FtPsk,
+        Ieee80211CipherSuite::BipCmac128,
+        None,
+    );
+    let plan = associate_request_plan(
+        5,
+        SSID,
+        BSSID,
+        FREQ,
+        SecurityType::FtPsk,
+        ie.clone(),
+        None,
+        ControlPortMode::RawEapol,
+    );
+    assert!(plan.assoc_wpa_ie.is_empty());
+    assert_eq!(
+        attr_count(&plan.attrs, &Nl80211Attr::Ie(ie)),
+        1,
+        "the FT association request still carries its RSNE"
+    );
+    assert!(!plan.attrs.contains(&Nl80211Attr::ControlPortOverNl80211));
+}
+
+#[test]
+fn auth_attribute_builders_cover_both_authentication_paths() {
+    let auth_data = vec![1, 0, 0, 0, 2, 0];
+    let open = open_system_auth_attrs(8, SSID, BSSID, FREQ);
+    let expected = [
+        Nl80211Attr::IfIndex(8),
+        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Mac(BSSID),
+        Nl80211Attr::WiphyFreq(FREQ),
+        Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
+    ];
+    assert_eq!(open.len(), expected.len());
+    for attr in expected {
+        assert!(open.contains(&attr), "missing {attr:?}");
+    }
+    let sae = sae_auth_attrs(8, SSID, BSSID, FREQ, auth_data.clone());
+    assert!(sae.contains(&Nl80211Attr::AuthType(Nl80211AuthType::Sae)));
+    assert!(sae.contains(&Nl80211Attr::AuthData(auth_data)));
+}
+
+#[test]
+fn pmksa_set_attributes_include_lifetime_and_reauth_threshold() {
+    let attrs = pmksa_set_attrs(6, BSSID, PMKID, [0x22; 32], 1234, 70);
+    let expected = [
+        Nl80211Attr::IfIndex(6),
+        Nl80211Attr::Mac(BSSID),
+        Nl80211Attr::Pmkid(PMKID.to_vec()),
+        Nl80211Attr::Pmk(vec![0x22; 32]),
+        Nl80211Attr::PmkLifetime(1234),
+        Nl80211Attr::PmkReauthThreshold(70),
+    ];
+    assert_eq!(attrs.len(), expected.len());
+    for attr in expected {
+        assert!(attrs.contains(&attr), "missing {attr:?}");
+    }
+}
+
+#[test]
+fn rejected_fullmac_connect_preserves_the_ssid_context() {
+    let err = connect_request_plan(
+        1,
+        SSID,
+        BSSID,
+        FREQ,
+        SecurityType::FtPsk,
+        Ieee80211CipherSuite::BipCmac128,
+        None,
+        false,
+        ControlPortMode::RawEapol,
+    )
+    .expect_err("FT-PSK is rejected on FullMAC");
+    assert_eq!(err.kind, ErrorKind::NoSupport);
+    assert_eq!(err.ssid.as_deref(), Some(SSID));
+}

@@ -6,22 +6,22 @@ use shuli_core::eapol::EapolEapFrame;
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211AkmSuite, Ieee80211AuthFrame,
     Ieee80211EapolFrame, Ieee80211EapolKeyFrame, Ieee80211Frame, Nl80211Attr,
-    Nl80211AuthType, Nl80211Command, Nl80211Message, Nl80211UseMfp,
-    Nl80211WowlanWakeup, ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher,
-    ft_sae_ie_cipher, owe_ie_cipher, rsne_set_ext_key_id, rsne_set_ocvc,
-    sae_ext_key_ie_cipher, sae_ie_cipher, wpa2_ent_ie_cipher,
-    wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher, wpa2_psk_sha256_ie_cipher,
+    Nl80211Command, Nl80211Message, Nl80211UseMfp, Nl80211WowlanWakeup,
+    ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher,
+    owe_ie_cipher, rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_cipher,
+    sae_ie_cipher, wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
+    wpa2_psk_ie_cipher, wpa2_psk_sha256_ie_cipher,
 };
 
 use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
     AuthMethod, ErrorKind, FastReconnect, FourWayCompletion,
     Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MicAlg, MlmeMode,
-    Nl80211Authenticate, Nl80211Event, Nl80211EventMsg, Nl80211Key,
-    Nl80211KeyDefaultType, Nl80211RekeyOffload, OweAuth,
-    RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, SecurityType, WifiError, WifiEvent,
-    WifiIface, WifiState, association_result_applies, fatal_disconnect_error,
-    fmt_transition_disable, is_fatal_disconnect_reason, owe,
+    Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
+    Nl80211RekeyOffload, OweAuth, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX,
+    SecurityType, WifiError, WifiEvent, WifiIface, WifiState,
+    association_result_applies, fatal_disconnect_error, fmt_transition_disable,
+    is_fatal_disconnect_reason, owe, request::sae_auth_attrs,
     wowlan_wakeup_requires_reconnect,
 };
 #[cfg(feature = "enterprise")]
@@ -1599,13 +1599,13 @@ impl WifiIface {
     /// record it for retransmission (SAE Sync). The commit being
     /// (re)sent stays in flight until the AP's commit arrives.
     pub(crate) async fn send_sae_commit(&mut self, auth_data: Vec<u8>) {
-        let attrs = Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(self.link.network.ssid.as_str())
-            .mac(self.link.bss_info.bssid)
-            .frequency(self.link.bss_info.freq_mhz)
-            .auth_type(Nl80211AuthType::Sae)
-            .auth_data(auth_data.clone())
-            .build();
+        let attrs = sae_auth_attrs(
+            self.core.nl.if_index,
+            &self.link.network.ssid,
+            self.link.bss_info.bssid,
+            self.link.bss_info.freq_mhz,
+            auth_data.clone(),
+        );
         if let Err(e) = self.core.nl.authenticate(attrs).await {
             log::warn!("send SAE commit failed: {e}");
             self.state = WifiState::Failed;
@@ -1623,13 +1623,13 @@ impl WifiIface {
     /// The caller owns the Sync counter (a first send resets it, a
     /// retransmission has already incremented it).
     pub(crate) async fn send_sae_confirm(&mut self, auth_data: Vec<u8>) {
-        let attrs = Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(self.link.network.ssid.as_str())
-            .mac(self.link.bss_info.bssid)
-            .frequency(self.link.bss_info.freq_mhz)
-            .auth_type(Nl80211AuthType::Sae)
-            .auth_data(auth_data.clone())
-            .build();
+        let attrs = sae_auth_attrs(
+            self.core.nl.if_index,
+            &self.link.network.ssid,
+            self.link.bss_info.bssid,
+            self.link.bss_info.freq_mhz,
+            auth_data.clone(),
+        );
         if let Err(e) = self.core.nl.authenticate(attrs).await {
             log::warn!("send SAE confirm failed: {e}");
             self.state = WifiState::Failed;

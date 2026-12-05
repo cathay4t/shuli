@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use wl_nl80211::{
-    Nl80211Associate, Nl80211Pmksa, Nl80211UseMfp, ft_psk_ie_cipher,
-    ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
-    rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_with_pmkid_cipher,
-    sae_ie_with_pmkid_cipher, wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
-    wpa2_psk_ie_with_pmkid_cipher, wpa2_psk_sha256_ie_with_pmkid_cipher,
+    Nl80211Pmksa, Nl80211UseMfp, rsne_set_ext_key_id, rsne_set_ocvc,
 };
 
-use super::{ControlPortMode, MicAlg, PmksaEntry, WifiIface, WifiState, kdf};
-use crate::{
-    SecurityType, WifiError, crypto::handshake4::FourWayState,
-    nl80211::extract_rsn_from_ies,
+use super::{
+    MicAlg, PmksaEntry, WifiIface, WifiState, kdf,
+    request::{associate_request_plan, pmksa_set_attrs, rsne_for_security},
 };
+use crate::{SecurityType, WifiError, crypto::handshake4::FourWayState};
 
 impl WifiIface {
     /// enable OCV on the 4-way state with our OCI derived
@@ -89,39 +85,21 @@ impl WifiIface {
         if self.link.network.ext_key_id {
             rsne_set_ext_key_id(&mut ie, true);
         }
+        let plan = associate_request_plan(
+            self.core.nl.if_index,
+            &self.link.network.ssid,
+            self.link.bss_info.bssid,
+            self.link.bss_info.freq_mhz,
+            self.link.bss_info.security,
+            ie,
+            mfp,
+            self.caps.control_port,
+        );
         // The 4-way Message 2 must echo the WPA/RSN element sent in
-        // the association request.  SAE also sends an RSNXE, and OWE
-        // sends a DH element that must *not* appear in Message 2.
-        self.link.assoc_wpa_ie =
-            if self.link.bss_info.security == SecurityType::Owe {
-                extract_rsn_from_ies(&ie).unwrap_or_default()
-            } else if self.link.bss_info.security.is_ft() {
-                // FT Message 2 is built from the FT key hierarchy below.
-                Vec::new()
-            } else {
-                ie.clone()
-            };
-        let mut builder = Nl80211Associate::new(self.core.nl.if_index)
-            .ssid(self.link.network.ssid.as_str())
-            .mac(self.link.bss_info.bssid)
-            .frequency(self.link.bss_info.freq_mhz);
-        if !ie.is_empty() {
-            builder = builder.ie(ie);
-        }
-        if let Some(mfp) = mfp {
-            builder = builder.use_mfp(mfp);
-        }
-        // Tie every association to this socket so the kernel tears it down
-        // if shuli dies without a clean shutdown. Encrypted networks
-        // additionally carry EAPOL over the wiphy's control port.
-        builder = builder.socket_owner(true);
-        if self.link.bss_info.security != SecurityType::Open
-            && self.caps.control_port == ControlPortMode::Nl80211
-        {
-            builder = builder.control_port_over_nl80211(true);
-        }
-        let attrs = builder.build();
-        self.core.nl.associate(attrs).await
+        // the association request. SAE also sends an RSNXE, and OWE
+        // sends a DH element that must not appear in Message 2.
+        self.link.assoc_wpa_ie = plan.assoc_wpa_ie;
+        self.core.nl.associate(plan.attrs).await
     }
 }
 
@@ -130,46 +108,11 @@ impl WifiIface {
     /// current security type, optionally carrying a PMKID (PMKSA caching).
     /// Both sites must stay byte-identical - the AP verifies that.
     pub(crate) fn rsne_with_pmkid(&self, pmkid: Option<[u8; 16]>) -> Vec<u8> {
-        match self.link.bss_info.security {
-            SecurityType::Sae => sae_ie_with_pmkid_cipher(
-                pmkid,
-                self.link.bss_info.group_mgmt_cipher,
-            ),
-            SecurityType::SaeExtKey => sae_ext_key_ie_with_pmkid_cipher(
-                pmkid,
-                self.link.bss_info.group_mgmt_cipher,
-            ),
-            SecurityType::FtSae => {
-                ft_sae_ie_cipher(pmkid, self.link.bss_info.group_mgmt_cipher)
-            }
-            SecurityType::FtSaeExtKey => ft_sae_ext_key_ie_cipher(
-                pmkid,
-                self.link.bss_info.group_mgmt_cipher,
-            ),
-            SecurityType::Wpa2Psk => wpa2_psk_ie_with_pmkid_cipher(
-                pmkid,
-                self.link.bss_info.group_mgmt_cipher,
-            ),
-            SecurityType::Wpa2PskSha256 => {
-                wpa2_psk_sha256_ie_with_pmkid_cipher(
-                    pmkid,
-                    self.link.bss_info.group_mgmt_cipher,
-                )
-            }
-            SecurityType::Wpa2Ent => {
-                wpa2_ent_ie_cipher(self.link.bss_info.group_mgmt_cipher)
-            }
-            SecurityType::Wpa2EntSha256 => {
-                wpa2_ent_sha256_ie_cipher(self.link.bss_info.group_mgmt_cipher)
-            }
-            SecurityType::FtPsk => {
-                ft_psk_ie_cipher(pmkid, self.link.bss_info.group_mgmt_cipher)
-            }
-            SecurityType::Owe => {
-                owe_ie_cipher(self.link.bss_info.group_mgmt_cipher)
-            }
-            SecurityType::Open | SecurityType::Unsupported => Vec::new(),
-        }
+        rsne_for_security(
+            self.link.bss_info.security,
+            self.link.bss_info.group_mgmt_cipher,
+            pmkid,
+        )
     }
 
     /// associate with the cached PMKID in the RSNE so the AP can
@@ -326,13 +269,14 @@ impl WifiIface {
     /// (including mac80211_hwsim) return `-EOPNOTSUPP`, and the
     /// userspace cache works without them.
     pub(crate) async fn driver_set_pmksa(&mut self, entry: &PmksaEntry) {
-        let attrs = Nl80211Pmksa::new(self.core.nl.if_index)
-            .pmkid(entry.pmkid.to_vec())
-            .mac(entry.bssid)
-            .pmk(entry.pmk.to_vec())
-            .pmk_lifetime(entry.remaining_lifetime_secs())
-            .pmk_reauth_threshold(entry.remaining_reauth_percent())
-            .build();
+        let attrs = pmksa_set_attrs(
+            self.core.nl.if_index,
+            entry.bssid,
+            entry.pmkid,
+            entry.pmk,
+            entry.remaining_lifetime_secs(),
+            entry.remaining_reauth_percent(),
+        );
         match self.core.nl.set_pmksa(attrs).await {
             Ok(()) => log::info!("PMKSA offloaded to driver"),
             Err(e) => log::debug!("driver PMKSA cache not available: {e}"),
