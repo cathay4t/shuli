@@ -126,6 +126,12 @@ def scan_contains(ssid: str) -> bool:
     return rc == 0 and ssid in out
 
 
+def scan_contains_bssid(bssid: str) -> bool:
+    """Whether a scan sees a BSSID, including a hidden-SSID AP."""
+    rc, out, _ = exec_cmd(["iw", TEST_NIC, "scan"], check=False)
+    return rc == 0 and bssid.lower() in out.lower()
+
+
 def link_is_up(nic: str, netns: str | None = None) -> bool:
     args = ["ip", "-j", "link", "show", "dev", nic]
     if netns is None:
