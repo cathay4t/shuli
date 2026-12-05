@@ -14,6 +14,9 @@ autotests = false
 name = "shuli_ap"
 path = "lib.rs"
 
+[features]
+fuzzing = []
+
 [dependencies]
 shuli-core = { workspace = true, features = [
     "eap",

@@ -42,6 +42,7 @@ default = []
 serde = ["dep:serde"]
 xfrm-integration-tests = []
 strongswan-interop-tests = []
+fuzzing = []
 
 [dependencies.serde]
 workspace = true

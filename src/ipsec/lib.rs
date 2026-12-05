@@ -53,3 +53,13 @@ pub use self::{
         XfrmManager,
     },
 };
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    //! Parser entry points used only by the out-of-tree fuzz targets.
+
+    pub fn fragment(data: &[u8]) {
+        let _ = crate::ikev2::crypto::decode_fragment(data);
+    }
+}

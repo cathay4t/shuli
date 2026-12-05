@@ -50,3 +50,4 @@ wifi-crypto = [
     "dep:subtle",
     "dep:wl-nl80211",
 ]
+fuzzing = []
