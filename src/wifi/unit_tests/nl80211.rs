@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{extract_rsn_from_ies, rsn_from_req_ie_or};
+
+const FALLBACK: &[u8] = &[48, 2, 0x01, 0x00];
+const REQUEST_RSN: &[u8] = &[48, 2, 0x02, 0x00];
+
+#[test]
+fn rsne_extraction_skips_other_elements_and_keeps_the_header() {
+    let ies = [
+        &[221, 3, 0x00, 0x0f, 0xac][..],
+        REQUEST_RSN,
+        &[221, 2, 0xaa, 0xbb][..],
+    ]
+    .concat();
+    assert_eq!(extract_rsn_from_ies(&ies), Some(REQUEST_RSN.to_vec()));
+}
+
+#[test]
+fn rsne_extraction_rejects_truncated_elements_and_missing_rsne() {
+    assert_eq!(extract_rsn_from_ies(&[]), None);
+    assert_eq!(extract_rsn_from_ies(&[48]), None);
+    assert_eq!(extract_rsn_from_ies(&[48, 4, 0x01, 0x00]), None);
+    assert_eq!(extract_rsn_from_ies(&[221, 2, 0xaa, 0xbb]), None);
+}
+
+#[test]
+fn fullmac_req_ie_falls_back_to_the_locally_built_rsne() {
+    assert_eq!(rsn_from_req_ie_or(None, FALLBACK), FALLBACK.to_vec());
+    assert_eq!(
+        rsn_from_req_ie_or(Some(&[221, 2, 0xaa, 0xbb]), FALLBACK),
+        FALLBACK.to_vec()
+    );
+    assert_eq!(
+        rsn_from_req_ie_or(Some(&[221, 2, 0xaa, 0xbb, 48, 4, 0]), FALLBACK),
+        FALLBACK.to_vec()
+    );
+    let ies = [&[221, 2, 0xaa, 0xbb][..], REQUEST_RSN].concat();
+    assert_eq!(
+        rsn_from_req_ie_or(Some(&ies), FALLBACK),
+        REQUEST_RSN.to_vec()
+    );
+}

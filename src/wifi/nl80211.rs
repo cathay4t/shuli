@@ -427,6 +427,21 @@ pub(crate) fn extract_rsn_from_ies(ies: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// RSNE to use for the 4-way Message 2 after a FullMAC CONNECT result.
+///
+/// Drivers may rewrite the association request IEs and report the final
+/// bytes in `NL80211_ATTR_REQ_IE`. Prefer the RSNE found there, but keep
+/// the locally built association RSNE when the report is absent,
+/// truncated, or carries no RSN element.
+pub(crate) fn rsn_from_req_ie_or(
+    req_ies: Option<&[u8]>,
+    fallback: &[u8],
+) -> Vec<u8> {
+    req_ies
+        .and_then(extract_rsn_from_ies)
+        .unwrap_or_else(|| fallback.to_vec())
+}
+
 /// Extract the SSID from a raw information-elements buffer.
 pub(crate) fn extract_ssid_from_ies(ies: &[u8]) -> Option<String> {
     let elements = Ieee80211Elements::parse(ies).ok()?;
@@ -560,3 +575,7 @@ async fn wiphy_max_scan_count(
     }
     Ok(0)
 }
+
+#[cfg(test)]
+#[path = "unit_tests/nl80211.rs"]
+mod unit_tests;

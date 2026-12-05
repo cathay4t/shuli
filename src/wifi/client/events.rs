@@ -33,7 +33,7 @@ use super::{
 use super::{EapAction, EapPacket};
 use crate::{
     ETH_ALEN, auth::is_temporary_reject_status,
-    crypto::handshake4::FourWayState, nl80211::extract_rsn_from_ies,
+    crypto::handshake4::FourWayState, nl80211::rsn_from_req_ie_or,
 };
 
 /// `NL80211_ATTR_DISCONNECTED_BY_AP`: present on a `NL80211_CMD_DISCONNECT`
@@ -941,21 +941,23 @@ impl WifiIface {
                             return;
                         }
                         // The driver may rewrite the association request
-                        // IEs; use the actual RSNE in the 4-way Message 2.
-                        if let Some(req_ie) = event.req_ie.as_deref()
-                            && let Some(rsne) = extract_rsn_from_ies(req_ie)
+                        // IEs; use the actual RSNE in the 4-way Message 2,
+                        // falling back to the locally built one when the
+                        // reported request has no usable RSN element.
+                        let rsne = rsn_from_req_ie_or(
+                            event.req_ie.as_deref(),
+                            &self.link.assoc_wpa_ie,
+                        );
+                        if !self.link.assoc_wpa_ie.is_empty()
+                            && self.link.assoc_wpa_ie != rsne
                         {
-                            if !self.link.assoc_wpa_ie.is_empty()
-                                && self.link.assoc_wpa_ie != rsne
-                            {
-                                log::debug!(
-                                    "driver rewrote the RSNE in the CONNECT \
-                                     request; using the reported element for \
-                                     the 4-way handshake"
-                                );
-                            }
-                            self.link.assoc_wpa_ie = rsne;
+                            log::debug!(
+                                "driver rewrote the RSNE in the CONNECT \
+                                 request; using the reported element for the \
+                                 4-way handshake"
+                            );
                         }
+                        self.link.assoc_wpa_ie = rsne;
                         self.handle_association_success(
                             event.resp_ie.as_deref(),
                         )
