@@ -11,10 +11,12 @@ from .capabilities import require_scenario_capabilities
 from .cmdlib import exec_cmd
 from .hwsim import (
     AP_NIC,
+    HWSIM1_PERM_MAC,
     TEST_NET_NS,
     binary,
     ensure_run_dir,
     scan_contains,
+    scan_contains_bssid,
     wait_for,
 )
 from .scenario import WifiScenario, eap_credentials
@@ -54,10 +56,18 @@ class ApBackend:
             self.log_file.close()
             self.log_file = None
 
-    def wait_ready(self, timeout: float = 10.0) -> None:
-        if not wait_for(lambda: scan_contains(self.scenario.ssid), timeout):
+    def wait_ready(self, timeout: float = 20.0) -> None:
+        if self.scenario.hidden:
+            # A hidden AP has no SSID in scan results. Wait for its
+            # BSSID so the test does not depend on the beacon contents.
+            ready = lambda: scan_contains_bssid(HWSIM1_PERM_MAC)
+            target = HWSIM1_PERM_MAC
+        else:
+            ready = lambda: scan_contains(self.scenario.ssid)
+            target = self.scenario.ssid
+        if not wait_for(ready, timeout):
             raise RuntimeError(
-                f"{self.name} did not advertise {self.scenario.ssid}; "
+                f"{self.name} did not advertise {target}; "
                 f"log: {self._read_log()}"
             )
 
