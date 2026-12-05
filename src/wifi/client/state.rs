@@ -5,9 +5,9 @@ use wl_nl80211::Nl80211WowlanTriggersSupport;
 #[cfg(feature = "enterprise")]
 use super::EapPeer;
 use super::{
-    AuthMethod, ControlPort, FourWayState, OweAuth, PmksaCache, PmksaEntry,
-    SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS, WifiEventReceiver,
-    WifiEventSender,
+    AttemptGeneration, AuthMethod, ControlPort, FourWayState, OweAuth,
+    PmksaCache, PmksaEntry, SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS,
+    WifiEventReceiver, WifiEventSender,
 };
 use crate::{
     BssInfo, ETH_ALEN, NetworkConfig, ShuliNl80211Connection, WifiConfig,
@@ -755,6 +755,10 @@ pub(crate) struct WifiIface {
     pub(crate) control_port: ControlPort,
     /// Event queue sender used by the raw EAPOL reader task.
     pub(crate) event_tx: WifiEventSender,
+    /// Generation stamped on events enqueued for this interface. Bumped
+    /// whenever an attempt starts or is abandoned so delayed results
+    /// cannot advance the next attempt.
+    pub(crate) attempt_generation: AttemptGeneration,
     /// Reader task lifetime for the raw EAPOL socket.
     pub(crate) raw_task: Option<tokio::task::JoinHandle<()>>,
     pub(crate) scan: ScanEngine,

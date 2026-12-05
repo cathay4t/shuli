@@ -417,7 +417,18 @@ impl WifiIface {
     /// that timeout, or a stalled handshake would never time out.
     pub(crate) async fn handle_wifi_event(&mut self, event: WifiEvent) -> bool {
         match event {
-            WifiEvent::Kernel(raw_msg) => {
+            WifiEvent::Kernel {
+                message: raw_msg,
+                generation,
+            } => {
+                let current = self.attempt_generation.current();
+                if generation != current {
+                    log::debug!(
+                        "ignoring stale kernel event generation {generation} \
+                         (current {current})"
+                    );
+                    return false;
+                }
                 let info = self.disconnect_info(&raw_msg);
                 if let Ok(event) = Nl80211Event::parse(raw_msg) {
                     let auth_progress = is_authentication_progress(&event);
@@ -427,7 +438,15 @@ impl WifiIface {
                     false
                 }
             }
-            WifiEvent::Eapol(frame) => {
+            WifiEvent::Eapol { frame, generation } => {
+                let current = self.attempt_generation.current();
+                if generation != current {
+                    log::debug!(
+                        "ignoring stale EAPOL generation {generation} \
+                         (current {current})"
+                    );
+                    return false;
+                }
                 self.handle_raw_eapol(frame).await;
                 true
             }
@@ -1388,6 +1407,7 @@ impl WifiIface {
     /// Clean up the kernel connection state, then enter the retry path
     /// with a one-shot fast reconnect action.
     pub(crate) async fn mark_link_lost(&mut self, fast: FastReconnect) {
+        self.attempt_generation.bump();
         // The connection is gone: disarm a pending one-shot
         // post-connect scan so the next connection arms a fresh one.
         self.disarm_post_connect_scan();

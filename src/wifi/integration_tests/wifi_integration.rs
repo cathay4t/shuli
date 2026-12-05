@@ -4082,7 +4082,7 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
                     attributes: Vec::new(),
                 }),
             ));
-            if event_tx.unbounded_send(WifiEvent::Kernel(msg)).is_err() {
+            if !event_tx.kernel(msg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -4162,9 +4162,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
             ],
         }),
     ));
-    event_tx
-        .unbounded_send(WifiEvent::Kernel(associate))
-        .expect("inject ASSOCIATE");
+    assert!(event_tx.kernel(associate), "inject ASSOCIATE");
     let connect = map_to_rawgenlmsg(NetlinkMessage::from(
         GenlMessage::from_payload(Nl80211Message {
             cmd: Nl80211Command::Connect,
@@ -4176,9 +4174,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
             ],
         }),
     ));
-    event_tx
-        .unbounded_send(WifiEvent::Kernel(connect))
-        .expect("inject CONNECT");
+    assert!(event_tx.kernel(connect), "inject CONNECT");
 
     // The ASSOCIATE result arms a same-BSS retry; it must not blacklist
     // the BSS or start a scan.
@@ -4312,8 +4308,19 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     ));
     let bssid = iface.link.bss_info.bssid;
 
-    iface.handle_wifi_event(WifiEvent::Kernel(associate)).await;
-    iface.handle_wifi_event(WifiEvent::Kernel(connect)).await;
+    let generation = iface.attempt_generation.current();
+    iface
+        .handle_wifi_event(WifiEvent::Kernel {
+            message: associate,
+            generation,
+        })
+        .await;
+    iface
+        .handle_wifi_event(WifiEvent::Kernel {
+            message: connect,
+            generation,
+        })
+        .await;
 
     assert_eq!(iface.state, WifiState::Failed);
     assert!(

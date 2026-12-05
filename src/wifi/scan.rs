@@ -608,15 +608,24 @@ impl WifiIface {
             )
             .await
             {
-                Ok(Some(WifiEvent::Eapol(frame))) => {
-                    self.handle_raw_eapol(frame).await;
+                Ok(Some(event @ WifiEvent::Eapol { .. })) => {
+                    let _ = Box::pin(self.handle_wifi_event(event)).await;
                 }
                 Ok(Some(event @ WifiEvent::Control(_))) => {
                     let _ = Box::pin(self.handle_wifi_event(event)).await;
                     self.clear_wait_deadline();
                     return;
                 }
-                Ok(Some(WifiEvent::Kernel(raw_msg))) => {
+                Ok(Some(WifiEvent::Kernel {
+                    message: raw_msg,
+                    generation,
+                })) => {
+                    if generation != self.attempt_generation.current() {
+                        log::debug!(
+                            "ignoring stale scan-wait event generation                              {generation}"
+                        );
+                        continue;
+                    }
                     let info = self.disconnect_info(&raw_msg);
                     if let Ok(event) = Nl80211Event::parse(raw_msg) {
                         match event {

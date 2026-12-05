@@ -20,7 +20,9 @@ use wl_nl80211::{
 #[cfg(test)]
 use wl_nl80211::{Nl80211Handle, Nl80211MulticastGroup};
 
-use super::{Nl80211EventMsg, WifiEvent, WifiEventSender};
+#[cfg(test)]
+use super::AttemptGeneration;
+use super::{Nl80211EventMsg, WifiEventSender};
 #[cfg(test)]
 use super::{WifiIface, WifiState};
 #[cfg(test)]
@@ -113,6 +115,8 @@ impl WifiDriver {
         let (resume_tx, resume_rx) = tokio::sync::watch::channel(0u64);
         for config in configs {
             let (event_tx, event_rx) = futures_channel::mpsc::unbounded();
+            let event_tx =
+                WifiEventSender::new(event_tx, AttemptGeneration::default());
             let nl = ShuliNl80211Connection::from_handle(
                 handle.clone(),
                 &config.iface_name,
@@ -175,6 +179,8 @@ impl WifiDriver {
             ));
         }
         let (event_tx, event_rx) = futures_channel::mpsc::unbounded();
+        let event_tx =
+            WifiEventSender::new(event_tx, AttemptGeneration::default());
         let nl = ShuliNl80211Connection::from_handle(
             self.handle.clone(),
             &config.iface_name,
@@ -453,7 +459,7 @@ pub(crate) fn run_event_dispatcher(
                         continue;
                     };
                     if let Some(tx) = routes.get(&if_index)
-                        && tx.unbounded_send(WifiEvent::Kernel(raw_msg)).is_err()
+                        && !tx.kernel(raw_msg)
                     {
                         log::debug!(
                             "wifi event queue closed for if_index {if_index}"

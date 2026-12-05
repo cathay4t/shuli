@@ -830,14 +830,23 @@ impl WifiIface {
             )
             .await
             {
-                Ok(Some(WifiEvent::Eapol(frame))) => {
-                    self.handle_raw_eapol(frame).await;
+                Ok(Some(event @ WifiEvent::Eapol { .. })) => {
+                    let _ = Box::pin(self.handle_wifi_event(event)).await;
                 }
                 Ok(Some(event @ WifiEvent::Control(_))) => {
                     let _ = Box::pin(self.handle_wifi_event(event)).await;
                     return;
                 }
-                Ok(Some(WifiEvent::Kernel(raw_msg))) => {
+                Ok(Some(WifiEvent::Kernel {
+                    message: raw_msg,
+                    generation,
+                })) => {
+                    if generation != self.attempt_generation.current() {
+                        log::debug!(
+                            "ignoring stale neighbor-report event                              generation {generation}"
+                        );
+                        continue;
+                    }
                     let info = self.disconnect_info(&raw_msg);
                     if let Ok(event) = Nl80211Event::parse(raw_msg) {
                         match event {
@@ -1080,6 +1089,8 @@ impl WifiIface {
         &mut self,
         target: BssInfo,
     ) -> Result<(), WifiError> {
+        let attempt = self.attempt_generation.bump();
+        log::debug!("starting FT roam generation {attempt}");
         let ft = self.link.ft.as_ref().ok_or_else(|| {
             WifiError::new(ErrorKind::Roaming, "no FT context")
         })?;

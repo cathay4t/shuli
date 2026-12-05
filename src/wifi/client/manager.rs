@@ -25,8 +25,8 @@ use tokio::{
 use wl_nl80211::{Nl80211Handle, Nl80211MulticastGroup};
 
 use super::{
-    IfaceControl, WifiEvent as IfaceEvent, WifiEventSender, WifiIface,
-    WifiState, run_event_dispatcher, station_bss_parameters_from_message,
+    AttemptGeneration, IfaceControl, WifiEventSender, WifiIface, WifiState,
+    run_event_dispatcher, station_bss_parameters_from_message,
 };
 use crate::{
     BssInfo, ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
@@ -385,6 +385,8 @@ impl WifiClient {
         };
 
         let (event_tx, event_rx) = futures_channel::mpsc::unbounded();
+        let event_tx =
+            WifiEventSender::new(event_tx, AttemptGeneration::default());
         let nl = match ShuliNl80211Connection::from_handle(
             self.service.handle.clone(),
             &name,
@@ -695,9 +697,7 @@ impl Drop for WifiService {
         for (_, mut worker) in workers {
             worker.active.store(false, Ordering::Release);
             let (reply, _) = oneshot::channel();
-            let _ = worker.event_tx.unbounded_send(IfaceEvent::Control(
-                IfaceControl::Shutdown { reply },
-            ));
+            let _ = worker.event_tx.control(IfaceControl::Shutdown { reply });
             if let Some(join) = worker.join.take() {
                 join.abort();
             }
@@ -810,13 +810,13 @@ impl WifiInterface {
         let revision =
             self.next_config_revision.fetch_add(1, Ordering::Relaxed) + 1;
         let (reply, result) = oneshot::channel();
-        self.event_tx
-            .unbounded_send(IfaceEvent::Control(IfaceControl::UpdateNetworks {
-                networks,
-                revision,
-                reply,
-            }))
-            .map_err(|_| interface_gone(&self.name))?;
+        if !self.event_tx.control(IfaceControl::UpdateNetworks {
+            networks,
+            revision,
+            reply,
+        }) {
+            return Err(interface_gone(&self.name));
+        }
         log::debug!(
             "waiting for network update on {} revision {}",
             self.name,
@@ -834,22 +834,18 @@ impl WifiInterface {
     pub async fn arm_wowlan(&self) -> Result<bool, WifiError> {
         self.ensure_active()?;
         let (reply, result) = oneshot::channel();
-        self.event_tx
-            .unbounded_send(IfaceEvent::Control(IfaceControl::ArmWowlan {
-                reply,
-            }))
-            .map_err(|_| interface_gone(&self.name))?;
+        if !self.event_tx.control(IfaceControl::ArmWowlan { reply }) {
+            return Err(interface_gone(&self.name));
+        }
         result.await.map_err(|_| interface_gone(&self.name))?
     }
 
     pub async fn disarm_wowlan(&self) -> Result<(), WifiError> {
         self.ensure_active()?;
         let (reply, result) = oneshot::channel();
-        self.event_tx
-            .unbounded_send(IfaceEvent::Control(IfaceControl::DisarmWowlan {
-                reply,
-            }))
-            .map_err(|_| interface_gone(&self.name))?;
+        if !self.event_tx.control(IfaceControl::DisarmWowlan { reply }) {
+            return Err(interface_gone(&self.name));
+        }
         result.await.map_err(|_| interface_gone(&self.name))?
     }
 
@@ -1042,10 +1038,7 @@ fn build_state(
 
 async fn shutdown_worker(mut worker: WorkerRecord) {
     let (reply, result) = oneshot::channel();
-    let sent = worker
-        .event_tx
-        .unbounded_send(IfaceEvent::Control(IfaceControl::Shutdown { reply }))
-        .is_ok();
+    let sent = worker.event_tx.control(IfaceControl::Shutdown { reply });
     let Some(mut join) = worker.join.take() else {
         mark_interface_unavailable(&worker);
         return;

@@ -271,6 +271,7 @@ impl WifiIface {
             core,
             caps,
             control_port,
+            attempt_generation: event_tx.attempt(),
             event_tx,
             raw_task: None,
             scan,
@@ -564,6 +565,7 @@ impl WifiIface {
     /// Move into [`WifiState::FailedAuthentication`] and record the
     /// error for the caller.
     pub(crate) fn fail_auth(&mut self, error: WifiError) {
+        self.attempt_generation.bump();
         self.last_error = Some(error);
         self.fast_reconnect = None;
         self.assoc_comeback_delay = None;
@@ -577,6 +579,7 @@ impl WifiIface {
     /// Record an explicit AP rejection, publish it to the caller, then retry
     /// another BSS or scan on the next drive cycle.
     pub(crate) fn fail_rejected_connection(&mut self, error: WifiError) {
+        self.attempt_generation.bump();
         self.last_error = Some(error);
         self.fast_reconnect = None;
         self.assoc_comeback_delay = None;
@@ -841,14 +844,24 @@ impl WifiIface {
                 // this state starts with a fresh deadline.
                 self.clear_wait_deadline();
                 match timed {
-                    Ok(Some(WifiEvent::Eapol(frame))) => {
-                        self.handle_raw_eapol(frame).await;
+                    Ok(Some(event @ WifiEvent::Eapol { .. })) => {
+                        let _ = self.handle_wifi_event(event).await;
                     }
                     Ok(Some(event @ WifiEvent::Control(_))) => {
                         let _ = self.handle_wifi_event(event).await;
                         return Ok(());
                     }
-                    Ok(Some(WifiEvent::Kernel(raw_msg))) => {
+                    Ok(Some(WifiEvent::Kernel {
+                        message: raw_msg,
+                        generation,
+                    })) => {
+                        if generation != self.attempt_generation.current() {
+                            log::debug!(
+                                "ignoring stale scheduled-scan event \
+                                 generation {generation}"
+                            );
+                            return Ok(());
+                        }
                         let info = self.disconnect_info(&raw_msg);
                         if let Ok(event) = Nl80211Event::parse(raw_msg) {
                             match event {
@@ -1816,7 +1829,9 @@ impl WifiIface {
         }
 
         // Reset every per-attempt field; keep the PMKSA cache so a later
-        // return to a known network can skip full authentication.
+        // return to a known network can skip full authentication. The
+        // generation bump invalidates events from the abandoned attempt.
+        self.attempt_generation.bump();
         self.link.reset_for_update(
             self.core
                 .config
