@@ -114,6 +114,11 @@ impl VethPair {
         command_output(&["ip", "-4", "-o", "addr", "show", "dev", &self.client])
             .contains("192.0.2.")
     }
+
+    fn has_default_route(&self) -> bool {
+        command_output(&["ip", "route", "show", "default", "dev", &self.client])
+            .contains("default via 192.0.2.254")
+    }
 }
 
 impl Drop for VethPair {
@@ -160,7 +165,7 @@ fn static_settings() -> NetworkSettings {
                 ip: "192.0.2.10".to_string(),
                 prefix_length: 24,
             }],
-            gateway: None,
+            gateway: Some("192.0.2.254".to_string()),
         }),
         ipv6: None,
     }
@@ -185,12 +190,14 @@ async fn static_address_is_removed_on_cleanup() {
         .await
         .expect("apply static address");
     assert!(veth.has_client_address());
+    assert!(veth.has_default_route());
 
     backend
         .cleanup(&veth.client, applied)
         .await
         .expect("cleanup static address");
     assert!(!veth.has_client_address());
+    assert!(!veth.has_default_route());
 }
 
 #[tokio::test]
