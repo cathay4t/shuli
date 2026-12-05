@@ -6,12 +6,13 @@ mod discovery;
 mod ip;
 mod ipsec;
 mod network;
+mod runtime;
 mod state;
 
 #[cfg(all(test, feature = "daemon-integration-tests"))]
 mod integration_tests;
 
-use std::{path::Path, process::ExitCode, time::Instant};
+use std::{path::Path, process::ExitCode};
 
 use futures_util::StreamExt as _;
 use tokio::{
@@ -198,51 +199,46 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
 /// Observe the single multi-interface `WifiClient` until shutdown. The
 /// client runs one worker per interface internally; this task only
 /// reconciles state snapshots and applies IP configuration.
-async fn run_wifi_interfaces(
+struct WifiClientEventSource {
     client: shuli_wifi::WifiClient,
-    groups: Vec<(String, Vec<config::WifiEntry>)>,
-    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<bool, shuli_core::WifiError> {
-    let mut reconciler = state::WifiReconciler::default();
-    let mut networks = network::SystemNetworkManager::new(
-        network::SystemNetworkBackend::default(),
-    );
-    let (dhcp_updates, mut dhcp_updates_rx) = mpsc::unbounded_channel();
-    let mut subscription = client.subscribe();
+    subscription: shuli_wifi::WifiSubscription,
+}
 
-    for state in subscription.initial().to_vec() {
-        update_wifi_state(
-            &state,
-            &groups,
-            &mut reconciler,
-            &mut networks,
-            &dhcp_updates,
-        )
-        .await;
+impl WifiClientEventSource {
+    fn new(client: shuli_wifi::WifiClient) -> Self {
+        let subscription = client.subscribe();
+        Self {
+            client,
+            subscription,
+        }
+    }
+}
+
+impl runtime::WifiEventSource for WifiClientEventSource {
+    fn initial(&self) -> Vec<state::WifiSnapshot> {
+        self.subscription
+            .initial()
+            .iter()
+            .map(|state| state::WifiSnapshot::from(state.as_ref()))
+            .collect()
     }
 
-    loop {
-        let retry_at = reconciler.next_retry_at();
-        let retry_due = async {
-            match retry_at {
-                Some(deadline) => {
-                    tokio::time::sleep_until(deadline.into()).await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
-        tokio::select! {
-            _ = shutdown_rx.changed() => {
-                // The sender dropped the channel or signalled shutdown.
-                log::info!("shutting down wifi interfaces");
-                if let Err(error) = networks.cleanup_all().await {
-                    log::warn!("WiFi network cleanup failed: {error}");
-                }
-                client.shutdown().await;
-                return Ok(reconciler.connected());
-            }
-            maybe_event = subscription.recv() => {
-                match maybe_event {
+    fn current(&self) -> Vec<state::WifiSnapshot> {
+        self.client
+            .interfaces()
+            .into_iter()
+            .map(|interface| {
+                state::WifiSnapshot::from(interface.current_state().as_ref())
+            })
+            .collect()
+    }
+
+    fn next(
+        &mut self,
+    ) -> runtime::EventFuture<'_, Option<runtime::WifiRuntimeEvent>> {
+        Box::pin(async move {
+            loop {
+                match self.subscription.recv().await {
                     Some(Ok(event)) => match event.as_ref() {
                         shuli_wifi::WifiSubscriptionEvent::InterfaceAdded {
                             state,
@@ -250,220 +246,72 @@ async fn run_wifi_interfaces(
                         | shuli_wifi::WifiSubscriptionEvent::StateChanged {
                             state,
                         } => {
-                            update_wifi_state(
-                                state,
-                                &groups,
-                                &mut reconciler,
-                                &mut networks,
-                                &dhcp_updates,
-                            )
-                            .await;
+                            return Some(runtime::WifiRuntimeEvent::State(
+                                state::WifiSnapshot::from(state.as_ref()),
+                            ));
                         }
                         shuli_wifi::WifiSubscriptionEvent::InterfaceError {
                             interface,
                             error,
                         } => {
-                            log::warn!(
-                                "WIFI interface {interface} error: {error}"
+                            return Some(
+                                runtime::WifiRuntimeEvent::InterfaceError(
+                                    format!(
+                                        "WIFI interface {interface} error:                                          {error}"
+                                    ),
+                                ),
                             );
                         }
                         shuli_wifi::WifiSubscriptionEvent::InterfaceRemoved {
                             interface,
                         } => {
-                            log::info!(
-                                "WIFI interface {interface} removed"
+                            return Some(
+                                runtime::WifiRuntimeEvent::InterfaceRemoved(
+                                    interface.as_u64(),
+                                ),
                             );
-                            let actions = reconciler
-                                .interface_removed(interface.as_u64());
-                            execute_wifi_actions(
-                                actions,
-                                &mut reconciler,
-                                &mut networks,
-                                &dhcp_updates,
-                            )
-                            .await;
+                        }
+                        shuli_wifi::WifiSubscriptionEvent::ClientShutdown => {
+                            return None;
                         }
                         _ => {}
                     },
                     Some(Err(lag)) => {
-                        log::warn!(
-                            "WIFI event subscriber lagged by {} events; \
-                             reconciling current state",
-                            lag.skipped
-                        );
-                        for interface in client.interfaces() {
-                            let state = interface.current_state();
-                            update_wifi_state(
-                                &state,
-                                &groups,
-                                &mut reconciler,
-                                &mut networks,
-                                &dhcp_updates,
-                            )
-                            .await;
-                        }
+                        return Some(runtime::WifiRuntimeEvent::Lag(
+                            lag.skipped,
+                        ));
                     }
-                    None => {
-                        log::warn!("WIFI subscription closed");
-                        if let Err(error) = networks.cleanup_all().await {
-                            log::warn!(
-                                "WiFi network cleanup failed: {error}"
-                            );
-                        }
-                        client.shutdown().await;
-                        return Ok(reconciler.connected());
-                    }
+                    None => return None,
                 }
             }
-            _ = retry_due => {
-                let actions = reconciler
-                    .due_retries(&groups, Instant::now());
-                execute_wifi_actions(
-                    actions,
-                    &mut reconciler,
-                    &mut networks,
-                    &dhcp_updates,
-                )
-                .await;
-            }
-            maybe_update = dhcp_updates_rx.recv() => {
-                if let Some(update) = maybe_update {
-                    handle_dhcp_update(
-                        update,
-                        &mut reconciler,
-                        &mut networks,
-                    )
-                    .await;
-                }
-            }
-        }
+        })
+    }
+
+    fn shutdown(&mut self) -> runtime::EventFuture<'_, ()> {
+        Box::pin(async move {
+            self.client.shutdown().await;
+        })
     }
 }
 
-async fn update_wifi_state(
-    state: &shuli_wifi::InterfaceState,
-    groups: &[(String, Vec<config::WifiEntry>)],
-    reconciler: &mut state::WifiReconciler,
-    networks: &mut network::SystemNetworkManager,
-    dhcp_updates: &mpsc::UnboundedSender<dhcp::DhcpUpdate>,
-) {
-    let snapshot = state::WifiSnapshot::from(state);
-    let decision = reconciler.observe(&snapshot, groups);
-    for warning in decision.warnings {
-        log_wifi_warning(&warning);
-    }
-    execute_wifi_actions(decision.actions, reconciler, networks, dhcp_updates)
-        .await;
-}
-
-fn log_wifi_warning(warning: &state::WifiWarning) {
-    match warning {
-        state::WifiWarning::ConnectedWithoutSsid { interface } => {
-            log::warn!("WIFI {interface} connected but no current SSID");
-        }
-        state::WifiWarning::NoConfigEntry { interface, ssid } => {
-            log::warn!(
-                "no wifis config entry for connected SSID '{ssid}' on \
-                 {interface}; skipping IP config"
-            );
-        }
-        state::WifiWarning::AuthenticationFailure { interface } => {
-            log::warn!("authentication failed on {interface} - retrying");
-        }
-        state::WifiWarning::ConnectionFailure { interface } => {
-            log::warn!("connection failed on {interface} - retrying");
-        }
-    }
-}
-
-async fn execute_wifi_actions(
-    actions: Vec<state::WifiAction>,
-    reconciler: &mut state::WifiReconciler,
-    networks: &mut network::SystemNetworkManager,
-    dhcp_updates: &mpsc::UnboundedSender<dhcp::DhcpUpdate>,
-) {
-    for action in actions {
-        match action {
-            state::WifiAction::ApplyNetwork {
-                interface,
-                ssid,
-                settings,
-            } => {
-                log::info!(
-                    "connection established to '{ssid}' on {interface} - link \
-                     up"
-                );
-                let result = networks
-                    .apply(
-                        network::NetworkRequest {
-                            interface: &interface,
-                            ssid: &ssid,
-                            settings: &settings,
-                        },
-                        dhcp_updates,
-                    )
-                    .await;
-                match &result {
-                    Ok(()) => log::info!(
-                        "holding connection on {interface} (Ctrl-C to \
-                         disconnect)"
-                    ),
-                    Err(error) => {
-                        log::warn!("IP config failed on {interface}: {error}")
-                    }
-                }
-                reconciler.ip_result(
-                    &interface,
-                    &ssid,
-                    result.as_ref().map(|_| ()),
-                    Instant::now(),
-                );
-            }
-            state::WifiAction::CleanupNetwork { interface } => {
-                if let Err(error) = networks.cleanup(&interface).await {
-                    log::warn!(
-                        "network cleanup on {interface} failed: {error}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-async fn handle_dhcp_update(
-    update: dhcp::DhcpUpdate,
-    reconciler: &mut state::WifiReconciler,
-    networks: &mut network::SystemNetworkManager,
-) {
-    match update {
-        dhcp::DhcpUpdate::Lease {
-            interface,
-            ssid,
-            dns,
-        } => networks.update_dns(&interface, &ssid, dns),
-        dhcp::DhcpUpdate::Failed {
-            interface,
-            ssid,
-            error,
-        } => {
-            if !networks.is_active(&interface, &ssid) {
-                log::debug!(
-                    "ignoring stale DHCP failure for {ssid} on {interface}"
-                );
-                return;
-            }
-            log::warn!(
-                "DHCP session failed for {ssid} on {interface}: {error}"
-            );
-            if let Err(cleanup_error) = networks.cleanup(&interface).await {
-                log::warn!(
-                    "cleanup after DHCP failure on {interface}: \
-                     {cleanup_error}"
-                );
-            }
-            reconciler.dhcp_failed(&interface, &ssid, &error, Instant::now());
-        }
-    }
+/// Observe the single multi-interface `WifiClient` until shutdown.
+async fn run_wifi_interfaces(
+    client: shuli_wifi::WifiClient,
+    groups: Vec<(String, Vec<config::WifiEntry>)>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<bool, shuli_core::WifiError> {
+    let mut source = WifiClientEventSource::new(client);
+    let outcome = runtime::run_wifi_interfaces(
+        &mut source,
+        &groups,
+        shutdown_rx,
+        state::WifiReconciler::default(),
+        network::SystemNetworkManager::new(
+            network::SystemNetworkBackend::default(),
+        ),
+    )
+    .await?;
+    Ok(outcome.connected)
 }
 
 /// Resolve `interface: any` once and group configured networks by the
