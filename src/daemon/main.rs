@@ -2,6 +2,7 @@
 
 mod config;
 mod dhcp;
+mod discovery;
 mod ip;
 mod ipsec;
 mod network;
@@ -9,10 +10,11 @@ mod state;
 
 use std::{path::Path, process::ExitCode, time::Instant};
 
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::StreamExt as _;
 use tokio::{
     signal,
     signal::unix::{SignalKind, signal as unix_signal},
+    sync::mpsc,
 };
 
 const DEFAULT_CONFIG: &str = "/etc/shuli/config.yml";
@@ -54,18 +56,9 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
     // Entries with `interface: any` (or absent) all bind to the first
     // WiFi NIC found; entries with an explicit interface bind to that
     // one. All interfaces share a single WifiClient.
-    let (groups, client) = if wifis.is_empty() {
-        (Vec::new(), None)
-    } else {
-        let needs_any = wifis
-            .iter()
-            .any(|entry| entry.interface.as_deref().is_none_or(|i| i == "any"));
-        let any_iface = if needs_any {
-            resolve_iface_name(None).await?
-        } else {
-            String::new()
-        };
-        let groups = group_by_interface(wifis, &any_iface);
+    let discovery = discovery::SystemInterfaceDiscovery;
+    let groups = prepare_wifi_groups(wifis, &discovery).await?;
+    let (groups, client) = if let Some(groups) = groups {
         log::info!(
             "shulid: {} interface(s): {}",
             groups.len(),
@@ -93,6 +86,8 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
             groups,
             Some(shuli_wifi::WifiClient::start(wifi_configs).await?),
         )
+    } else {
+        (Vec::new(), None)
     };
     if !ipsec_configs.is_empty() {
         log::info!("shulid: {} IPsec connection(s)", ipsec_configs.len());
@@ -209,11 +204,18 @@ async fn run_wifi_interfaces(
     let mut networks = network::SystemNetworkManager::new(
         network::SystemNetworkBackend::default(),
     );
+    let (dhcp_updates, mut dhcp_updates_rx) = mpsc::unbounded_channel();
     let mut subscription = client.subscribe();
 
     for state in subscription.initial().to_vec() {
-        update_wifi_state(&state, &groups, &mut reconciler, &mut networks)
-            .await;
+        update_wifi_state(
+            &state,
+            &groups,
+            &mut reconciler,
+            &mut networks,
+            &dhcp_updates,
+        )
+        .await;
     }
 
     loop {
@@ -250,6 +252,7 @@ async fn run_wifi_interfaces(
                                 &groups,
                                 &mut reconciler,
                                 &mut networks,
+                                &dhcp_updates,
                             )
                             .await;
                         }
@@ -273,6 +276,7 @@ async fn run_wifi_interfaces(
                                 actions,
                                 &mut reconciler,
                                 &mut networks,
+                                &dhcp_updates,
                             )
                             .await;
                         }
@@ -291,6 +295,7 @@ async fn run_wifi_interfaces(
                                 &groups,
                                 &mut reconciler,
                                 &mut networks,
+                                &dhcp_updates,
                             )
                             .await;
                         }
@@ -314,8 +319,19 @@ async fn run_wifi_interfaces(
                     actions,
                     &mut reconciler,
                     &mut networks,
+                    &dhcp_updates,
                 )
                 .await;
+            }
+            maybe_update = dhcp_updates_rx.recv() => {
+                if let Some(update) = maybe_update {
+                    handle_dhcp_update(
+                        update,
+                        &mut reconciler,
+                        &mut networks,
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -326,13 +342,15 @@ async fn update_wifi_state(
     groups: &[(String, Vec<config::WifiEntry>)],
     reconciler: &mut state::WifiReconciler,
     networks: &mut network::SystemNetworkManager,
+    dhcp_updates: &mpsc::UnboundedSender<dhcp::DhcpUpdate>,
 ) {
     let snapshot = state::WifiSnapshot::from(state);
     let decision = reconciler.observe(&snapshot, groups);
     for warning in decision.warnings {
         log_wifi_warning(&warning);
     }
-    execute_wifi_actions(decision.actions, reconciler, networks).await;
+    execute_wifi_actions(decision.actions, reconciler, networks, dhcp_updates)
+        .await;
 }
 
 fn log_wifi_warning(warning: &state::WifiWarning) {
@@ -359,6 +377,7 @@ async fn execute_wifi_actions(
     actions: Vec<state::WifiAction>,
     reconciler: &mut state::WifiReconciler,
     networks: &mut network::SystemNetworkManager,
+    dhcp_updates: &mpsc::UnboundedSender<dhcp::DhcpUpdate>,
 ) {
     for action in actions {
         match action {
@@ -372,11 +391,14 @@ async fn execute_wifi_actions(
                      up"
                 );
                 let result = networks
-                    .apply(network::NetworkRequest {
-                        interface: &interface,
-                        ssid: &ssid,
-                        settings: &settings,
-                    })
+                    .apply(
+                        network::NetworkRequest {
+                            interface: &interface,
+                            ssid: &ssid,
+                            settings: &settings,
+                        },
+                        dhcp_updates,
+                    )
                     .await;
                 match &result {
                     Ok(()) => log::info!(
@@ -405,50 +427,61 @@ async fn execute_wifi_actions(
     }
 }
 
-/// Resolve the interface name.  `"any"` or absent picks the first
-/// available wifi interface.
-async fn resolve_iface_name(
-    interface: Option<&str>,
-) -> Result<String, shuli_core::WifiError> {
-    if let Some(name) = interface
-        && name != "any"
-    {
-        return Ok(name.to_string());
-    }
-    let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| {
-        shuli_core::WifiError::new(
-            shuli_core::ErrorKind::Nl80211,
-            format!("rtnetlink: {e}"),
-        )
-    })?;
-    tokio::spawn(conn);
-    let mut links = handle.link().get().execute();
-    while let Some(link) = links.try_next().await.map_err(|e| {
-        shuli_core::WifiError::new(
-            shuli_core::ErrorKind::Nl80211,
-            format!("link get: {e}"),
-        )
-    })? {
-        let Some(name) = link.attributes.iter().find_map(|attr| match attr {
-            rtnetlink::packet_route::link::LinkAttribute::IfName(name) => {
-                Some(name)
+async fn handle_dhcp_update(
+    update: dhcp::DhcpUpdate,
+    reconciler: &mut state::WifiReconciler,
+    networks: &mut network::SystemNetworkManager,
+) {
+    match update {
+        dhcp::DhcpUpdate::Lease {
+            interface,
+            ssid,
+            dns,
+        } => networks.update_dns(&interface, &ssid, dns),
+        dhcp::DhcpUpdate::Failed {
+            interface,
+            ssid,
+            error,
+        } => {
+            if !networks.is_active(&interface, &ssid) {
+                log::debug!(
+                    "ignoring stale DHCP failure for {ssid} on {interface}"
+                );
+                return;
             }
-            _ => None,
-        }) else {
-            continue;
-        };
-        if std::path::Path::new("/sys/class/net")
-            .join(name)
-            .join("phy80211")
-            .exists()
-        {
-            return Ok(name.clone());
+            log::warn!(
+                "DHCP session failed for {ssid} on {interface}: {error}"
+            );
+            if let Err(cleanup_error) = networks.cleanup(&interface).await {
+                log::warn!(
+                    "cleanup after DHCP failure on {interface}: \
+                     {cleanup_error}"
+                );
+            }
+            reconciler.dhcp_failed(&interface, &ssid, &error, Instant::now());
         }
     }
-    Err(shuli_core::WifiError::new(
-        shuli_core::ErrorKind::InterfaceNotFound,
-        "no wifi interface found",
-    ))
+}
+
+/// Resolve `interface: any` once and group configured networks by the
+/// concrete WiFi interface they bind to.
+async fn prepare_wifi_groups(
+    wifis: &[config::WifiEntry],
+    discovery: &dyn discovery::InterfaceDiscovery,
+) -> Result<Option<Vec<(String, Vec<config::WifiEntry>)>>, shuli_core::WifiError>
+{
+    if wifis.is_empty() {
+        return Ok(None);
+    }
+    let needs_any = wifis
+        .iter()
+        .any(|entry| entry.interface.as_deref().is_none_or(|i| i == "any"));
+    let any_iface = if needs_any {
+        discovery.resolve(None).await?
+    } else {
+        String::new()
+    };
+    Ok(Some(group_by_interface(wifis, &any_iface)))
 }
 
 /// Apply network configuration after a WiFi or wired 802.1X
@@ -459,31 +492,50 @@ async fn apply_network_config(
     dns_cfg: Option<&config::DnsConfig>,
     ipv4: Option<&config::IpConfig>,
     ipv6: Option<&config::IpConfig>,
-) -> Result<(), shuli_core::WifiError> {
+) -> Result<Option<dhcp::DhcpV4Session>, shuli_core::WifiError> {
     let mut dns = dns_cfg.cloned();
+    let mut dhcp_session = None;
 
     // IPv4: static or DHCP.
     if let Some(ipv4) = ipv4
         && ipv4.auto
     {
-        let lease = dhcp::run_dhcpv4(iface_name).await?;
+        let (updates, _updates_rx) = mpsc::unbounded_channel();
+        let lease = dhcp::run_dhcpv4(iface_name, "", updates).await?;
         if dns.is_none() {
             dns = lease.dns;
         }
+        dhcp_session = Some(lease.session);
     }
 
-    // IPv6: enable RA (SLAAC) when auto.
-    if let Some(ipv6) = ipv6
-        && ipv6.auto
-    {
-        dhcp::enable_ipv6_ra(iface_name)?;
-    }
+    let result = async {
+        // IPv6: enable RA (SLAAC) when auto.
+        if let Some(ipv6) = ipv6
+            && ipv6.auto
+        {
+            dhcp::enable_ipv6_ra(iface_name)?;
+        }
 
-    // Apply static IP config (addresses/gateway for non-auto, and
-    // DNS from either config or DHCP lease).
-    ip::apply_ip_config(iface_name, ipv4, ipv6, dns.as_ref())
-        .await
-        .map(|_| ())
+        // Apply static IP config (addresses/gateway for non-auto, and
+        // DNS from either config or DHCP lease).
+        ip::apply_ip_config(iface_name, ipv4, ipv6, dns.as_ref()).await
+    }
+    .await;
+    match result {
+        Ok(_) => Ok(dhcp_session),
+        Err(error) => {
+            if let Some(session) = dhcp_session.take() {
+                session.shutdown().await;
+            }
+            Err(error)
+        }
+    }
+}
+
+async fn shutdown_dhcp_session(session: &mut Option<dhcp::DhcpV4Session>) {
+    if let Some(session) = session.take() {
+        session.shutdown().await;
+    }
 }
 
 /// Pick the wired authentication mode for `entry` and the interface
@@ -526,7 +578,9 @@ async fn run_wired_interface(
     let (auth, ip_iface) = wired_auth_and_ip_iface(entry)?;
     let is_macsec = matches!(auth, shuli_wired::WiredAuth::Macsec(_));
     let mut connected = false;
+    let mut dhcp_session = None;
     loop {
+        shutdown_dhcp_session(&mut dhcp_session).await;
         let mut client = match shuli_wired::WiredClient::init_with_auth(
             &entry.name,
             auth.clone(),
@@ -535,7 +589,10 @@ async fn run_wired_interface(
             Err(e) => {
                 log::warn!("wired init {} failed: {e}", entry.name);
                 tokio::select! {
-                    _ = shutdown_rx.changed() => return Ok(connected),
+                    _ = shutdown_rx.changed() => {
+                        shutdown_dhcp_session(&mut dhcp_session).await;
+                        return Ok(connected);
+                    },
                     _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
                 }
                 continue;
@@ -550,6 +607,7 @@ async fn run_wired_interface(
                             "wired shutdown {} failed: {e}", entry.name
                         );
                     }
+                    shutdown_dhcp_session(&mut dhcp_session).await;
                     return Ok(connected);
                 }
                 result = client.run() => {
@@ -569,7 +627,10 @@ async fn run_wired_interface(
                                 )
                                 .await
                                 {
-                                    Ok(()) => connected = true,
+                                    Ok(session) => {
+                                        dhcp_session = session;
+                                        connected = true;
+                                    }
                                     Err(e) => log::warn!(
                                         "IP config failed on {ip_iface}: {e}"
                                     ),
@@ -591,6 +652,10 @@ async fn run_wired_interface(
                                                     entry.name
                                                 );
                                             }
+                                            shutdown_dhcp_session(
+                                                &mut dhcp_session,
+                                            )
+                                            .await;
                                             return Ok(connected);
                                         }
                                         _ = tokio::time::sleep(
@@ -606,7 +671,10 @@ async fn run_wired_interface(
                                             )
                                             .await
                                             {
-                                                Ok(()) => connected = true,
+                                                Ok(session) => {
+                                                    dhcp_session = session;
+                                                    connected = true;
+                                                }
                                                 Err(e) => log::warn!(
                                                     "IP config retry failed \
                                                      on {ip_iface}: {e}"
@@ -634,6 +702,7 @@ async fn run_wired_interface(
                                     entry.name
                                 );
                             }
+                            shutdown_dhcp_session(&mut dhcp_session).await;
                             break;
                         }
                         Ok(_) => {}
@@ -648,6 +717,7 @@ async fn run_wired_interface(
                                     entry.name
                                 );
                             }
+                            shutdown_dhcp_session(&mut dhcp_session).await;
                             break;
                         }
                     }
@@ -656,7 +726,10 @@ async fn run_wired_interface(
         }
         // Backoff before the next attempt.
         tokio::select! {
-            _ = shutdown_rx.changed() => return Ok(connected),
+            _ = shutdown_rx.changed() => {
+                shutdown_dhcp_session(&mut dhcp_session).await;
+                return Ok(connected);
+            },
             _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
         }
     }

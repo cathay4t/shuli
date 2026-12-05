@@ -2,24 +2,78 @@
 
 //! DHCP via mozim.
 //!
-//! When `ipv4.auto: true`, runs DHCPv4 to acquire a lease and
-//! applies it (address, gateway, DNS).  When `ipv6.auto: true`,
-//! enables kernel Router Advertisement (accept_ra=2) so the
-//! kernel handles SLAAC; DHCPv6 is run on a best-effort basis.
+//! When `ipv4.auto: true`, runs DHCPv4 to acquire a lease and applies
+//! address, routes, and DNS. The client stays alive to renew at T1,
+//! rebind at T2, and release the lease during cleanup. When
+//! `ipv6.auto: true`, enables kernel Router Advertisement (accept_ra=2)
+//! so the kernel handles SLAAC.
 
 use std::net::{IpAddr, Ipv4Addr};
 
 use mozim::{DhcpV4Client, DhcpV4Config, DhcpV4Lease, DhcpV4State};
 use shuli_core::{ErrorKind, WifiError};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 
 use crate::{config::DnsConfig, ip::IpResource};
 
 const DHCP_TIMEOUT_SEC: u32 = 30;
 
-/// Run DHCPv4 and apply the lease.  Returns the DNS config derived
-/// from the lease (if any).
+/// Update sent from the DHCP renewal task to the daemon event loop.
+#[derive(Debug)]
+pub(crate) enum DhcpUpdate {
+    Lease {
+        interface: String,
+        ssid: String,
+        dns: Option<DnsConfig>,
+    },
+    Failed {
+        interface: String,
+        ssid: String,
+        error: WifiError,
+    },
+}
+
+/// A running DHCPv4 lease session.
+pub(crate) struct DhcpV4Session {
+    cancel: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl DhcpV4Session {
+    pub(crate) async fn shutdown(mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+        if let Some(task) = self.task.take()
+            && let Err(error) = task.await
+        {
+            log::warn!("DHCPv4 session task failed: {error}");
+        }
+    }
+}
+
+impl Drop for DhcpV4Session {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+    }
+}
+
+pub(crate) struct DhcpV4Result {
+    pub dns: Option<DnsConfig>,
+    pub session: DhcpV4Session,
+}
+
+/// Acquire the first lease, apply it, and keep a task alive for renewal
+/// and release.
 pub(crate) async fn run_dhcpv4(
     iface_name: &str,
+    ssid: &str,
+    updates: mpsc::UnboundedSender<DhcpUpdate>,
 ) -> Result<DhcpV4Result, WifiError> {
     log::info!("Starting DHCPv4 on {iface_name}");
 
@@ -57,20 +111,171 @@ pub(crate) async fn run_dhcpv4(
     };
 
     let resources = apply_dhcpv4_lease(iface_name, &lease).await?;
+    let dns = lease_dns(&lease);
+    send_lease_update(&updates, iface_name, ssid, &dns);
 
-    // Build DNS config from the lease.
-    let dns = lease.dns_srvs.as_ref().map(|dns_srvs| DnsConfig {
-        nameservers: dns_srvs.iter().map(|ip| ip.to_string()).collect(),
-        ..Default::default()
-    });
-
-    Ok(DhcpV4Result { dns, resources })
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let interface = iface_name.to_string();
+    let ssid = ssid.to_string();
+    let task = tokio::spawn(run_lease_session(
+        dhcp_client,
+        interface,
+        ssid,
+        lease,
+        resources,
+        cancel_rx,
+        updates,
+    ));
+    Ok(DhcpV4Result {
+        dns,
+        session: DhcpV4Session {
+            cancel: Some(cancel_tx),
+            task: Some(task),
+        },
+    })
 }
 
-#[derive(Debug)]
-pub(crate) struct DhcpV4Result {
-    pub dns: Option<DnsConfig>,
-    pub resources: Vec<IpResource>,
+async fn run_lease_session(
+    mut client: DhcpV4Client,
+    interface: String,
+    ssid: String,
+    mut lease: DhcpV4Lease,
+    mut resources: Vec<IpResource>,
+    mut cancel: oneshot::Receiver<()>,
+    updates: mpsc::UnboundedSender<DhcpUpdate>,
+) {
+    let mut plan = DhcpResourcePlan::from(&lease);
+    loop {
+        tokio::select! {
+            _ = &mut cancel => {
+                log::info!("Releasing DHCPv4 lease on {interface}");
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    client.release(&lease),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => log::debug!(
+                        "DHCPv4 release on {interface} failed: {error}"
+                    ),
+                    Err(_) => log::warn!(
+                        "DHCPv4 release on {interface} timed out"
+                    ),
+                }
+                break;
+            }
+            state = client.run() => match state {
+                Ok(DhcpV4State::Done(new_lease)) => {
+                    let new_lease = *new_lease;
+                    let new_plan = DhcpResourcePlan::from(&new_lease);
+                    if new_plan != plan {
+                        match apply_dhcpv4_lease(&interface, &new_lease).await {
+                            Ok(new_resources) => {
+                                crate::ip::remove_ip_resources(&resources)
+                                    .await;
+                                resources = new_resources;
+                                plan = new_plan;
+                            }
+                            Err(error) => {
+                                log::warn!(
+                                    "DHCPv4 lease update on {interface} \
+                                     failed: {error}"
+                                );
+                                send_failure(
+                                    &updates,
+                                    &interface,
+                                    &ssid,
+                                    error,
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    let dns = lease_dns(&new_lease);
+                    send_lease_update(&updates, &interface, &ssid, &dns);
+                    lease = new_lease;
+                }
+                Ok(state) => {
+                    if let Some(message) = renewal_stage(&state) {
+                        log::info!("DHCPv4 {message} on {interface}");
+                    } else {
+                        log::debug!("DHCPv4 state on {interface}: {state:?}");
+                    }
+                }
+                Err(error) => {
+                    let error = WifiError::new(
+                        ErrorKind::ConnectFailed,
+                        format!("DHCPv4 failed on {interface}: {error}"),
+                    );
+                    log::warn!("{error}");
+                    send_failure(&updates, &interface, &ssid, error);
+                    break;
+                }
+            }
+        }
+    }
+    crate::ip::remove_ip_resources(&resources).await;
+}
+
+/// Human-readable renewal phase used for logs and tests. `None` means
+/// the state is transient and carries no T1/T2 meaning.
+fn renewal_stage(state: &DhcpV4State) -> Option<&'static str> {
+    match state {
+        DhcpV4State::Renewing => Some("T1 expired, renewing lease"),
+        DhcpV4State::Rebinding => Some("T2 expired, rebinding lease"),
+        _ => None,
+    }
+}
+
+fn send_lease_update(
+    updates: &mpsc::UnboundedSender<DhcpUpdate>,
+    interface: &str,
+    ssid: &str,
+    dns: &Option<DnsConfig>,
+) {
+    let _ = updates.send(DhcpUpdate::Lease {
+        interface: interface.to_string(),
+        ssid: ssid.to_string(),
+        dns: dns.clone(),
+    });
+}
+
+fn send_failure(
+    updates: &mpsc::UnboundedSender<DhcpUpdate>,
+    interface: &str,
+    ssid: &str,
+    error: WifiError,
+) {
+    let _ = updates.send(DhcpUpdate::Failed {
+        interface: interface.to_string(),
+        ssid: ssid.to_string(),
+        error,
+    });
+}
+
+fn lease_dns(lease: &DhcpV4Lease) -> Option<DnsConfig> {
+    lease.dns_srvs.as_ref().map(|dns_srvs| DnsConfig {
+        nameservers: dns_srvs.iter().map(|ip| ip.to_string()).collect(),
+        ..Default::default()
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DhcpResourcePlan {
+    address: Ipv4Addr,
+    prefix_length: u8,
+    routes: Vec<(Ipv4Addr, u8, Ipv4Addr)>,
+}
+
+impl From<&DhcpV4Lease> for DhcpResourcePlan {
+    fn from(lease: &DhcpV4Lease) -> Self {
+        Self {
+            address: lease.yiaddr,
+            prefix_length: lease.prefix_length(),
+            routes: dhcp_routes(lease),
+        }
+    }
 }
 
 async fn apply_dhcpv4_lease(
@@ -123,18 +328,16 @@ async fn apply_dhcpv4_lease(
             {
                 resources.push(route);
             }
-        } else {
-            if let Some(route) = crate::ip::add_route(
-                &handle,
-                if_index,
-                destination,
-                prefix_length,
-                gateway,
-            )
-            .await?
-            {
-                resources.push(route);
-            }
+        } else if let Some(route) = crate::ip::add_route(
+            &handle,
+            if_index,
+            destination,
+            prefix_length,
+            gateway,
+        )
+        .await?
+        {
+            resources.push(route);
         }
     }
 

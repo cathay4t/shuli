@@ -302,6 +302,22 @@ impl WifiReconciler {
         }
     }
 
+    /// A live DHCP session failed after its lease was applied. Drop the
+    /// application record so the retry path can configure the network
+    /// again.
+    pub(crate) fn dhcp_failed(
+        &mut self,
+        interface: &str,
+        ssid: &str,
+        error: &shuli_core::WifiError,
+        now: Instant,
+    ) {
+        if self.applied_ssid(interface) == Some(ssid) {
+            self.applied_ifaces.remove(interface);
+        }
+        self.ip_result(interface, ssid, Err(error), now);
+    }
+
     /// Return configuration work whose retry deadline has elapsed.
     pub(crate) fn due_retries(
         &mut self,

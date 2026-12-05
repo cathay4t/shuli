@@ -276,6 +276,34 @@ fn ip_success_cancels_a_pending_retry() {
 }
 
 #[test]
+fn dhcp_failure_clears_applied_state_and_schedules_retry() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    let now = Instant::now();
+    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), now);
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+
+    reconciler.dhcp_failed("wlan0", "Home", &error, now);
+    assert_eq!(reconciler.applied_ssid("wlan0"), None);
+    assert_eq!(
+        reconciler.retry_deadline("wlan0"),
+        Some(now + IP_RETRY_INITIAL)
+    );
+    assert_eq!(
+        reconciler.due_retries(&groups, now + IP_RETRY_INITIAL),
+        vec![apply_action("Home", NetworkSettings::default())]
+    );
+
+    // A late failure from a network that is no longer current cannot
+    // schedule work for the new SSID.
+    reconciler.ip_result("wlan0", "Office", Ok(()), now);
+    reconciler.dhcp_failed("wlan0", "Home", &error, now);
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Office"));
+}
+
+#[test]
 fn retries_are_independent_per_interface() {
     let groups = vec![
         ("wlan0".to_string(), vec![entry("Home")]),
