@@ -48,13 +48,14 @@ use crate::{
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, EapolPacketType, RawEapol},
-    ies, nl,
+    ies, mlme, nl,
     phy::{self, PhyIes},
     pmksa, wpa,
 };
 
 const AID_MAX: u16 = 2007;
 const NL80211_ATTR_AP_ISOLATE: u16 = 96;
+const MAX_CONTROL_LINE: usize = 4096;
 
 const FRAME_TYPE_MGMT: u16 = 0x0000;
 const STYPE_ASSOC_REQ: u16 = 0x0000;
@@ -218,17 +219,12 @@ struct BssRuntime {
 
 impl BssRuntime {
     fn aid(&mut self) -> u16 {
-        let mut aid = self.next_aid;
-        loop {
-            if aid > AID_MAX {
-                aid = 1;
-            }
-            if !self.stations.values().any(|s| s.aid == aid) {
-                self.next_aid = aid + 1;
-                return aid;
-            }
-            aid += 1;
-        }
+        let mut next_aid = self.next_aid;
+        let aid = mlme::allocate_aid(&mut next_aid, AID_MAX, |aid| {
+            self.stations.values().any(|station| station.aid == aid)
+        });
+        self.next_aid = next_aid;
+        aid
     }
 
     fn target_matches(&self, target: &str) -> bool {
@@ -1491,55 +1487,59 @@ impl ApDaemon {
         sta: [u8; 6],
         raw: &[u8],
     ) -> Result<(), WifiError> {
-        if raw.len() < 30 {
+        let Some(request) = mlme::AuthRequest::parse(raw) else {
             return Ok(());
-        }
-        let algorithm = u16::from_le_bytes([raw[24], raw[25]]);
-        let transaction = u16::from_le_bytes([raw[26], raw[27]]);
-        let status = u16::from_le_bytes([raw[28], raw[29]]);
-        let payload = raw[30..].to_vec();
-        if !self.bss[index].acl.allows(sta) {
-            self.bss[index].acl_rejections += 1;
-            log::warn!(
-                "{}: rejecting authentication from {}: MAC policy",
-                self.bss[index].iface,
-                format_mac(sta)
-            );
-            return self
-                .send_auth_response_alg(
-                    index,
-                    sta,
-                    algorithm,
-                    transaction,
-                    1,
-                    &[],
-                )
-                .await;
-        }
-        let capacity_available = association_capacity_available(
+        };
+        let algorithm = request.algorithm;
+        let transaction = request.transaction;
+        let status = request.status;
+        let payload = request.payload.to_vec();
+        match mlme::admission(
+            self.bss[index].acl.allows(sta),
             self.bss[index].stations.len(),
             self.bss[index].stations.contains_key(&sta),
             self.bss[index].config.max_num_sta,
-        );
-        if !capacity_available {
-            self.bss[index].max_num_sta_rejections += 1;
-            log::warn!(
-                "{}: rejecting authentication from {}: {} stations, status={}",
-                self.bss[index].iface,
-                format_mac(sta),
-                self.bss[index].stations.len(),
-                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA
-            );
-            return self
-                .send_auth_response_alg(
-                    index,
-                    sta,
-                    algorithm,
-                    transaction,
-                    WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
-                    &[],
-                )
-                .await;
+        ) {
+            Ok(()) => {}
+            Err(mlme::AdmissionReject::Acl) => {
+                self.bss[index].acl_rejections += 1;
+                log::warn!(
+                    "{}: rejecting authentication from {}: MAC policy",
+                    self.bss[index].iface,
+                    format_mac(sta)
+                );
+                return self
+                    .send_auth_response_alg(
+                        index,
+                        sta,
+                        algorithm,
+                        transaction,
+                        1,
+                        &[],
+                    )
+                    .await;
+            }
+            Err(mlme::AdmissionReject::Capacity) => {
+                self.bss[index].max_num_sta_rejections += 1;
+                log::warn!(
+                    "{}: rejecting authentication from {}: {} stations, \
+                     status={}",
+                    self.bss[index].iface,
+                    format_mac(sta),
+                    self.bss[index].stations.len(),
+                    WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA
+                );
+                return self
+                    .send_auth_response_alg(
+                        index,
+                        sta,
+                        algorithm,
+                        transaction,
+                        WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
+                        &[],
+                    )
+                    .await;
+            }
         }
         log::debug!(
             "auth from {}: alg={algorithm} txn={transaction} status={status} \
@@ -1782,12 +1782,7 @@ impl ApDaemon {
         payload: &[u8],
     ) -> Result<(), WifiError> {
         let security = self.bss[index].config.security.clone();
-        let allowed = match security.sae_pwe {
-            crate::config::SaePwe::H2e => h2e,
-            crate::config::SaePwe::Hnp => !h2e,
-            crate::config::SaePwe::Auto => true,
-        };
-        if !allowed {
+        if !mlme::sae_pwe_allowed(security.sae_pwe, h2e) {
             log::warn!(
                 "SAE commit from {}: H2E={h2e} not allowed by {:?}",
                 format_mac(sta),
@@ -1804,7 +1799,7 @@ impl ApDaemon {
             return self.send_auth_response(index, sta, 1, 1, &[]).await;
         }
         let group = u16::from_le_bytes([payload[0], payload[1]]);
-        if !security.sae_groups.contains(&group) {
+        if !mlme::sae_group_allowed(&security.sae_groups, group) {
             log::warn!(
                 "SAE commit from {} selects group {group}, configured groups \
                  are {:?}",
@@ -1962,17 +1957,12 @@ impl ApDaemon {
         raw: &[u8],
     ) -> Result<(), WifiError> {
         let reassoc = subtype == STYPE_REASSOC_REQ;
-        let fixed_len = if reassoc { 10 } else { 4 };
-        if raw.len() < 24 + fixed_len {
+        let Some(request) = mlme::AssocRequest::parse(raw, reassoc) else {
             return Ok(());
-        }
-        let cap_offset = if reassoc { 24 + 6 } else { 24 };
-        let listen_offset = cap_offset + 2;
-        let capability =
-            u16::from_le_bytes([raw[cap_offset], raw[cap_offset + 1]]);
-        let listen_interval =
-            u16::from_le_bytes([raw[listen_offset], raw[listen_offset + 1]]);
-        let assoc_ies = &raw[24 + fixed_len..];
+        };
+        let capability = request.capability;
+        let listen_interval = request.listen_interval;
+        let assoc_ies = request.ies;
         let station_phy = station_phy_capabilities(
             self.bss[index].config.wmm_enabled,
             assoc_ies,
@@ -1982,72 +1972,52 @@ impl ApDaemon {
         } else {
             STYPE_ASSOC_RESP
         };
-        if listen_interval > self.bss[index].config.max_listen_interval {
+        let policy = mlme::AssocPolicy {
+            acl_allowed: self.bss[index].acl.allows(sta),
+            station_count: self.bss[index].stations.len(),
+            station_present: self.bss[index].stations.contains_key(&sta),
+            max_num_sta: self.bss[index].config.max_num_sta,
+            max_listen_interval: self.bss[index].config.max_listen_interval,
+            require_ht: self.bss[index].require_ht,
+            require_vht: self.bss[index].require_vht,
+            require_he: self.bss[index].require_he,
+            require_eht: self.bss[index].require_eht,
+        };
+        if let Err(reject) = mlme::check_assoc(policy, &request, &station_phy) {
+            let (status, reason) = match reject {
+                mlme::AssocReject::ListenInterval => (
+                    WLAN_STATUS_ASSOC_DENIED_LISTEN_INT_TOO_LARGE,
+                    format!(
+                        "listen interval {listen_interval} > {}",
+                        policy.max_listen_interval
+                    ),
+                ),
+                mlme::AssocReject::Ht => {
+                    (WLAN_STATUS_ASSOC_DENIED_NO_HT, "HT is required".into())
+                }
+                mlme::AssocReject::Vht => {
+                    (WLAN_STATUS_ASSOC_DENIED_NO_VHT, "VHT is required".into())
+                }
+                mlme::AssocReject::He => {
+                    (WLAN_STATUS_ASSOC_DENIED_NO_HE, "HE is required".into())
+                }
+                mlme::AssocReject::Eht => {
+                    (WLAN_STATUS_ASSOC_DENIED_NO_EHT, "EHT is required".into())
+                }
+                mlme::AssocReject::Acl => {
+                    self.bss[index].acl_rejections += 1;
+                    (1, "MAC policy".into())
+                }
+                mlme::AssocReject::Capacity => {
+                    self.bss[index].max_num_sta_rejections += 1;
+                    (
+                        WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
+                        format!("{} stations", policy.station_count),
+                    )
+                }
+            };
             log::warn!(
-                "{}: rejecting association from {}: listen interval {} > {} \
-                 (status={WLAN_STATUS_ASSOC_DENIED_LISTEN_INT_TOO_LARGE})",
-                self.bss[index].iface,
-                format_mac(sta),
-                listen_interval,
-                self.bss[index].config.max_listen_interval
-            );
-            let bss = &self.bss[index];
-            send_assoc_response(
-                &mut self.handle,
-                bss,
-                sta,
-                resp_subtype,
-                capability,
-                0,
-                WLAN_STATUS_ASSOC_DENIED_LISTEN_INT_TOO_LARGE,
-                &[],
-            )
-            .await?;
-            return Ok(());
-        }
-        if self.bss[index].require_ht && station_phy.ht.is_none() {
-            log::warn!(
-                "{}: rejecting association from {}: HT is required",
-                self.bss[index].iface,
-                format_mac(sta)
-            );
-            let bss = &self.bss[index];
-            send_assoc_response(
-                &mut self.handle,
-                bss,
-                sta,
-                resp_subtype,
-                capability,
-                0,
-                WLAN_STATUS_ASSOC_DENIED_NO_HT,
-                &[],
-            )
-            .await?;
-            return Ok(());
-        }
-        if self.bss[index].require_vht && station_phy.vht.is_none() {
-            log::warn!(
-                "{}: rejecting association from {}: VHT is required",
-                self.bss[index].iface,
-                format_mac(sta)
-            );
-            let bss = &self.bss[index];
-            send_assoc_response(
-                &mut self.handle,
-                bss,
-                sta,
-                resp_subtype,
-                capability,
-                0,
-                WLAN_STATUS_ASSOC_DENIED_NO_VHT,
-                &[],
-            )
-            .await?;
-            return Ok(());
-        }
-        if self.bss[index].require_he && station_phy.he.is_none() {
-            log::warn!(
-                "{}: rejecting association from {}: HE is required",
+                "{}: rejecting association from {}: {reason} (status={status})",
                 self.bss[index].iface,
                 format_mac(sta)
             );
@@ -2059,76 +2029,7 @@ impl ApDaemon {
                 resp_subtype,
                 capability,
                 0,
-                WLAN_STATUS_ASSOC_DENIED_NO_HE,
-                &[],
-            )
-            .await?;
-            return Ok(());
-        }
-        if self.bss[index].require_eht && station_phy.eht.is_none() {
-            log::warn!(
-                "{}: rejecting association from {}: EHT is required",
-                self.bss[index].iface,
-                format_mac(sta)
-            );
-            let bss = &self.bss[index];
-            send_assoc_response(
-                &mut self.handle,
-                bss,
-                sta,
-                resp_subtype,
-                capability,
-                0,
-                WLAN_STATUS_ASSOC_DENIED_NO_EHT,
-                &[],
-            )
-            .await?;
-            return Ok(());
-        }
-        if !self.bss[index].acl.allows(sta) {
-            self.bss[index].acl_rejections += 1;
-            log::warn!(
-                "{}: rejecting association from {}: MAC policy",
-                self.bss[index].iface,
-                format_mac(sta)
-            );
-            let bss = &self.bss[index];
-            send_assoc_response(
-                &mut self.handle,
-                bss,
-                sta,
-                resp_subtype,
-                capability,
-                0,
-                1,
-                &[],
-            )
-            .await?;
-            return Ok(());
-        }
-        let capacity_available = association_capacity_available(
-            self.bss[index].stations.len(),
-            self.bss[index].stations.contains_key(&sta),
-            self.bss[index].config.max_num_sta,
-        );
-        if !capacity_available {
-            self.bss[index].max_num_sta_rejections += 1;
-            log::warn!(
-                "{}: rejecting association from {}: {} stations, status={}",
-                self.bss[index].iface,
-                format_mac(sta),
-                self.bss[index].stations.len(),
-                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA
-            );
-            let bss = &self.bss[index];
-            send_assoc_response(
-                &mut self.handle,
-                bss,
-                sta,
-                resp_subtype,
-                capability,
-                0,
-                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
+                status,
                 &[],
             )
             .await?;
@@ -2622,6 +2523,24 @@ impl ApDaemon {
                 .send_ft_reassoc_failure(index, sta, capability, aid)
                 .await;
         };
+        if !mlme::ft_mdie_matches(&mdie, session.mdid) {
+            log::warn!(
+                "FT reassoc from {}: mobility domain mismatch",
+                format_mac(sta)
+            );
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        }
+        if !mlme::ft_key_holders_match(&ftie, bssid, &session.r0kh_id) {
+            log::warn!(
+                "FT reassoc from {}: invalid key holder",
+                format_mac(sta)
+            );
+            return self
+                .send_ft_reassoc_failure(index, sta, capability, aid)
+                .await;
+        }
         let mut ftie_zmic = ftie_elem.clone();
         if ftie_zmic.len() >= 4 + 16 {
             ftie_zmic[4..20].fill(0);
@@ -3552,7 +3471,10 @@ impl ApDaemon {
                         kernel.insert(mac);
                         if let Some((_, inactive_ms)) =
                             station_inactive_time(&msg.payload)
-                            && inactive_ms >= u32::from(timeout_secs) * 1000
+                            && mlme::inactivity_expired(
+                                inactive_ms,
+                                timeout_secs,
+                            )
                         {
                             expired.push(mac);
                         }
@@ -4392,14 +4314,6 @@ fn should_answer_probe(bss: &BssConfig, requested_ssid: &[u8]) -> bool {
     }
 }
 
-fn association_capacity_available(
-    station_count: usize,
-    station_already_associated: bool,
-    max_num_sta: u16,
-) -> bool {
-    station_already_associated || station_count < usize::from(max_num_sta)
-}
-
 fn station_phy_capabilities(
     wmm_enabled: bool,
     assoc_ies: &[u8],
@@ -4579,14 +4493,23 @@ async fn handle_control_client(
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|e| WifiError::new(ErrorKind::Io, e.to_string()))?;
-        if n == 0 {
-            return Ok(());
-        }
+        let line = match read_control_line(&mut reader).await? {
+            None => return Ok(()),
+            Some(Ok(line)) => line,
+            Some(Err(ControlLineError::TooLong)) => {
+                write_response(&mut write, &err("control command too long"))
+                    .await?;
+                return Ok(());
+            }
+            Some(Err(ControlLineError::InvalidUtf8)) => {
+                write_response(
+                    &mut write,
+                    &err("control command is not valid UTF-8"),
+                )
+                .await?;
+                return Ok(());
+            }
+        };
         let request = match ApControlRequest::parse(&line) {
             Ok(request) => request,
             Err(e) => {
@@ -4606,6 +4529,54 @@ async fn handle_control_client(
             .unwrap_or_else(|_| err("daemon did not answer"));
         write_response(&mut write, &response).await?;
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlLineError {
+    TooLong,
+    InvalidUtf8,
+}
+
+/// Read one bounded, UTF-8 control line without retaining the newline.
+async fn read_control_line(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+) -> Result<Option<Result<String, ControlLineError>>, WifiError> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| WifiError::new(ErrorKind::Io, e.to_string()))?;
+        if available.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(finish_control_line(&mut line)));
+        }
+        if let Some(newline) = available.iter().position(|byte| *byte == b'\n')
+        {
+            if line.len() + newline > MAX_CONTROL_LINE {
+                return Ok(Some(Err(ControlLineError::TooLong)));
+            }
+            line.extend_from_slice(&available[..newline]);
+            reader.consume(newline + 1);
+            return Ok(Some(finish_control_line(&mut line)));
+        }
+        if line.len() + available.len() > MAX_CONTROL_LINE {
+            return Ok(Some(Err(ControlLineError::TooLong)));
+        }
+        let len = available.len();
+        line.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+fn finish_control_line(line: &mut Vec<u8>) -> Result<String, ControlLineError> {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    String::from_utf8(std::mem::take(line))
+        .map_err(|_| ControlLineError::InvalidUtf8)
 }
 
 async fn write_response(

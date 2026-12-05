@@ -12,6 +12,7 @@ mod config;
 mod control;
 mod eapol;
 mod ies;
+mod mlme;
 mod nl;
 mod phy;
 mod pmksa;
