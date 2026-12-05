@@ -3,16 +3,74 @@
 //! Raw `AF_PACKET`/`ETH_P_PAE` transport for AP-side EAPOL frames.
 
 use std::{
-    io, mem,
+    fmt, io, mem,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     sync::Arc,
 };
 
-use shuli_core::{ErrorKind, WifiError};
+use shuli_core::{ErrorKind, WifiError, eap::EapPacket};
 use tokio::{io::unix::AsyncFd, sync::mpsc::UnboundedSender, task::JoinHandle};
 
 const ETH_P_PAE: u16 = 0x888E;
 const ETH_ALEN: usize = 6;
+const EAPOL_HEADER_LEN: usize = 4;
+const EAPOL_VERSION_MIN: u8 = 1;
+const EAPOL_VERSION_MAX: u8 = 3;
+const EAPOL_TYPE_EAP: u8 = 0;
+const EAPOL_TYPE_KEY: u8 = 3;
+pub(crate) const MAX_EAPOL_FRAME_LEN: usize = 4096;
+
+/// EAPOL packet types used by the AP control port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EapolPacketType {
+    Eap,
+    Key,
+}
+
+/// A validated EAPOL PDU. The EAPOL length field bounds `body`; any
+/// Ethernet padding after it is intentionally ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EapolPdu<'a> {
+    pub(crate) version: u8,
+    pub(crate) packet_type: EapolPacketType,
+    pub(crate) body: &'a [u8],
+}
+
+/// Why an EAPOL frame was rejected before reaching an authenticator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EapolError {
+    TooShort(usize),
+    UnsupportedVersion(u8),
+    UnsupportedPacketType(u8),
+    Oversized(usize),
+    Truncated { declared: usize, actual: usize },
+    MalformedEap,
+}
+
+impl fmt::Display for EapolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooShort(len) => {
+                write!(f, "EAPOL frame too short ({len} bytes)")
+            }
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported EAPOL version {version}")
+            }
+            Self::UnsupportedPacketType(packet_type) => {
+                write!(f, "unsupported EAPOL packet type {packet_type}")
+            }
+            Self::Oversized(len) => {
+                write!(f, "EAPOL frame length {len} exceeds limit")
+            }
+            Self::Truncated { declared, actual } => write!(
+                f,
+                "truncated EAPOL frame: declared {declared} bytes, got \
+                 {actual}"
+            ),
+            Self::MalformedEap => f.write_str("malformed EAP packet"),
+        }
+    }
+}
 
 /// One EAPOL frame received on an AP interface.
 #[derive(Debug, Clone)]
@@ -20,6 +78,50 @@ pub(crate) struct EapolFrame {
     pub(crate) if_index: u32,
     pub(crate) src: [u8; ETH_ALEN],
     pub(crate) payload: Vec<u8>,
+}
+
+/// Parse and validate the EAPOL header and declared body length.
+pub(crate) fn parse_pdu(pdu: &[u8]) -> Result<EapolPdu<'_>, EapolError> {
+    if pdu.len() < EAPOL_HEADER_LEN {
+        return Err(EapolError::TooShort(pdu.len()));
+    }
+    let version = pdu[0];
+    if !(EAPOL_VERSION_MIN..=EAPOL_VERSION_MAX).contains(&version) {
+        return Err(EapolError::UnsupportedVersion(version));
+    }
+    let packet_type = match pdu[1] {
+        EAPOL_TYPE_EAP => EapolPacketType::Eap,
+        EAPOL_TYPE_KEY => EapolPacketType::Key,
+        packet_type => {
+            return Err(EapolError::UnsupportedPacketType(packet_type));
+        }
+    };
+    let declared = usize::from(u16::from_be_bytes([pdu[2], pdu[3]]));
+    if declared > MAX_EAPOL_FRAME_LEN {
+        return Err(EapolError::Oversized(declared));
+    }
+    let actual = pdu.len() - EAPOL_HEADER_LEN;
+    if actual < declared {
+        return Err(EapolError::Truncated { declared, actual });
+    }
+    Ok(EapolPdu {
+        version,
+        packet_type,
+        body: &pdu[EAPOL_HEADER_LEN..EAPOL_HEADER_LEN + declared],
+    })
+}
+
+/// Parse an EAPOL type-0 frame and validate the enclosed EAP packet.
+pub(crate) fn parse_eap(pdu: &[u8]) -> Result<EapPacket, EapolError> {
+    let pdu = parse_pdu(pdu)?;
+    if pdu.packet_type != EapolPacketType::Eap {
+        return Err(EapolError::UnsupportedPacketType(EAPOL_TYPE_KEY));
+    }
+    EapPacket::parse(pdu.body).ok_or(EapolError::MalformedEap)
+}
+
+fn is_eapol_ethertype(protocol: u16) -> bool {
+    protocol == ETH_P_PAE.to_be()
 }
 
 /// Raw EAPOL socket bound to one AP interface.
@@ -158,7 +260,7 @@ fn recv_eapol(fd: RawFd) -> io::Result<Option<([u8; ETH_ALEN], Vec<u8>)>> {
             fd,
             buf.as_mut_ptr() as *mut libc::c_void,
             buf.len(),
-            0,
+            libc::MSG_TRUNC,
             &mut sll as *mut libc::sockaddr_ll as *mut libc::sockaddr,
             &mut addr_len,
         )
@@ -167,7 +269,12 @@ fn recv_eapol(fd: RawFd) -> io::Result<Option<([u8; ETH_ALEN], Vec<u8>)>> {
         return Err(io::Error::last_os_error());
     }
     let n = n as usize;
-    if n == 0 || sll.sll_protocol != ETH_P_PAE.to_be() {
+    if n == 0 || !is_eapol_ethertype(sll.sll_protocol) {
+        return Ok(None);
+    }
+    // MSG_TRUNC reports the real datagram length. Drop frames that did
+    // not fit instead of passing a silently truncated PDU upwards.
+    if n > buf.len() {
         return Ok(None);
     }
     if sll.sll_halen != ETH_ALEN as u8 {
@@ -181,3 +288,7 @@ fn recv_eapol(fd: RawFd) -> io::Result<Option<([u8; ETH_ALEN], Vec<u8>)>> {
 fn io_err(what: &str, e: io::Error) -> WifiError {
     WifiError::new(ErrorKind::Io, format!("{what}: {e}"))
 }
+
+#[cfg(test)]
+#[path = "unit_tests/eapol.rs"]
+mod unit_tests;
