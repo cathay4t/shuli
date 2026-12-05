@@ -271,6 +271,7 @@ rsn_pairwise=CCMP
 wpa_passphrase={scenario.password}
 ieee80211w={ieee80211w}
 mobility_domain=a1b2
+nas_identifier=shuli-interop
 """
         if scenario.security == "owe":
             return """wpa=2
