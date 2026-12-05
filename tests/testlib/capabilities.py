@@ -116,10 +116,10 @@ def require_first_wifi_interface(
 
 
 def userland_version(tool: str) -> tuple[int, int]:
-    rc, out, err = exec_cmd([tool, "-v"], check=False)
-    require(rc == 0, f"failed to query {tool} version: {err}")
-    match = re.search(r"\bv(\d+)\.(\d+)", out + err)
-    require(match is not None, f"cannot parse {tool} version: {out}{err}")
+    _, out, err = exec_cmd([tool, "-v"], check=False)
+    text = out + err
+    match = re.search(r"\bv(\d+)\.(\d+)", text)
+    require(match is not None, f"cannot parse {tool} version: {text}")
     return int(match.group(1)), int(match.group(2))
 
 

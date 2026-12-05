@@ -28,6 +28,142 @@ const CHARON_CANDIDATES: &[&str] = &[
 const SWANCTL_CANDIDATES: &[&str] = &["/usr/sbin/swanctl", "/usr/bin/swanctl"];
 const PSK: &str = "correct horse battery staple";
 
+const CAPTURE_PATH_PREFIX: &str = "shuli-test-ikev2";
+
+struct PacketCapture {
+    child: Option<Child>,
+    path: PathBuf,
+}
+
+impl PacketCapture {
+    fn start() -> Self {
+        let path = std::env::temp_dir()
+            .join(format!("{CAPTURE_PATH_PREFIX}-{}.pcap", std::process::id()));
+        let log = std::env::temp_dir()
+            .join(format!("{CAPTURE_PATH_PREFIX}-{}.log", std::process::id()));
+        let output = fs::File::create(&log).unwrap();
+        let stderr = output.try_clone().unwrap();
+        let child = Command::new("tcpdump")
+            .args([
+                "-i",
+                "lo",
+                "-U",
+                "-n",
+                "-s",
+                "0",
+                "-w",
+                path.to_str().unwrap(),
+                "udp port 500 or udp port 4500",
+            ])
+            .stdout(Stdio::from(output))
+            .stderr(Stdio::from(stderr))
+            .spawn()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "start tcpdump for the IKEv2 assertion: {error}; install \
+                     tcpdump"
+                )
+            });
+        std::thread::sleep(Duration::from_millis(200));
+        Self {
+            child: Some(child),
+            path,
+        }
+    }
+
+    fn stop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().ok().flatten().is_none()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    }
+}
+
+impl Drop for PacketCapture {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn assert_ikev2_packets(path: &Path) {
+    let data = fs::read(path).unwrap_or_else(|error| {
+        panic!("read IKEv2 capture {}: {error}", path.display())
+    });
+    assert!(data.len() >= 24, "IKEv2 capture is empty");
+    let magic = &data[..4];
+    let endian = match magic {
+        b"\xd4\xc3\xb2\xa1" | b"\x4d\x3c\xb2\xa1" => "<",
+        b"\xa1\xb2\xc3\xd4" | b"\xa1\xb2\x3c\x4d" => ">",
+        other => panic!("unsupported pcap magic {other:?}"),
+    };
+    let linktype = match endian {
+        "<" => u32::from_le_bytes(data[20..24].try_into().unwrap()),
+        _ => u32::from_be_bytes(data[20..24].try_into().unwrap()),
+    };
+    assert_eq!(linktype, 1, "expected Ethernet pcap for loopback");
+    let mut offset = 24;
+    let mut ikev2 = 0;
+    while offset + 16 <= data.len() {
+        let included = match endian {
+            "<" => u32::from_le_bytes(
+                data[offset + 8..offset + 12].try_into().unwrap(),
+            ),
+            _ => u32::from_be_bytes(
+                data[offset + 8..offset + 12].try_into().unwrap(),
+            ),
+        } as usize;
+        offset += 16;
+        let end = offset + included;
+        if end > data.len() {
+            break;
+        }
+        let frame = &data[offset..end];
+        offset = end;
+        if frame.len() < 14 + 20 + 8 || frame[12..14] != [0x08, 0x00] {
+            continue;
+        }
+        let ip = &frame[14..];
+        if ip[0] >> 4 != 4 || ip[9] != 17 {
+            continue;
+        }
+        let ihl = usize::from(ip[0] & 0x0f) * 4;
+        if ip.len() < ihl + 8 {
+            continue;
+        }
+        let src_port = u16::from_be_bytes(ip[ihl..ihl + 2].try_into().unwrap());
+        let dst_port =
+            u16::from_be_bytes(ip[ihl + 2..ihl + 4].try_into().unwrap());
+        if !matches!(src_port, 500 | 4500) && !matches!(dst_port, 500 | 4500) {
+            continue;
+        }
+        let payload = &ip[ihl + 8..];
+        if payload.len() >= 28
+            && payload[17] >> 4 == 2
+            && u32::from_be_bytes(payload[24..28].try_into().unwrap()) as usize
+                == payload.len()
+        {
+            ikev2 += 1;
+        }
+    }
+    assert!(
+        ikev2 > 0,
+        "capture {} has no valid IKEv2 message",
+        path.display()
+    );
+}
+
 fn executable(candidates: &[&str], name: &str) -> String {
     candidates
         .iter()
@@ -241,6 +377,7 @@ fn config() -> IpsecConfig {
 #[tokio::test]
 async fn psk_child_sa_against_strongswan() {
     let _swan = StrongSwan::start();
+    let mut capture = PacketCapture::start();
     let mut client = crate::IpsecClient::init(vec![config()]).await.unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut ready = None;
@@ -296,6 +433,8 @@ async fn psk_child_sa_against_strongswan() {
     );
 
     client.shutdown().await;
+    capture.stop();
+    assert_ikev2_packets(&capture.path);
     let deadline = Instant::now() + Duration::from_secs(5);
     let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
     loop {

@@ -224,7 +224,7 @@ jobs:
       - name: Install IPsec test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y iproute2 strongswan
+          sudo apt-get install -y iproute2 strongswan tcpdump
           sudo systemctl stop strongswan 2>/dev/null || true
           sudo rm -f /var/run/charon.vici
 
