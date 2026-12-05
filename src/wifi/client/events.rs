@@ -57,6 +57,38 @@ pub(crate) struct DisconnectInfo {
     pub(crate) from_ap: Option<bool>,
 }
 
+/// What a `PORT_AUTHORIZED` event means for the current interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortAuthorizedAction {
+    /// FullMAC firmware owns authorization; userspace has no offload
+    /// request to complete.
+    IgnoreFullMac,
+    /// Mark the userspace 4-way association ready.
+    MarkConnected,
+    /// A delayed event from an earlier association.
+    IgnoreStale,
+}
+
+fn port_authorized_action(
+    mlme: MlmeMode,
+    state: WifiState,
+) -> PortAuthorizedAction {
+    if mlme == MlmeMode::FullMac {
+        PortAuthorizedAction::IgnoreFullMac
+    } else if port_authorized_applies(state) {
+        PortAuthorizedAction::MarkConnected
+    } else {
+        PortAuthorizedAction::IgnoreStale
+    }
+}
+
+/// FullMAC firmware handles roaming internally. Without a userspace
+/// reassociation userspace key/BSSID state would describe the old AP, so
+/// the link must be rebuilt.
+fn firmware_roam_requires_reconnect(mlme: MlmeMode) -> bool {
+    mlme == MlmeMode::FullMac
+}
+
 /// The reasons an AP uses when it dropped a station it considers stale
 /// but would accept back, matching wpa_supplicant's
 /// `disconnect_reason_recoverable()`: reason 4 (disassoc due to
@@ -260,6 +292,60 @@ fn association_rejection_error(status: Ieee80211StatusCode) -> WifiError {
     )
 }
 
+pub(crate) fn disconnect_info_from_message(
+    msg: &Nl80211EventMsg,
+    local_mac: [u8; ETH_ALEN],
+) -> DisconnectInfo {
+    let NetlinkPayload::InnerMessage(raw) = &msg.payload else {
+        return DisconnectInfo::default();
+    };
+    match Nl80211Command::from(raw.header.cmd) {
+        Nl80211Command::Disconnect => {
+            let Ok(genl) = raw.parse_into_genlmsg::<Nl80211Message>() else {
+                return DisconnectInfo::default();
+            };
+            let from_ap = genl.payload.attributes.iter().any(|attr| {
+                matches!(
+                    attr,
+                    Nl80211Attr::Other(nla)
+                        if nla.kind() == NL80211_ATTR_DISCONNECTED_BY_AP
+                )
+            });
+            DisconnectInfo {
+                reason: None,
+                from_ap: Some(from_ap),
+            }
+        }
+        Nl80211Command::Deauthenticate
+        | Nl80211Command::Disassociate
+        | Nl80211Command::UnprotDeauthenticate
+        | Nl80211Command::UnprotDisassociate => {
+            let Ok(genl) = raw.parse_into_genlmsg::<Nl80211Message>() else {
+                return DisconnectInfo::default();
+            };
+            let Some(frame) =
+                genl.payload.attributes.iter().find_map(|attr| match attr {
+                    Nl80211Attr::Frame(frame) => Some(frame.as_slice()),
+                    _ => None,
+                })
+            else {
+                return DisconnectInfo::default();
+            };
+            // 802.11 management header: SA at offset 10; deauth and
+            // disassoc frames carry their reason code at offset 24.
+            let from_ap =
+                (frame.len() >= 16).then(|| frame[10..16] != local_mac);
+            let reason = (frame.len() >= 26).then(|| {
+                Ieee80211ReasonCode::from(u16::from_le_bytes([
+                    frame[24], frame[25],
+                ]))
+            });
+            DisconnectInfo { reason, from_ap }
+        }
+        _ => DisconnectInfo::default(),
+    }
+}
+
 impl WifiIface {
     /// Handle an association rejection. Transient statuses retry the
     /// same BSS instead of blacklisting it: an MFP SA Query answer
@@ -304,58 +390,7 @@ impl WifiIface {
         &self,
         msg: &Nl80211EventMsg,
     ) -> DisconnectInfo {
-        let NetlinkPayload::InnerMessage(raw) = &msg.payload else {
-            return DisconnectInfo::default();
-        };
-        match Nl80211Command::from(raw.header.cmd) {
-            Nl80211Command::Disconnect => {
-                let Ok(genl) = raw.parse_into_genlmsg::<Nl80211Message>()
-                else {
-                    return DisconnectInfo::default();
-                };
-                let from_ap = genl.payload.attributes.iter().any(|attr| {
-                    matches!(
-                        attr,
-                        Nl80211Attr::Other(nla)
-                            if nla.kind()
-                                == NL80211_ATTR_DISCONNECTED_BY_AP
-                    )
-                });
-                DisconnectInfo {
-                    reason: None,
-                    from_ap: Some(from_ap),
-                }
-            }
-            Nl80211Command::Deauthenticate
-            | Nl80211Command::Disassociate
-            | Nl80211Command::UnprotDeauthenticate
-            | Nl80211Command::UnprotDisassociate => {
-                let Ok(genl) = raw.parse_into_genlmsg::<Nl80211Message>()
-                else {
-                    return DisconnectInfo::default();
-                };
-                let Some(frame) = genl.payload.attributes.iter().find_map(
-                    |attr| match attr {
-                        Nl80211Attr::Frame(frame) => Some(frame.as_slice()),
-                        _ => None,
-                    },
-                ) else {
-                    return DisconnectInfo::default();
-                };
-                // 802.11 management header: SA at offset 10; deauth
-                // and disassoc frames carry their reason code at
-                // offset 24.
-                let from_ap = (frame.len() >= 16)
-                    .then(|| frame[10..16] != self.core.nl.mac);
-                let reason = (frame.len() >= 26).then(|| {
-                    Ieee80211ReasonCode::from(u16::from_le_bytes([
-                        frame[24], frame[25],
-                    ]))
-                });
-                DisconnectInfo { reason, from_ap }
-            }
-            _ => DisconnectInfo::default(),
-        }
+        disconnect_info_from_message(msg, self.core.nl.mac)
     }
 
     pub(crate) async fn handle_client_event(
@@ -978,27 +1013,29 @@ impl WifiIface {
             },
 
             Nl80211Event::PortAuthorized => {
-                if self.caps.mlme == MlmeMode::FullMac {
-                    // Firmware 4-way offload is not enabled in this
-                    // implementation; a userspace handshake marks the
-                    // connection ready itself via SET_STATION.
-                    log::debug!(
-                        "PORT_AUTHORIZED ignored in FullMac mode (offload not \
-                         requested)"
-                    );
-                    return;
-                }
-                if port_authorized_applies(self.state) {
-                    log::info!("PORT_AUTHORIZED - connection ready");
-                    self.fast_reconnect = None;
-                    self.scan.scan_retry_interval = RETRY_BACKOFF_INIT_SEC;
-                    self.state = WifiState::ConnectedWithoutOffloadRekey;
-                    self.arm_wowlan_if_enabled().await;
-                } else {
-                    log::debug!(
-                        "stale PORT_AUTHORIZED in state {:?}; ignored",
-                        self.state
-                    );
+                match port_authorized_action(self.caps.mlme, self.state) {
+                    PortAuthorizedAction::IgnoreFullMac => {
+                        // Firmware 4-way offload is not enabled in this
+                        // implementation; a userspace handshake marks the
+                        // connection ready itself via SET_STATION.
+                        log::debug!(
+                            "PORT_AUTHORIZED ignored in FullMac mode (offload \
+                             not requested)"
+                        );
+                    }
+                    PortAuthorizedAction::MarkConnected => {
+                        log::info!("PORT_AUTHORIZED - connection ready");
+                        self.fast_reconnect = None;
+                        self.scan.scan_retry_interval = RETRY_BACKOFF_INIT_SEC;
+                        self.state = WifiState::ConnectedWithoutOffloadRekey;
+                        self.arm_wowlan_if_enabled().await;
+                    }
+                    PortAuthorizedAction::IgnoreStale => {
+                        log::debug!(
+                            "stale PORT_AUTHORIZED in state {:?}; ignored",
+                            self.state
+                        );
+                    }
                 }
             }
 
@@ -1076,7 +1113,7 @@ impl WifiIface {
                     // authenticating).
                     self.scan.sched_scan_stop_pending = false;
                 } else if cmd == Nl80211Command::Roam {
-                    if self.caps.mlme == MlmeMode::FullMac {
+                    if firmware_roam_requires_reconnect(self.caps.mlme) {
                         // Firmware roaming is not driven or tracked by
                         // shuli yet. Rebuild the link instead of letting
                         // userspace keep keys/BSSID state for the old AP.

@@ -376,3 +376,197 @@ fn port_authorized_only_applies_to_live_attempts() {
     assert!(!port_authorized_applies(WifiState::FailedAuthentication));
     assert!(!port_authorized_applies(WifiState::Init));
 }
+
+fn raw_message(message: Nl80211Message) -> Nl80211EventMsg {
+    use genetlink::RawGenlMessage;
+    use netlink_packet_core::NetlinkMessage;
+    use netlink_packet_generic::GenlMessage;
+
+    let raw = RawGenlMessage::from_genlmsg(GenlMessage::from_payload(message))
+        .expect("serialize nl80211 message");
+    NetlinkMessage::new(
+        netlink_packet_core::NetlinkHeader::default(),
+        NetlinkPayload::InnerMessage(raw),
+    )
+}
+
+fn raw_message_with_payload(
+    cmd: Nl80211Command,
+    payload: Vec<u8>,
+) -> Nl80211EventMsg {
+    use genetlink::RawGenlMessage;
+    use netlink_packet_core::NetlinkMessage;
+    use netlink_packet_generic::GenlHeader;
+
+    let raw = RawGenlMessage::new(
+        GenlHeader {
+            cmd: cmd.into(),
+            version: 0,
+        },
+        payload,
+        0,
+    );
+    NetlinkMessage::new(
+        netlink_packet_core::NetlinkHeader::default(),
+        NetlinkPayload::InnerMessage(raw),
+    )
+}
+
+#[test]
+fn disconnect_origin_uses_the_kernel_flag() {
+    let local = [0xaa; ETH_ALEN];
+    let without_flag = raw_message(Nl80211Message {
+        cmd: Nl80211Command::Disconnect,
+        attributes: Vec::new(),
+    });
+    assert_eq!(
+        disconnect_info_from_message(&without_flag, local).from_ap,
+        Some(false)
+    );
+
+    let with_flag = raw_message(Nl80211Message {
+        cmd: Nl80211Command::Disconnect,
+        attributes: vec![Nl80211Attr::Other(
+            netlink_packet_core::DefaultNla::new(
+                NL80211_ATTR_DISCONNECTED_BY_AP,
+                Vec::new(),
+            ),
+        )],
+    });
+    assert_eq!(
+        disconnect_info_from_message(&with_flag, local).from_ap,
+        Some(true)
+    );
+}
+
+#[test]
+fn management_disconnect_extracts_source_and_reason() {
+    let local = [0xaa; ETH_ALEN];
+    let ap = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
+    let reason = 4u16;
+    let mut frame = vec![0u8; 26];
+    frame[10..16].copy_from_slice(&ap);
+    frame[24..26].copy_from_slice(&reason.to_le_bytes());
+
+    let msg = raw_message(Nl80211Message {
+        cmd: Nl80211Command::UnprotDisassociate,
+        attributes: vec![Nl80211Attr::Frame(frame.clone())],
+    });
+    let info = disconnect_info_from_message(&msg, local);
+    assert_eq!(info.from_ap, Some(true));
+    assert_eq!(
+        info.reason,
+        Some(Ieee80211ReasonCode::DisassocDueToInactivity)
+    );
+
+    // A locally generated teardown has our own source address.
+    frame[10..16].copy_from_slice(&local);
+    let msg = raw_message(Nl80211Message {
+        cmd: Nl80211Command::Disassociate,
+        attributes: vec![Nl80211Attr::Frame(frame)],
+    });
+    let info = disconnect_info_from_message(&msg, local);
+    assert_eq!(info.from_ap, Some(false));
+    assert_eq!(
+        info.reason,
+        Some(Ieee80211ReasonCode::DisassocDueToInactivity)
+    );
+}
+
+#[test]
+fn management_disconnect_rejects_truncated_frames() {
+    let local = [0xaa; ETH_ALEN];
+    for (len, from_ap, reason) in [
+        (0, None, None),
+        (15, None, None),
+        (16, Some(true), None),
+        (25, Some(true), None),
+    ] {
+        let msg = raw_message(Nl80211Message {
+            cmd: Nl80211Command::Deauthenticate,
+            attributes: vec![Nl80211Attr::Frame(vec![0; len])],
+        });
+        let info = disconnect_info_from_message(&msg, local);
+        assert_eq!(info.from_ap, from_ap, "frame length {len}");
+        assert_eq!(info.reason, reason, "frame length {len}");
+    }
+}
+
+#[test]
+fn malformed_disconnect_messages_keep_the_default_info() {
+    let local = [0xaa; ETH_ALEN];
+    // An attribute with a length larger than the buffer.
+    let msg = raw_message_with_payload(
+        Nl80211Command::Deauthenticate,
+        vec![0x00, 0x40, 0x00, 0x00],
+    );
+    let info = disconnect_info_from_message(&msg, local);
+    assert_eq!(info.reason, None);
+    assert_eq!(info.from_ap, None);
+}
+
+#[test]
+fn event_decoder_rejects_malformed_attributes_and_frames() {
+    let malformed_attrs = raw_message_with_payload(
+        Nl80211Command::Associate,
+        vec![0x00, 0x40, 0x00, 0x00],
+    );
+    assert!(Nl80211Event::parse(malformed_attrs).is_err());
+
+    let missing_frame = raw_message(Nl80211Message {
+        cmd: Nl80211Command::Frame,
+        attributes: Vec::new(),
+    });
+    assert!(Nl80211Event::parse(missing_frame).is_err());
+
+    let malformed_frame = raw_message(Nl80211Message {
+        cmd: Nl80211Command::Frame,
+        attributes: vec![Nl80211Attr::Frame(vec![0x00])],
+    });
+    assert!(Nl80211Event::parse(malformed_frame).is_err());
+
+    let missing_control_frame = raw_message(Nl80211Message {
+        cmd: Nl80211Command::ControlPortFrame,
+        attributes: Vec::new(),
+    });
+    assert!(Nl80211Event::parse(missing_control_frame).is_err());
+}
+
+#[test]
+fn port_authorized_decisions_separate_fullmac_and_stale_events() {
+    for state in [
+        WifiState::Authenticating,
+        WifiState::ConnectedWithoutOffloadRekey,
+        WifiState::ConnectedWithOffloadRekey,
+    ] {
+        assert_eq!(
+            port_authorized_action(MlmeMode::SoftMac, state),
+            PortAuthorizedAction::MarkConnected,
+            "{state:?}"
+        );
+        assert_eq!(
+            port_authorized_action(MlmeMode::FullMac, state),
+            PortAuthorizedAction::IgnoreFullMac,
+            "{state:?}"
+        );
+    }
+    for state in [
+        WifiState::Init,
+        WifiState::Scanning,
+        WifiState::SchedScanWait,
+        WifiState::Failed,
+        WifiState::FailedAuthentication,
+    ] {
+        assert_eq!(
+            port_authorized_action(MlmeMode::SoftMac, state),
+            PortAuthorizedAction::IgnoreStale,
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn firmware_roam_only_requires_a_reconnect_on_fullmac() {
+    assert!(firmware_roam_requires_reconnect(MlmeMode::FullMac));
+    assert!(!firmware_roam_requires_reconnect(MlmeMode::SoftMac));
+}
