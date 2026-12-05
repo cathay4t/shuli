@@ -106,8 +106,12 @@ impl PmksaEntry {
     /// Remaining lifetime in whole seconds, for driver offload. The
     /// kernel rejects a lifetime of 0.
     pub(crate) fn remaining_lifetime_secs(&self) -> u32 {
+        self.remaining_lifetime_secs_at(Instant::now())
+    }
+
+    pub(crate) fn remaining_lifetime_secs_at(&self, now: Instant) -> u32 {
         self.expires
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(now)
             .as_secs()
             .clamp(1, u64::from(u32::MAX)) as u32
     }
@@ -116,7 +120,10 @@ impl PmksaEntry {
     /// percentage of the remaining lifetime, for driver offload. The
     /// kernel accepts 1..=100 only.
     pub(crate) fn remaining_reauth_percent(&self) -> u8 {
-        let now = Instant::now();
+        self.remaining_reauth_percent_at(Instant::now())
+    }
+
+    pub(crate) fn remaining_reauth_percent_at(&self, now: Instant) -> u8 {
         let lifetime = self.expires.saturating_duration_since(now).as_secs();
         if lifetime == 0 {
             return 1;

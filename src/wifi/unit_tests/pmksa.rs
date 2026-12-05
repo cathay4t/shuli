@@ -248,3 +248,22 @@ fn test_rsne_pmkid_builder_roundtrip() {
     );
     assert_eq!(u16::from_le_bytes([ie[22], ie[23]]), 0);
 }
+
+#[test]
+fn pmksa_driver_lifetimes_use_an_injected_clock() {
+    let start = Instant::now();
+    let mut cached = entry(SSID, BSSID, [0x66; 16]);
+    cached.expires = start + Duration::from_secs(100);
+    cached.reauth_at = start + Duration::from_secs(30);
+
+    assert_eq!(cached.remaining_lifetime_secs_at(start), 100);
+    assert_eq!(cached.remaining_reauth_percent_at(start), 30);
+
+    let reauth_due = start + Duration::from_secs(70);
+    assert_eq!(cached.remaining_lifetime_secs_at(reauth_due), 30);
+    assert_eq!(cached.remaining_reauth_percent_at(reauth_due), 1);
+
+    let expired = start + Duration::from_secs(200);
+    assert_eq!(cached.remaining_lifetime_secs_at(expired), 1);
+    assert_eq!(cached.remaining_reauth_percent_at(expired), 1);
+}

@@ -3,7 +3,8 @@
 use super::{
     BssidIgnoreList, CqmState, Link, NetworkUpdate, ResumeAction, RoamEngine,
     WaitDeadline, WifiState, bssid_ignore_timeout_secs, connection_is_live,
-    network_update_action, pmksa_stale_ssids, resume_action,
+    failure_retry_delay, network_update_action, next_scan_retry_interval,
+    pmksa_stale_ssids, resume_action,
 };
 #[cfg(feature = "enterprise")]
 use crate::EapConfig;
@@ -387,4 +388,81 @@ fn resume_does_not_bypass_auth_backoff() {
         resume_action(WifiState::ConnectedWithoutOffloadRekey, None),
         ResumeAction::None
     );
+}
+
+#[test]
+fn failure_retry_delay_prefers_the_narrowest_scheduled_wait() {
+    use std::time::Duration;
+
+    let comeback = Duration::from_millis(1350);
+    assert_eq!(
+        failure_retry_delay(
+            WifiState::Failed,
+            Some(super::FastReconnect::SameBss),
+            Some(comeback),
+            true,
+            300,
+        ),
+        comeback
+    );
+    assert_eq!(
+        failure_retry_delay(
+            WifiState::Failed,
+            Some(super::FastReconnect::ScanNow),
+            None,
+            true,
+            300,
+        ),
+        Duration::from_millis(super::FAST_RECONNECT_DELAY_MS)
+    );
+    assert_eq!(
+        failure_retry_delay(
+            WifiState::FailedAuthentication,
+            None,
+            Some(comeback),
+            true,
+            300,
+        ),
+        Duration::from_secs(super::RETRY_AUTH_SEC)
+    );
+    assert_eq!(
+        failure_retry_delay(WifiState::Failed, None, None, true, 300),
+        Duration::from_secs(super::STARTUP_RETRY_SEC)
+    );
+    assert_eq!(
+        failure_retry_delay(WifiState::Failed, None, None, false, 40),
+        Duration::from_secs(40)
+    );
+}
+
+#[test]
+fn scan_retry_backoff_doubles_and_caps() {
+    let mut interval = 10;
+    for expected in [20, 40, 80, 160, 300, 300] {
+        interval = next_scan_retry_interval(interval);
+        assert_eq!(interval, expected);
+    }
+    assert_eq!(next_scan_retry_interval(u64::MAX), 300);
+}
+
+#[test]
+fn bssid_ignore_uses_injected_time_for_expiry_and_escalation() {
+    use std::time::{Duration, Instant};
+
+    let bssid = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+    let start = Instant::now();
+    let mut list = BssidIgnoreList::default();
+    assert_eq!(list.add_at(bssid, start), 1);
+    assert!(list.is_ignored_at(&bssid, start + Duration::from_secs(9)));
+    assert!(!list.is_ignored_at(&bssid, start + Duration::from_secs(10)));
+
+    // Re-adding before expiry escalates the next timeout.
+    assert_eq!(list.add_at(bssid, start), 2);
+    assert!(list.is_ignored_at(&bssid, start + Duration::from_secs(9)));
+    assert!(!list.is_ignored_at(&bssid, start + Duration::from_secs(10)));
+
+    let third = start + Duration::from_secs(30);
+    assert_eq!(list.add_at(bssid, third), 3);
+    assert!(list.is_ignored_at(&bssid, third + Duration::from_secs(59)));
+    assert!(!list.is_ignored_at(&bssid, third + Duration::from_secs(60)));
 }
