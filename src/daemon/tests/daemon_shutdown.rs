@@ -117,6 +117,10 @@ impl DaemonProcess {
         process
     }
 
+    fn pid(&self) -> u32 {
+        self.child.as_ref().unwrap().id()
+    }
+
     fn signal(&self, signal: &str) {
         let pid = self.child.as_ref().unwrap().id().to_string();
         command(&["kill", &format!("-{signal}"), &pid]);
@@ -165,9 +169,44 @@ fn wait_for_log(path: &Path, needle: &str, timeout: Duration) {
     }
 }
 
+fn open_fd_count(pid: u32) -> usize {
+    fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("read daemon fd directory")
+        .count()
+}
+
+fn resident_kib(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status"))
+        .expect("read daemon status");
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .and_then(|value| value.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .expect("VmRSS in daemon status")
+}
+
+fn assert_daemon_resources_stable(process: &DaemonProcess) {
+    let pid = process.pid();
+    let fds_before = open_fd_count(pid);
+    let rss_before = resident_kib(pid);
+    std::thread::sleep(Duration::from_millis(500));
+    let fds_after = open_fd_count(pid);
+    let rss_after = resident_kib(pid);
+    assert!(
+        fds_after <= fds_before + 2,
+        "daemon file descriptors grew from {fds_before} to {fds_after}"
+    );
+    assert!(
+        rss_after <= rss_before + 8 * 1024,
+        "daemon RSS grew from {rss_before} KiB to {rss_after} KiB"
+    );
+}
+
 fn assert_shutdown(signal: &str, expected_log: &str) {
     let veth = Veth::setup();
     let process = DaemonProcess::start(&veth.interface, signal);
+    assert_daemon_resources_stable(&process);
     process.signal(signal);
     let (status, log) = process.wait();
     assert!(

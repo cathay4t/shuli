@@ -1035,3 +1035,38 @@ fn generated_mka_pdus_round_trip_through_eapol_icv() {
         assert_eq!(parsed, pdu);
     }
 }
+
+#[tokio::test]
+async fn sak_rotation_soak_retires_every_previous_key() {
+    let config = test_config(true, 0x10);
+    let mut session = test_session(&config);
+    session
+        .peers
+        .push(live_peer(0x68, [0x68, 0, 0, 0, 0, 1, 0, 1]));
+    session.ensure_sak().await.unwrap();
+    let mut previous = session.lki.expect("initial SAK");
+    for cycle in 0..128 {
+        session.io.advance(Duration::from_secs(MKA_LIFE_SECS + 1));
+        session.need_new_sak = true;
+        session.ensure_sak().await.unwrap();
+        let current = session.lki.expect("rotated SAK");
+        assert_eq!(current.kn, previous.kn + 1, "cycle {cycle}");
+        assert_ne!(current, previous);
+        session.peers[0].rx_ready = true;
+        session.retire_old_sak().await.unwrap();
+        assert!(session.oki.is_none(), "cycle {cycle}");
+        assert_eq!(session.oan, 0, "cycle {cycle}");
+        previous = current;
+    }
+    session.ltx = true;
+    assert!(session.secured());
+    assert!(
+        session
+            .io
+            .ops
+            .iter()
+            .filter(|op| matches!(op, MacsecOp::RemoveTxSa(_)))
+            .count()
+            >= 128
+    );
+}

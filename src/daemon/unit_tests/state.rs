@@ -418,3 +418,71 @@ fn switching_ssid_queues_the_new_network_and_resets_backoff() {
     );
     assert_eq!(reconciler.next_retry_at(), None);
 }
+
+fn open_fd_count() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .expect("read /proc/self/fd")
+        .count()
+}
+
+#[test]
+fn reconnect_and_interface_churn_soak_leaves_no_state_or_fds_behind() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    for cycle in 0..8 {
+        let id = cycle * 2 + 1;
+        reconciler.observe(&connected("Home"), &groups);
+        reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+        reconciler.observe(
+            &snapshot(id, WifiLinkState::Disconnected, None, None),
+            &groups,
+        );
+        reconciler.interface_removed(id);
+    }
+    let baseline = open_fd_count();
+
+    const CYCLES: u64 = 2048;
+    for cycle in 0..CYCLES {
+        let id = cycle + 1;
+        let decision = reconciler.observe(
+            &WifiSnapshot {
+                id,
+                interface: "wlan0".to_string(),
+                link: WifiLinkState::Connected,
+                ssid: Some("Home".to_string()),
+                last_error: None,
+            },
+            &groups,
+        );
+        assert_eq!(
+            decision.actions,
+            vec![apply_action("Home", NetworkSettings::default())],
+            "cycle {cycle}"
+        );
+        reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+        assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+
+        let decision = reconciler.observe(
+            &snapshot(id, WifiLinkState::Disconnected, None, None),
+            &groups,
+        );
+        assert_eq!(
+            decision.actions,
+            vec![WifiAction::CleanupNetwork {
+                interface: "wlan0".to_string(),
+            }],
+            "cycle {cycle}"
+        );
+        assert_eq!(reconciler.applied_ssid("wlan0"), None);
+        assert!(reconciler.interface_removed(id).is_empty());
+    }
+
+    assert_eq!(reconciler.applied_ssid("wlan0"), None);
+    assert_eq!(reconciler.connected_ssid("wlan0"), None);
+    assert_eq!(reconciler.next_retry_at(), None);
+    assert!(
+        open_fd_count() <= baseline + 2,
+        "file descriptor count grew from {baseline} to {}",
+        open_fd_count()
+    );
+}
