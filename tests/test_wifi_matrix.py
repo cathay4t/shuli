@@ -115,15 +115,22 @@ def test_backend_configs_express_the_selected_features(tmp_path):
     hostapd = make_ap_backend("hostapd", pmf)
     assert "ieee80211w=2" in hostapd._config(tmp_path)
 
+    h2e = by_key["sae-h2e"]
+    hostapd = make_ap_backend("hostapd", h2e)
+    assert "sae_pwe=1" in hostapd._config(tmp_path)
+    sta = make_sta_backend("wpa_supplicant", h2e)
+    sta.control_dir = tmp_path / "h2e-ctrl"
+    assert "sae_pwe=1" in sta._config()
+
     hnp = by_key["sae-hnp"]
     shuli_ap = make_ap_backend("shuli-apd", hnp)
     shuli_ap.control_dir = tmp_path / "hnp.sock"
     assert "sae_pwe: hnp" in shuli_ap._config(tmp_path)
     hostapd = make_ap_backend("hostapd", hnp)
-    assert "sae_pwe=1" in hostapd._config(tmp_path)
+    assert "sae_pwe=0" in hostapd._config(tmp_path)
     sta = make_sta_backend("wpa_supplicant", hnp)
     sta.control_dir = tmp_path / "hnp-ctrl"
-    assert "sae_pwe=1" in sta._config()
+    assert "sae_pwe=0" in sta._config()
 
     enterprise = by_key["wpa3-enterprise"]
     shuli_ap = make_ap_backend("shuli-apd", enterprise)
