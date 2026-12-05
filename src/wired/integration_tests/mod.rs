@@ -26,6 +26,8 @@ use crate::{
     eap::{
         PAE_GROUP_ADDR, open_eapol_socket, recv_eapol_frame, send_eapol_frame,
     },
+    macsec::MacsecDevice,
+    mka::KeyId,
 };
 
 const CERT_DIR: &str = "/tmp/shuli_rs_wired_certs";
@@ -240,6 +242,33 @@ fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
     }
 }
 
+/// Authenticator that rejects the supplicant immediately after the
+/// Identity exchange.
+fn run_wired_authenticator_failure(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
+    let _start = recv_wired_auth(&fd);
+    let identity = EapPacket::build(CODE_REQUEST, 1, Some(TYPE_IDENTITY), b"");
+    send_eapol_frame(
+        fd.as_raw_fd(),
+        if_index,
+        &mac,
+        &EapolEapFrame::build(&identity),
+    )
+    .unwrap();
+    let response = recv_wired_auth(&fd);
+    let response =
+        EapolEapFrame::parse(&response).expect("authenticator EAPOL");
+    let response = EapPacket::parse(&response.payload).expect("EAP response");
+    assert_eq!(response.type_, Some(TYPE_IDENTITY));
+    let failure = EapPacket::build(shuli_core::eap::CODE_FAILURE, 1, None, b"");
+    send_eapol_frame(
+        fd.as_raw_fd(),
+        if_index,
+        &mac,
+        &EapolEapFrame::build(&failure),
+    )
+    .unwrap();
+}
+
 /// Copy the test certificates needed by the wired client to a private
 /// directory (the authenticator embeds its own copies at compile time).
 fn write_test_certs() {
@@ -302,6 +331,51 @@ async fn wired_8021x_eap_tls_connect() {
         "wired 802.1X EAP-TLS never reached the Connected state"
     );
     assert_eq!(client.state(), WiredState::Connected);
+    auth.join().expect("wired authenticator thread");
+}
+
+/// A real EAPOL rejection must move the wired client to `Failed`
+/// instead of retrying the same EAP exchange forever.
+#[tokio::test]
+async fn wired_8021x_eap_failure_is_reported() {
+    init_logger();
+    require_root();
+
+    write_test_certs();
+    let _env = WiredVethEnv::setup();
+    let (auth_fd, auth_if_index, auth_mac) =
+        open_eapol_socket("veth1").expect("authenticator socket");
+    let auth = std::thread::spawn(move || {
+        run_wired_authenticator_failure(auth_fd, auth_if_index, auth_mac);
+    });
+
+    let mut eap = EapConfig::default();
+    eap.identity = "shuli-test".to_string();
+    eap.ca_cert = Some(format!("{CERT_DIR}/ca.pem").into());
+    eap.client_cert = Some(format!("{CERT_DIR}/client.pem").into());
+    eap.client_key = Some(format!("{CERT_DIR}/client.key").into());
+    eap.server_name = Some("eap-tls.test".to_string());
+    let mut client = WiredClient::init("veth0", &eap).expect("wired client");
+
+    let mut failed = false;
+    for _ in 0..10 {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.run(),
+        )
+        .await
+        {
+            Ok(Ok(WiredState::Failed)) => {
+                failed = true;
+                break;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("wired client error: {e}"),
+            Err(_) => panic!("wired client made no progress within 10 s"),
+        }
+    }
+    assert!(failed, "EAP-Failure was not reported");
+    assert_eq!(client.state(), WiredState::Failed);
     auth.join().expect("wired authenticator thread");
 }
 
@@ -425,6 +499,90 @@ async fn wired_macsec_mka_connect() {
     b.shutdown().await.expect("shutdown client B");
     assert!(!iface_exists("macsec-a"), "macsec-a was not removed");
     assert!(!iface_exists("macsec-b"), "macsec-b was not removed");
+}
+
+async fn macsec_sa_counts(iface: &str) -> (usize, usize) {
+    let (connection, mut handle, _) =
+        nl_macsec::new_connection().expect("macsec netlink connection");
+    tokio::spawn(connection);
+    let ifindex = iface_index(iface);
+    let config = handle
+        .get_all()
+        .await
+        .expect("dump MACsec state")
+        .into_iter()
+        .find(|config| config.ifindex == ifindex)
+        .expect("MACsec SecY state");
+    let tx = config.tx_sa.unwrap_or_default().len();
+    let rx = config
+        .rx_sc
+        .unwrap_or_default()
+        .iter()
+        .map(|sc| sc.sa_list.as_ref().map_or(0, Vec::len))
+        .sum();
+    (tx, rx)
+}
+
+/// Reusing a MACsec device must validate its immutable SecY settings
+/// and clear associations left by a previous run.
+#[tokio::test]
+async fn wired_macsec_reuse_validates_and_clears_stale_sas() {
+    init_logger();
+    require_root();
+
+    let _env = WiredVethEnv::setup_named("chk0", "chk1");
+    sh_allow_fail("ip link del macsec-check");
+    let sci = [0x02, 0, 0, 0, 0, 1, 0, 1];
+    let mut first = MacsecDevice::create("chk0", "macsec-check", sci, 32, true)
+        .await
+        .expect("create MACsec device");
+    let ki = KeyId { mi: [7; 12], kn: 1 };
+    let sak = [0x11; 16];
+    first
+        .install_tx_sa(1, &ki, &sak, true)
+        .await
+        .expect("install TX SA");
+    first
+        .install_rx_sa(&[0x02, 0, 0, 0, 0, 2, 0, 1], 1, &ki, &sak)
+        .await
+        .expect("install RX SA");
+    assert_eq!(macsec_sa_counts("macsec-check").await, (1, 1));
+    drop(first);
+
+    let reused = MacsecDevice::create("chk0", "macsec-check", sci, 32, true)
+        .await
+        .expect("reuse matching MACsec device");
+    assert_eq!(
+        macsec_sa_counts("macsec-check").await,
+        (0, 0),
+        "stale SAs were not cleared on reuse"
+    );
+
+    let error = MacsecDevice::create("chk1", "macsec-check", sci, 32, true)
+        .await
+        .err()
+        .expect("base interface mismatch");
+    assert!(error.to_string().contains("base interface"), "{error}");
+
+    let error = MacsecDevice::create(
+        "chk0",
+        "macsec-check",
+        [0x02, 0, 0, 0, 0, 3, 0, 1],
+        32,
+        true,
+    )
+    .await
+    .err()
+    .expect("SCI mismatch");
+    assert!(error.to_string().contains("SCI"), "{error}");
+
+    let error = MacsecDevice::create("chk0", "macsec-check", sci, 32, false)
+        .await
+        .err()
+        .expect("encrypt mismatch");
+    assert!(error.to_string().contains("encrypt"), "{error}");
+
+    reused.remove().await.expect("remove reused MACsec device");
 }
 
 fn iface_exists(iface: &str) -> bool {
