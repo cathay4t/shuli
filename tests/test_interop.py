@@ -2,11 +2,10 @@
 
 """Cross-implementation WiFi interoperability tests on mac80211_hwsim."""
 
-import os
-
 import pytest
 
 from .testlib.ap_backends import make_ap_backend
+from .testlib.capabilities import require_hwsim, require_tools
 from .testlib.hwsim import (
     HwsimEnv,
     add_station_ip,
@@ -17,10 +16,8 @@ from .testlib.retry import retry_till_true_or_timeout
 from .testlib.scenario import SCENARIOS
 from .testlib.sta_backends import make_sta_backend
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and WiFi daemons)",
-)
+require_hwsim()
+require_tools("hostapd", "wpa_supplicant", "wpa_cli")
 
 
 @pytest.fixture(scope="module")

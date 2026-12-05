@@ -8,14 +8,15 @@ key, `Test-WIFI-OPEN` uses `interface: any`; both mean "any".
 
 import json
 import os
-import pathlib
 import re
 import subprocess
 
 import pytest
 
+from .testlib.capabilities import require_hwsim, require_tools
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module, run_path
+from .testlib.env import run_path
+from .testlib.hwsim import binary
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_IP,
@@ -24,17 +25,13 @@ from .testlib.wifi import (
     TEST_WIFI_PSK,
     TEST_WIFI_SSID,
     get_nic_name_by_perm_mac,
+    prepare_hwsim_nic,
     wifi_env,  # noqa: F401  (module-scoped fixture)
 )
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and hostapd)",
-)
+require_hwsim()
+require_tools("hostapd", "dnsmasq")
 
-SHULI_BIN = (
-    f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
-)
 SHULI_CONFIG = run_path("any-config.yml")
 SHULI_LOG = run_path("any-shulid.log")
 CONNECT_TIMEOUT = 15
@@ -91,15 +88,14 @@ def _shulid_connected():
 def _start_shulid(config_yaml):
     """Launch shulid with `config_yaml`, wait for the connection to be
     up, and return the process (caller terminates it)."""
-    if not os.path.isfile(SHULI_BIN):
-        pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+    shuli_bin = str(binary("shulid", "shulid"))
 
     with open(SHULI_CONFIG, "w") as fd:
         fd.write(config_yaml)
 
     log_f = open(SHULI_LOG, "w")
     daemon_proc = subprocess.Popen(
-        [SHULI_BIN, SHULI_CONFIG],
+        [shuli_bin, SHULI_CONFIG],
         stdout=log_f,
         stderr=subprocess.STDOUT,
         env={**os.environ, "RUST_LOG": "info"},
@@ -193,10 +189,6 @@ def _flush_iface_ip(nic):
     exec_cmd(f"ip route flush dev {nic}".split(), check=False)
 
 
-@pytest.mark.skipif(
-    not has_kernel_module("mac80211_hwsim"),
-    reason="Does not have 'mac80211_hwsim' kernel module",
-)
 class TestInterfaceAny:
     def test_interface_any_applies_static_ip(self, wifi_env):
         nic = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import json
 import os
 import re
 
@@ -8,6 +7,7 @@ import pytest
 
 from .cmdlib import exec_cmd
 from .env import run_path, unique_name
+from .hwsim import get_nic_name_by_perm_mac, prepare_hwsim_nic
 from .retry import retry_till_true_or_timeout
 
 HWSIM0_PERM_MAC = "02:00:00:00:00:00"
@@ -61,13 +61,8 @@ def wifi_env():
         TIMEOUT_SECS_SIM_WIFI_NICS, has_sim_wifi_nics
     )
 
-    nic0 = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-    nic1 = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-    assert nic0 and nic1
-    if nic0 != TEST_NIC:
-        exec_cmd(f"ip link set {nic0} name {TEST_NIC}".split())
-    if nic1 != AP_NIC:
-        exec_cmd(f"ip link set {nic1} name {AP_NIC}".split())
+    prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC)
+    prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC)
     start_hostapd()
     yield
     stop_hostapd()
@@ -82,22 +77,6 @@ def unload_wifi_sim_kernel_module():
         return True
     except Exception:
         return False
-
-
-def get_nic_name_by_perm_mac(mac):
-    rc, out, err = exec_cmd("ip -j link show".split())
-    if rc != 0:
-        return None
-    links = json.loads(out)
-    for link in links:
-        if link.get("address") == mac:
-            return link["ifname"]
-    # Fallback for udev-renamed interfaces (e.g. wlx020000000000).
-    udev_name = "wlx" + mac.replace(":", "")
-    for link in links:
-        if link.get("ifname") == udev_name:
-            return udev_name
-    return None
 
 
 def has_sim_wifi_nics():

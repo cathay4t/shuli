@@ -10,14 +10,14 @@ Topology: 4 mac80211_hwsim radios - two STAs (default netns, driven by
 
 import json
 import os
-import pathlib
 import subprocess
-import time
 
 import pytest
 
+from .testlib.capabilities import require_hwsim, require_tools
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module, run_path, unique_name
+from .testlib.env import run_path, unique_name
+from .testlib.hwsim import binary
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     HWSIM0_PERM_MAC,
@@ -25,14 +25,14 @@ from .testlib.wifi import (
     TEST_WIFI_PSK,
     TEST_WIFI_SSID,
     get_nic_name_by_perm_mac,
+    prepare_hwsim_nic,
     get_wifi_phy_name,
     unload_wifi_sim_kernel_module,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and hostapd)",
-)
+require_hwsim()
+require_tools("hostapd")
+
 
 HWSIM2_PERM_MAC = "02:00:00:00:02:00"
 HWSIM3_PERM_MAC = "02:00:00:00:03:00"
@@ -52,9 +52,6 @@ AP2_IP = f"{IPV4_BLOCK_2}.1"
 STA1_IP = f"{IPV4_BLOCK_1}.10"
 STA2_IP = f"{IPV4_BLOCK_2}.10"
 
-SHULI_BIN = (
-    f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
-)
 SHULI_CONFIG = run_path("multi-config.yml")
 SHULI_LOG = run_path("multi-shulid.log")
 CONNECT_TIMEOUT = 20
@@ -127,19 +124,10 @@ def two_ap_env():
     exec_cmd("modprobe mac80211_hwsim radios=4".split())
     assert retry_till_true_or_timeout(30, has_four_nics)
 
-    nic0 = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-    nic1 = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-    nic2 = get_nic_name_by_perm_mac(HWSIM2_PERM_MAC)
-    nic3 = get_nic_name_by_perm_mac(HWSIM3_PERM_MAC)
-    assert nic0 and nic1 and nic2 and nic3
-    if nic0 != TEST_NIC_1:
-        exec_cmd(f"ip link set {nic0} name {TEST_NIC_1}".split())
-    if nic1 != AP_NIC_1:
-        exec_cmd(f"ip link set {nic1} name {AP_NIC_1}".split())
-    if nic2 != TEST_NIC_2:
-        exec_cmd(f"ip link set {nic2} name {TEST_NIC_2}".split())
-    if nic3 != AP_NIC_2:
-        exec_cmd(f"ip link set {nic3} name {AP_NIC_2}".split())
+    prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC_1)
+    prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC_1)
+    prepare_hwsim_nic(HWSIM2_PERM_MAC, TEST_NIC_2)
+    prepare_hwsim_nic(HWSIM3_PERM_MAC, AP_NIC_2)
 
     for phy_nic in (AP_NIC_1, AP_NIC_2):
         phy = get_wifi_phy_name(phy_nic)
@@ -205,15 +193,14 @@ def _read_log():
 
 
 def _start_shulid():
-    if not os.path.isfile(SHULI_BIN):
-        pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+    shuli_bin = str(binary("shulid", "shulid"))
 
     with open(SHULI_CONFIG, "w") as fd:
         fd.write(CONFIG)
 
     log_f = open(SHULI_LOG, "w")
     daemon_proc = subprocess.Popen(
-        [SHULI_BIN, SHULI_CONFIG],
+        [shuli_bin, SHULI_CONFIG],
         stdout=log_f,
         stderr=subprocess.STDOUT,
         env={**os.environ, "RUST_LOG": "info"},
@@ -249,10 +236,6 @@ def _iface_addrs(nic):
     return addrs
 
 
-@pytest.mark.skipif(
-    not has_kernel_module("mac80211_hwsim"),
-    reason="Does not have 'mac80211_hwsim' kernel module",
-)
 class TestMultiInterface:
     def test_two_interfaces_connect_concurrently(self, two_ap_env):
         daemon_proc = _start_shulid()
@@ -283,22 +266,20 @@ class TestMultiInterface:
             # Data path on both encrypted links: an ICMP echo to each
             # AP through its own STA interface.
             for nic, ap_ip in ((TEST_NIC_1, AP1_IP), (TEST_NIC_2, AP2_IP)):
-                ponged = False
-                last_err = ""
-                for _ in range(5):
+                pings = {}
+
+                def ping() -> bool:
                     out = subprocess.run(
                         f"ping -I {nic} -c 1 -W 1 {ap_ip}".split(),
                         capture_output=True,
                         text=True,
                     )
-                    if out.returncode == 0:
-                        ponged = True
-                        break
-                    last_err = out.stdout + out.stderr
-                    time.sleep(0.5)
-                assert ponged, (
+                    pings["output"] = out.stdout + out.stderr
+                    return out.returncode == 0
+
+                assert retry_till_true_or_timeout(5, ping), (
                     f"ICMP echo via {nic} to {ap_ip} never succeeded: "
-                    f"{last_err}; log:\n" + _read_log()
+                    f"{pings.get('output', '')}; log:\n" + _read_log()
                 )
         finally:
             _terminate_shulid(daemon_proc)

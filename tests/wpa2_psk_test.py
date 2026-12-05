@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import pathlib
 import subprocess
 
 import pytest
 
+from .testlib.capabilities import require_hwsim, require_tools
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module, run_path
+from .testlib.env import run_path
 from .testlib.retry import retry_till_true_or_timeout
+from .testlib.hwsim import binary
 from .testlib.wifi import (
     AP_IP,
     AP_NIC,
@@ -18,16 +19,12 @@ from .testlib.wifi import (
     TEST_NET_NS,
     TEST_NIC,
     TIMEOUT_SECS_SIM_WIFI_NICS,
-    get_nic_name_by_perm_mac,
+    prepare_hwsim_nic,
     get_wifi_phy_name,
     has_sim_wifi_nics,
     unload_wifi_sim_kernel_module,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and hostapd)",
-)
 
 WPA2_SSID = "Test-WIFI-WPA2"
 WPA2_PSK = "12345678"
@@ -36,9 +33,9 @@ STA_IP = f"{IPV4_BLOCK}.10"
 HOSTAPD_WPA2_CONF_PATH = run_path("hostapd-wpa2.conf")
 HOSTAPD_WPA2_PID_PATH = run_path("hostapd-wpa2.pid")
 
-SHULI_BIN = (
-    f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
-)
+require_hwsim()
+require_tools("hostapd")
+
 SHULI_WPA2_CONFIG = run_path("wpa2-config.yml")
 SHULI_WPA2_LOG = run_path("wpa2-shulid.log")
 CONNECT_TIMEOUT = 15
@@ -74,13 +71,8 @@ def wifi_env_wpa2():
         TIMEOUT_SECS_SIM_WIFI_NICS, has_sim_wifi_nics
     )
 
-    nic0 = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-    nic1 = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-    assert nic0 and nic1
-    if nic0 != TEST_NIC:
-        exec_cmd(f"ip link set {nic0} name {TEST_NIC}".split())
-    if nic1 != AP_NIC:
-        exec_cmd(f"ip link set {nic1} name {AP_NIC}".split())
+    prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC)
+    prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC)
 
     phy_id = get_wifi_phy_name(AP_NIC)
     exec_cmd(f"iw phy#{phy_id} set netns name {TEST_NET_NS}".split())
@@ -117,8 +109,7 @@ def wifi_env_wpa2():
 
 @pytest.fixture(scope="module")
 def shulid_wpa2_connection(wifi_env_wpa2):
-    if not os.path.isfile(SHULI_BIN):
-        pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+    shuli_bin = str(binary("shulid", "shulid"))
 
     with open(SHULI_WPA2_CONFIG, "w") as fd:
         fd.write(f"""---
@@ -131,7 +122,7 @@ wifis:
 
     log_f = open(SHULI_WPA2_LOG, "w")
     daemon_proc = subprocess.Popen(
-        [SHULI_BIN, SHULI_WPA2_CONFIG],
+        [shuli_bin, SHULI_WPA2_CONFIG],
         stdout=log_f,
         stderr=subprocess.STDOUT,
         env={**os.environ, "RUST_LOG": "info"},
@@ -145,7 +136,7 @@ wifis:
         if daemon_proc.poll() is not None:
             print(f"shulid exited early with rc={daemon_proc.returncode}")
         raise
-    yield
+    yield daemon_proc
     daemon_proc.terminate()
     try:
         daemon_proc.wait(timeout=5)
@@ -179,15 +170,12 @@ def _add_sta_ip():
         assert f"{STA_IP}/24" in out
 
 
-@pytest.mark.skipif(
-    not has_kernel_module("mac80211_hwsim"),
-    reason="Does not have 'mac80211_hwsim' kernel module",
-)
 class TestWpa2Psk:
     def test_shulid_establishes_wpa2_connection(
         self, shulid_wpa2_connection
     ):
-        pass
+        assert shulid_wpa2_connection.poll() is None
+        assert "connection established" in _read_log()
 
     def test_wpa2_data_path(self, shulid_wpa2_connection):
         exec_cmd(f"ip link set {TEST_NIC} up".split())

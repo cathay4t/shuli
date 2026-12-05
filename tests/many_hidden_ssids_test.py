@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import pathlib
 import subprocess
 
 import pytest
 
+from .testlib.capabilities import require_hwsim, require_tools
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module, run_path, unique_name
+from .testlib.env import run_path, unique_name
+from .testlib.hwsim import binary
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     HWSIM0_PERM_MAC,
@@ -15,14 +16,14 @@ from .testlib.wifi import (
     TEST_NIC,
     TIMEOUT_SECS_SIM_WIFI_NICS,
     get_nic_name_by_perm_mac,
+    prepare_hwsim_nic,
     get_wifi_phy_name,
     unload_wifi_sim_kernel_module,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and hostapd)",
-)
+require_hwsim()
+require_tools("hostapd")
+
 
 HWSIM2_PERM_MAC = "02:00:00:00:02:00"
 AP_NIC = "wifi_ap"
@@ -37,9 +38,6 @@ HOSTAPD_A_PID_PATH = run_path("hostapd-many-a.pid")
 HOSTAPD_B_CONF_PATH = run_path("hostapd-many-b.conf")
 HOSTAPD_B_PID_PATH = run_path("hostapd-many-b.pid")
 
-SHULI_BIN = (
-    f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
-)
 SHULI_MANY_CONFIG = run_path("many-hidden-config.yml")
 SHULI_MANY_LOG = run_path("many-hidden-shulid.log")
 CONNECT_TIMEOUT = 60
@@ -107,16 +105,9 @@ def two_hidden_aps_env():
         TIMEOUT_SECS_SIM_WIFI_NICS, has_three_sim_wifi_nics
     )
 
-    nic0 = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-    nic1 = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-    nic2 = get_nic_name_by_perm_mac(HWSIM2_PERM_MAC)
-    assert nic0 and nic1 and nic2
-    if nic0 != TEST_NIC:
-        exec_cmd(f"ip link set {nic0} name {TEST_NIC}".split())
-    if nic1 != AP_NIC:
-        exec_cmd(f"ip link set {nic1} name {AP_NIC}".split())
-    if nic2 != AP_NIC2:
-        exec_cmd(f"ip link set {nic2} name {AP_NIC2}".split())
+    prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC)
+    prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC)
+    prepare_hwsim_nic(HWSIM2_PERM_MAC, AP_NIC2)
 
     phy1 = get_wifi_phy_name(AP_NIC)
     phy2 = get_wifi_phy_name(AP_NIC2)
@@ -193,15 +184,14 @@ def many_network_config():
 
 @pytest.fixture(scope="module")
 def shulid_many_hidden_connection(two_hidden_aps_env):
-    if not os.path.isfile(SHULI_BIN):
-        pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+    shuli_bin = str(binary("shulid", "shulid"))
 
     with open(SHULI_MANY_CONFIG, "w") as fd:
         fd.write(many_network_config())
 
     log_f = open(SHULI_MANY_LOG, "w")
     daemon_proc = subprocess.Popen(
-        [SHULI_BIN, SHULI_MANY_CONFIG],
+        [shuli_bin, SHULI_MANY_CONFIG],
         stdout=log_f,
         stderr=subprocess.STDOUT,
         env={**os.environ, "RUST_LOG": "info"},
@@ -235,10 +225,6 @@ def _read_log():
         return fd.read()
 
 
-@pytest.mark.skipif(
-    not has_kernel_module("mac80211_hwsim"),
-    reason="Does not have 'mac80211_hwsim' kernel module",
-)
 class TestManyHiddenSsidRotation:
     def test_daemon_loads_100_networks(self, shulid_many_hidden_connection):
         log = _read_log()

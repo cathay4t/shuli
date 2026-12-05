@@ -9,15 +9,16 @@ test exercises end-to-end.
 """
 
 import os
-import pathlib
 import re
 import subprocess
 import time
 
 import pytest
 
+from .testlib.capabilities import require_hwsim, require_tools
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module, run_path
+from .testlib.env import run_path
+from .testlib.hwsim import binary
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import (
     AP_NIC,
@@ -28,21 +29,17 @@ from .testlib.wifi import (
     TEST_WIFI_PSK,
     TEST_WIFI_SSID,
     TIMEOUT_SECS_SIM_WIFI_NICS,
-    get_nic_name_by_perm_mac,
+    prepare_hwsim_nic,
     has_sim_wifi_nics,
     start_hostapd,
     stop_hostapd,
     unload_wifi_sim_kernel_module,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and hostapd)",
-)
+require_hwsim()
+require_tools("hostapd")
 
-SHULI_BIN = (
-    f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
-)
+
 SHULI_CONFIG = run_path("later-config.yml")
 SHULI_LOG = run_path("later-shulid.log")
 
@@ -72,13 +69,8 @@ def wifi_env_no_ap():
         TIMEOUT_SECS_SIM_WIFI_NICS, has_sim_wifi_nics
     )
 
-    nic0 = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-    nic1 = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-    assert nic0 and nic1
-    if nic0 != TEST_NIC:
-        exec_cmd(f"ip link set {nic0} name {TEST_NIC}".split())
-    if nic1 != AP_NIC:
-        exec_cmd(f"ip link set {nic1} name {AP_NIC}".split())
+    prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC)
+    prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC)
     exec_cmd(f"ip link set {TEST_NIC} up".split())
 
     yield
@@ -88,14 +80,9 @@ def wifi_env_no_ap():
     retry_till_true_or_timeout(10, unload_wifi_sim_kernel_module)
 
 
-@pytest.mark.skipif(
-    not has_kernel_module("mac80211_hwsim"),
-    reason="Does not have 'mac80211_hwsim' kernel module",
-)
 class TestHostapdStartsLater:
     def test_shulid_backs_off_then_connects(self, wifi_env_no_ap):
-        if not os.path.isfile(SHULI_BIN):
-            pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+        shuli_bin = str(binary("shulid", "shulid"))
 
         with open(SHULI_CONFIG, "w") as fd:
             fd.write(f"""---
@@ -108,7 +95,7 @@ wifis:
 
         log_f = open(SHULI_LOG, "w")
         daemon_proc = subprocess.Popen(
-            [SHULI_BIN, SHULI_CONFIG],
+            [shuli_bin, SHULI_CONFIG],
             stdout=log_f,
             stderr=subprocess.STDOUT,
             env={**os.environ, "RUST_LOG": "info"},

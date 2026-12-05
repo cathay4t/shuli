@@ -51,13 +51,58 @@ def netns_exec(args: list[str], check: bool = True):
 
 
 def get_nic_name_by_perm_mac(mac: str) -> str | None:
+    sys_net = Path("/sys/class/net")
+    for entry in sys_net.iterdir():
+        try:
+            address = (entry / "phy80211" / "macaddress").read_text()
+        except OSError:
+            continue
+        if address.strip().lower() == mac.lower():
+            return entry.name
     rc, out, _ = exec_cmd(["ip", "-j", "link", "show"], check=False)
     if rc != 0:
         return None
     for link in json.loads(out):
-        if link.get("address") == mac:
+        if link.get("address", "").lower() == mac.lower():
             return link["ifname"]
     return None
+
+
+def link_mac(nic: str) -> str | None:
+    rc, out, _ = exec_cmd(["ip", "-j", "link", "show", "dev", nic],
+                          check=False)
+    if rc != 0:
+        return None
+    try:
+        links = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    if not links:
+        return None
+    return links[0].get("address")
+
+
+def prepare_hwsim_nic(mac: str, expected: str) -> str:
+    """Find a hwsim radio by permanent MAC, rename it and pin the MAC."""
+    current = get_nic_name_by_perm_mac(mac)
+    if current is None:
+        raise RuntimeError(f"no hwsim interface with permanent MAC {mac}")
+    exec_cmd(["ip", "link", "set", current, "down"], check=False)
+    if current != expected:
+        exec_cmd(["ip", "link", "set", current, "name", expected])
+    exec_cmd(["udevadm", "settle", "--timeout=5"], check=False)
+    deadline = time.monotonic() + 5
+    while True:
+        exec_cmd(["ip", "link", "set", expected, "address", mac], check=False)
+        exec_cmd(["udevadm", "settle", "--timeout=5"], check=False)
+        if link_mac(expected) == mac:
+            return expected
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"{expected} did not retain permanent MAC {mac}; "
+                f"current {link_mac(expected)}"
+            )
+        time.sleep(0.1)
 
 
 def get_wifi_phy_name(nic: str) -> str:
@@ -79,6 +124,21 @@ def has_hwsim_nics() -> bool:
 def scan_contains(ssid: str) -> bool:
     rc, out, _ = exec_cmd(["iw", TEST_NIC, "scan"], check=False)
     return rc == 0 and ssid in out
+
+
+def link_is_up(nic: str, netns: str | None = None) -> bool:
+    args = ["ip", "-j", "link", "show", "dev", nic]
+    if netns is None:
+        rc, out, _ = exec_cmd(args, check=False)
+    else:
+        rc, out, _ = netns_exec(args, check=False)
+    if rc != 0:
+        return False
+    try:
+        links = json.loads(out)
+    except json.JSONDecodeError:
+        return False
+    return bool(links and "UP" in links[0].get("flags", []))
 
 
 def add_station_ip() -> None:
@@ -116,14 +176,8 @@ class HwsimEnv:
         ):
             raise RuntimeError("hwsim radios did not appear")
 
-        sta = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-        ap = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-        if not sta or not ap:
-            raise RuntimeError("cannot find hwsim interfaces")
-        if sta != TEST_NIC:
-            exec_cmd(["ip", "link", "set", sta, "name", TEST_NIC])
-        if ap != AP_NIC:
-            exec_cmd(["ip", "link", "set", ap, "name", AP_NIC])
+        prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC)
+        prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC)
 
         phy = get_wifi_phy_name(AP_NIC)
         exec_cmd(["iw", f"phy#{phy}", "set", "netns", "name", TEST_NET_NS])
@@ -131,8 +185,13 @@ class HwsimEnv:
         netns_exec(["ip", "link", "set", AP_NIC, "up"])
         netns_exec(["ip", "addr", "add", f"{AP_IP}/24", "dev", AP_NIC])
         add_station_ip()
+        if not wait_for(
+            lambda: link_is_up(TEST_NIC)
+            and link_is_up(AP_NIC, TEST_NET_NS),
+            5,
+        ):
+            raise RuntimeError("hwsim links did not come up")
         self.started = True
-        time.sleep(0.2)
 
     def reset_station(self) -> None:
         exec_cmd(
@@ -142,6 +201,8 @@ class HwsimEnv:
         exec_cmd(["ip", "link", "set", TEST_NIC, "down"], check=False)
         exec_cmd(["ip", "link", "set", TEST_NIC, "up"], check=False)
         add_station_ip()
+        if not wait_for(lambda: link_is_up(TEST_NIC), 5):
+            raise RuntimeError(f"{TEST_NIC} did not come up")
 
     def cleanup(self) -> None:
         exec_cmd(["ip", "link", "set", TEST_NIC, "down"], check=False)

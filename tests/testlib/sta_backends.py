@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .cmdlib import exec_cmd
+from .capabilities import require_tools
 from .hwsim import TEST_NIC, binary, ensure_run_dir, wait_for
 from .scenario import WifiScenario
 
@@ -91,12 +92,8 @@ class WpaSupplicantBackend(StaBackend):
     name = "wpa_supplicant"
 
     def start(self) -> None:
+        require_tools("wpa_supplicant", "wpa_cli")
         executable = shutil.which("wpa_supplicant")
-        cli = shutil.which("wpa_cli")
-        if not executable or not cli:
-            import pytest
-
-            pytest.skip("wpa_supplicant or wpa_cli is not installed")
         out = ensure_run_dir()
         self.control_dir = out / f"{self.scenario.key}-wpa-ctrl"
         self.control_dir.mkdir(parents=True, exist_ok=True)
