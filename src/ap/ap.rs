@@ -230,6 +230,12 @@ impl BssRuntime {
             || self.config.ssid == target
             || format_mac(self.bssid) == target.to_ascii_lowercase()
     }
+
+    fn remove_station(&mut self, mac: [u8; 6]) -> bool {
+        self.sae_sessions.remove(&mac);
+        self.sa_queries.remove(mac);
+        self.stations.remove(&mac).is_some()
+    }
 }
 
 /// Running AP daemon.
@@ -1311,9 +1317,7 @@ impl ApDaemon {
                 }
             }
         }
-        let removed = self.bss[index].stations.remove(&mac).is_some();
-        self.bss[index].sae_sessions.remove(&mac);
-        self.bss[index].sa_queries.remove(mac);
+        let removed = self.bss[index].remove_station(mac);
         if removed {
             log::info!(
                 "{}: kernel removed station {}",
@@ -1364,9 +1368,7 @@ impl ApDaemon {
                 self.handle_assoc(index, sa, subtype, raw).await
             }
             STYPE_DEAUTH | STYPE_DISASSOC => {
-                self.bss[index].stations.remove(&sa);
-                self.bss[index].sae_sessions.remove(&sa);
-                self.bss[index].sa_queries.remove(sa);
+                self.bss[index].remove_station(sa);
                 Ok(())
             }
             STYPE_ACTION => self.handle_action(index, sa, raw).await,
@@ -3548,9 +3550,7 @@ impl ApDaemon {
                         self.bss[index].iface,
                         format_mac(*mac)
                     );
-                    self.bss[index].stations.remove(mac);
-                    self.bss[index].sae_sessions.remove(mac);
-                    self.bss[index].sa_queries.remove(*mac);
+                    self.bss[index].remove_station(*mac);
                 }
             }
         }
@@ -3684,9 +3684,7 @@ impl ApDaemon {
             return err(&e.to_string());
         }
         let _ = nl::delete_station(&mut self.handle, if_index, mac).await;
-        self.bss[index].stations.remove(&mac);
-        self.bss[index].sae_sessions.remove(&mac);
-        self.bss[index].sa_queries.remove(mac);
+        self.bss[index].remove_station(mac);
         ok("disassociated")
     }
 }
