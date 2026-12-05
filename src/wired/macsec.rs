@@ -8,6 +8,7 @@
 
 use std::{ffi::CString, time::Duration};
 
+use futures_util::TryStreamExt;
 use nl_macsec::{
     MacsecConfig as NlMacsecConfig, MacsecHandle, MacsecRxScConfig,
     MacsecSaConfig,
@@ -15,7 +16,8 @@ use nl_macsec::{
 use rtnetlink::{
     LinkMacSec, LinkMessageBuilder, LinkUnspec,
     packet_route::link::{
-        InfoData, InfoKind, InfoMacSec, MacSecCipherId, MacSecValidate,
+        InfoData, InfoKind, InfoMacSec, LinkAttribute, LinkInfo, LinkMessage,
+        MacSecCipherId, MacSecValidate,
     },
 };
 use shuli_core::{ErrorKind, WifiError};
@@ -39,6 +41,142 @@ fn sci_native(sci: &[u8; 8]) -> u64 {
 
 fn sci_be(sci: &[u8; 8]) -> u64 {
     u64::from_be_bytes(*sci)
+}
+
+fn validate_macsec_link(
+    name: &str,
+    attributes: &[LinkAttribute],
+    base_index: u32,
+    sci: [u8; 8],
+    replay_window: u32,
+    encrypt: bool,
+) -> Result<(), String> {
+    let mut mismatches = Vec::new();
+    match attributes.iter().find_map(|attribute| match attribute {
+        LinkAttribute::Link(index) => Some(*index),
+        _ => None,
+    }) {
+        Some(index) if index == base_index => {}
+        Some(index) => mismatches
+            .push(format!("base interface is {index}, expected {base_index}")),
+        None => mismatches.push("base interface is missing".to_string()),
+    }
+
+    let macsec_attributes = attributes.iter().find_map(|attribute| {
+        let LinkAttribute::LinkInfo(infos) = attribute else {
+            return None;
+        };
+        infos.iter().find_map(|info| match info {
+            LinkInfo::Data(InfoData::MacSec(attributes)) => {
+                Some(attributes.as_slice())
+            }
+            _ => None,
+        })
+    });
+    let Some(macsec_attributes) = macsec_attributes else {
+        return Err(format!(
+            "existing device {name} is not a MACsec link ({}); {}",
+            attributes.len(),
+            mismatches.join("; ")
+        ));
+    };
+
+    let get = |predicate: fn(&InfoMacSec) -> bool| {
+        macsec_attributes
+            .iter()
+            .find(|attribute| predicate(attribute))
+    };
+    let expected_sci = sci_native(&sci);
+    match get(|attribute| matches!(attribute, InfoMacSec::Sci(_))) {
+        Some(InfoMacSec::Sci(value)) if *value == expected_sci => {}
+        Some(InfoMacSec::Sci(value)) => mismatches.push(format!(
+            "SCI is {value:#018x}, expected {expected_sci:#018x}"
+        )),
+        _ => mismatches.push("SCI is missing".to_string()),
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::Encrypt(_))) {
+        Some(InfoMacSec::Encrypt(value)) if *value == encrypt => {}
+        Some(InfoMacSec::Encrypt(value)) => {
+            mismatches.push(format!("encrypt is {value}, expected {encrypt}"))
+        }
+        _ => mismatches.push("encrypt setting is missing".to_string()),
+    }
+    let replay_expected = replay_window > 0;
+    match get(|attribute| matches!(attribute, InfoMacSec::ReplayProtect(_))) {
+        Some(InfoMacSec::ReplayProtect(value)) if *value == replay_expected => {
+        }
+        Some(InfoMacSec::ReplayProtect(value)) => mismatches.push(format!(
+            "replay protection is {value}, expected {replay_expected}"
+        )),
+        _ => mismatches.push("replay protection is missing".to_string()),
+    }
+    if replay_expected {
+        match get(|attribute| matches!(attribute, InfoMacSec::Window(_))) {
+            Some(InfoMacSec::Window(value)) if *value == replay_window => {}
+            Some(InfoMacSec::Window(value)) => mismatches.push(format!(
+                "replay window is {value}, expected {replay_window}"
+            )),
+            _ => mismatches.push("replay window is missing".to_string()),
+        }
+    }
+    const DEFAULT_GCM_AES_128: u64 = 0x0080_0200_0100_0001;
+    let gcm_aes_128 = u64::from(MacSecCipherId::GcmAes128);
+    match get(|attribute| matches!(attribute, InfoMacSec::CipherSuite(_))) {
+        Some(InfoMacSec::CipherSuite(value))
+            if u64::from(*value) == DEFAULT_GCM_AES_128
+                || u64::from(*value) == gcm_aes_128 => {}
+        Some(InfoMacSec::CipherSuite(value)) => mismatches
+            .push(format!("cipher suite is {value:?}, expected GCM-AES-128")),
+        _ => mismatches.push("cipher suite is missing".to_string()),
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::IcvLen(_))) {
+        Some(InfoMacSec::IcvLen(16)) => {}
+        Some(InfoMacSec::IcvLen(value)) => {
+            mismatches.push(format!("ICV length is {value}, expected 16"))
+        }
+        _ => mismatches.push("ICV length is missing".to_string()),
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::Protect(_))) {
+        Some(InfoMacSec::Protect(true)) => {}
+        _ => mismatches.push("frame protection is not enabled".to_string()),
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::IncSci(_))) {
+        Some(InfoMacSec::IncSci(true)) => {}
+        _ => mismatches.push("SCI inclusion is not enabled".to_string()),
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::Es(_))) {
+        Some(InfoMacSec::Es(false)) => {}
+        _ => mismatches.push("end-station mode is not disabled".to_string()),
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::Scb(_))) {
+        Some(InfoMacSec::Scb(false)) => {}
+        _ => {
+            mismatches.push("single-copy broadcast is not disabled".to_string())
+        }
+    }
+    match get(|attribute| matches!(attribute, InfoMacSec::Validation(_))) {
+        Some(InfoMacSec::Validation(MacSecValidate::Strict)) => {}
+        Some(InfoMacSec::Validation(value)) => mismatches
+            .push(format!("validation mode is {value:?}, expected strict")),
+        _ => mismatches.push("validation mode is missing".to_string()),
+    }
+
+    if mismatches.is_empty() {
+        Ok(())
+    } else {
+        Err(mismatches.join("; "))
+    }
+}
+
+async fn link_by_name(
+    handle: &rtnetlink::Handle,
+    name: &str,
+) -> Result<Option<LinkMessage>, WifiError> {
+    let mut links = handle.link().get().match_name(name.to_string()).execute();
+    links
+        .try_next()
+        .await
+        .map_err(|e| macsec_err(format!("read link {name}: {e}")))
 }
 
 /// Drop the initial packet number from a TX SA after it reached the
@@ -107,11 +245,24 @@ impl MacsecDevice {
         if let Err(e) = handle.link().add(link.build()).execute().await {
             // Reusing an existing macsec netdev (from a previous run) is
             // fine; the SAs are installed below.
-            if libc_if_nametoindex(name).is_none() {
+            let Some(existing) = link_by_name(&handle, name).await? else {
                 return Err(macsec_err(format!(
                     "create macsec dev {name}: {e}"
                 )));
-            }
+            };
+            validate_macsec_link(
+                name,
+                &existing.attributes,
+                base_index,
+                sci,
+                replay_window,
+                encrypt,
+            )
+            .map_err(|mismatch| {
+                macsec_err(format!(
+                    "existing macsec dev {name} cannot be reused: {mismatch}"
+                ))
+            })?;
             log::debug!("reusing existing macsec dev {name}: {e}");
         }
 
@@ -149,6 +300,46 @@ impl MacsecDevice {
         let sci = sci_be(peer_sci);
         if let Some(rx_scs) = self.desired.rx_sc.as_mut() {
             rx_scs.retain(|sc| sc.sci != sci);
+        }
+        self.apply().await
+    }
+
+    /// Remove one transmit SA after it has been retired.
+    pub(crate) async fn remove_tx_sa(
+        &mut self,
+        an: u8,
+    ) -> Result<(), WifiError> {
+        let Some(tx_sas) = self.desired.tx_sa.as_mut() else {
+            return Ok(());
+        };
+        let before = tx_sas.len();
+        tx_sas.retain(|sa| sa.an != an);
+        if tx_sas.len() == before {
+            return Ok(());
+        }
+        self.apply().await
+    }
+
+    /// Remove one receive SA for `peer_sci` after it has been retired.
+    pub(crate) async fn remove_rx_sa(
+        &mut self,
+        peer_sci: &[u8; 8],
+        an: u8,
+    ) -> Result<(), WifiError> {
+        let sci = sci_be(peer_sci);
+        let Some(rx_scs) = self.desired.rx_sc.as_mut() else {
+            return Ok(());
+        };
+        let Some(sc) = rx_scs.iter_mut().find(|sc| sc.sci == sci) else {
+            return Ok(());
+        };
+        let Some(sa_list) = sc.sa_list.as_mut() else {
+            return Ok(());
+        };
+        let before = sa_list.len();
+        sa_list.retain(|sa| sa.an != an);
+        if sa_list.len() == before {
+            return Ok(());
         }
         self.apply().await
     }

@@ -18,7 +18,7 @@ use tokio::io::unix::AsyncFd;
 
 use crate::{
     eap::{
-        PAE_GROUP_ADDR, open_eapol_socket, recv_eapol_frame_full,
+        EapolFrame, PAE_GROUP_ADDR, open_eapol_socket, recv_eapol_frame_full,
         send_eapol_frame,
     },
     macsec::MacsecDevice,
@@ -719,13 +719,219 @@ struct Peer {
     rx_installed: bool,
 }
 
-/// One MKA participant for a wired port.
-pub(crate) struct MkaSession {
-    iface_name: String,
+/// External effects used by an MKA participant.
+///
+/// Keeping the EAPOL transport, clock, randomness, and MACsec netlink
+/// operations behind one boundary lets the protocol state machine run
+/// hermetically while production uses [`MkaNetIo`].
+#[allow(async_fn_in_trait)]
+pub(crate) trait MkaIo {
+    fn mac(&self) -> [u8; 6];
+    fn now(&self) -> Instant;
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WifiError>;
+    fn send(&mut self, payload: &[u8]) -> Result<(), WifiError>;
+    async fn receive(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<EapolFrame>, WifiError>;
+    async fn ensure_macsec(
+        &mut self,
+        base_iface: &str,
+        name: &str,
+        sci: [u8; 8],
+        replay_window: u32,
+        encrypt: bool,
+    ) -> Result<(), WifiError>;
+    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WifiError>;
+    async fn clear_sas(&mut self) -> Result<(), WifiError>;
+    async fn install_tx_sa(
+        &mut self,
+        an: u8,
+        ki: &KeyId,
+        sak: &[u8],
+        active: bool,
+    ) -> Result<(), WifiError>;
+    async fn install_rx_sa(
+        &mut self,
+        sci: &[u8; 8],
+        an: u8,
+        ki: &KeyId,
+        sak: &[u8],
+    ) -> Result<(), WifiError>;
+    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WifiError>;
+    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WifiError>;
+    async fn remove_rx_sa(
+        &mut self,
+        sci: &[u8; 8],
+        an: u8,
+    ) -> Result<(), WifiError>;
+    async fn shutdown(&mut self) -> Result<(), WifiError>;
+}
+
+/// Production MKA I/O: a raw EAPOL socket and the kernel MACsec device.
+pub(crate) struct MkaNetIo {
     fd: OwnedFd,
     async_fd: AsyncFd<OwnedFd>,
     if_index: u32,
     mac: [u8; 6],
+    macsec: Option<MacsecDevice>,
+}
+
+impl MkaNetIo {
+    pub(crate) fn open(iface_name: &str) -> Result<Self, WifiError> {
+        let (fd, if_index, mac) = open_eapol_socket(iface_name)?;
+        let cloned_fd = fd
+            .try_clone()
+            .map_err(|e| mka_err(format!("EAPOL socket: {e}")))?;
+        // SAFETY: the cloned `OwnedFd` stays open and keeps the same
+        // descriptor for the entire lifetime of the `AsyncFd`.
+        let async_fd = unsafe { AsyncFd::register(cloned_fd) }
+            .map_err(|e| mka_err(format!("EAPOL socket: {e}")))?;
+        Ok(Self {
+            fd,
+            async_fd,
+            if_index,
+            mac,
+            macsec: None,
+        })
+    }
+}
+
+impl MkaIo for MkaNetIo {
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WifiError> {
+        getrandom::fill(out).map_err(|e| mka_err(format!("random bytes: {e}")))
+    }
+
+    fn send(&mut self, payload: &[u8]) -> Result<(), WifiError> {
+        send_eapol_frame(self.fd.as_raw_fd(), self.if_index, &self.mac, payload)
+    }
+
+    async fn receive(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<EapolFrame>, WifiError> {
+        let readable =
+            tokio::time::timeout(timeout, self.async_fd.readable()).await;
+        let mut guard = match readable {
+            Ok(Ok(guard)) => guard,
+            Ok(Err(e)) => {
+                return Err(mka_err(format!("EAPOL socket: {e:?}")));
+            }
+            Err(_) => return Ok(None),
+        };
+        match guard
+            .try_io(|inner| recv_eapol_frame_full(inner.get_ref().as_raw_fd()))
+        {
+            Ok(Ok(frame)) => Ok(frame),
+            Ok(Err(e)) => Err(mka_err(format!("EAPOL socket: {e}"))),
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn ensure_macsec(
+        &mut self,
+        base_iface: &str,
+        name: &str,
+        sci: [u8; 8],
+        replay_window: u32,
+        encrypt: bool,
+    ) -> Result<(), WifiError> {
+        if self.macsec.is_some() {
+            return Ok(());
+        }
+        let dev =
+            MacsecDevice::create(base_iface, name, sci, replay_window, encrypt)
+                .await?;
+        log::info!("MACsec device {} ready", dev.name());
+        self.macsec = Some(dev);
+        Ok(())
+    }
+
+    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.remove_rx_sc(sci).await?;
+        }
+        Ok(())
+    }
+
+    async fn clear_sas(&mut self) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.clear_sas().await?;
+        }
+        Ok(())
+    }
+
+    async fn install_tx_sa(
+        &mut self,
+        an: u8,
+        ki: &KeyId,
+        sak: &[u8],
+        active: bool,
+    ) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.install_tx_sa(an, ki, sak, active).await?;
+        }
+        Ok(())
+    }
+
+    async fn install_rx_sa(
+        &mut self,
+        sci: &[u8; 8],
+        an: u8,
+        ki: &KeyId,
+        sak: &[u8],
+    ) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.install_rx_sa(sci, an, ki, sak).await?;
+        }
+        Ok(())
+    }
+
+    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.set_tx_sa_active(an).await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.remove_tx_sa(an).await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_rx_sa(
+        &mut self,
+        sci: &[u8; 8],
+        an: u8,
+    ) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.as_mut() {
+            dev.remove_rx_sa(sci, an).await?;
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), WifiError> {
+        if let Some(dev) = self.macsec.take() {
+            dev.remove().await?;
+        }
+        Ok(())
+    }
+}
+
+/// One MKA participant for a wired port.
+pub(crate) struct MkaSession<I = MkaNetIo> {
+    iface_name: String,
+    io: I,
     ckn: Vec<u8>,
     kek: Vec<u8>,
     ick: Vec<u8>,
@@ -734,7 +940,6 @@ pub(crate) struct MkaSession {
     macsec_iface: String,
     replay_window: u32,
     encrypt: bool,
-    macsec: Option<MacsecDevice>,
     mi: [u8; MI_LEN],
     mn: u32,
     peers: Vec<Peer>,
@@ -827,31 +1032,46 @@ fn mn_is_recent(own_next_mn: u32, peer_mn: u32) -> bool {
         || peer_mn == own_next_mn.wrapping_sub(2)
 }
 
-impl MkaSession {
+/// An SCI identifies one MKA participant. Ignore an MKPDU whose SCI
+/// is already used by another live participant or by this actor.
+fn duplicate_sci(
+    peers: &[Peer],
+    own_sci: [u8; 8],
+    sender_mi: [u8; MI_LEN],
+    sender_sci: [u8; 8],
+) -> bool {
+    sender_sci == [0u8; 8]
+        || sender_sci == own_sci
+        || peers
+            .iter()
+            .any(|peer| peer.sci == sender_sci && peer.mi != sender_mi)
+}
+
+impl MkaSession<MkaNetIo> {
     pub(crate) fn new(
         iface_name: &str,
         config: &MacsecConfig,
     ) -> Result<Self, WifiError> {
+        let io = MkaNetIo::open(iface_name)?;
+        Self::new_with_io(iface_name, config, io)
+    }
+}
+
+impl<I: MkaIo> MkaSession<I> {
+    pub(crate) fn new_with_io(
+        iface_name: &str,
+        config: &MacsecConfig,
+        mut io: I,
+    ) -> Result<Self, WifiError> {
         config.validate()?;
-        let (fd, if_index, mac) = open_eapol_socket(iface_name)?;
-        let cloned_fd = fd
-            .try_clone()
-            .map_err(|e| mka_err(format!("EAPOL socket: {e}")))?;
-        // SAFETY: the cloned `OwnedFd` stays open and keeps the same
-        // descriptor for the entire lifetime of the `AsyncFd`.
-        let async_fd = unsafe { AsyncFd::register(cloned_fd) }
-            .map_err(|e| mka_err(format!("EAPOL socket: {e}")))?;
         let kek = derive_kek(&config.cak, &config.ckn)?;
         let ick = derive_ick(&config.cak, &config.ckn)?;
         let mut mi = [0u8; MI_LEN];
-        getrandom::fill(&mut mi)
-            .map_err(|e| mka_err(format!("random MI: {e}")))?;
+        io.fill_random(&mut mi)?;
+        let now = io.now();
         let mut session = Self {
             iface_name: iface_name.to_string(),
-            fd,
-            async_fd,
-            if_index,
-            mac,
+            io,
             ckn: config.ckn.clone(),
             kek,
             ick,
@@ -860,7 +1080,6 @@ impl MkaSession {
             macsec_iface: config.macsec_iface_name().to_string(),
             replay_window: config.replay_window,
             encrypt: config.encrypt,
-            macsec: None,
             mi,
             mn: 1,
             peers: Vec::new(),
@@ -877,9 +1096,9 @@ impl MkaSession {
             sak: None,
             dist_sak: None,
             next_kn: 1,
-            last_hello: Instant::now()
+            last_hello: now
                 .checked_sub(Duration::from_secs(MKA_HELLO_SECS))
-                .unwrap_or_else(Instant::now),
+                .unwrap_or(now),
             last_sak_time: None,
             need_send: true,
             need_new_sak: false,
@@ -890,7 +1109,7 @@ impl MkaSession {
 
     fn actor_sci(&self) -> [u8; 8] {
         let mut sci = [0u8; 8];
-        sci[..6].copy_from_slice(&self.mac);
+        sci[..6].copy_from_slice(&self.io.mac());
         sci[6..].copy_from_slice(&1u16.to_be_bytes());
         sci
     }
@@ -898,43 +1117,21 @@ impl MkaSession {
     pub(crate) async fn run(&mut self) -> Result<bool, WifiError> {
         self.ensure_macsec().await?;
         let expired_scis = self.expire_peers();
-        if let Some(dev) = self.macsec.as_mut() {
-            for sci in &expired_scis {
-                dev.remove_rx_sc(sci).await?;
-            }
+        for sci in &expired_scis {
+            self.io.remove_rx_sc(sci).await?;
         }
         self.drop_unsecure_sak().await?;
 
-        let now = Instant::now();
+        let now = self.io.now();
         let next_hello = self.last_hello + Duration::from_secs(MKA_HELLO_SECS);
         if self.need_send || now >= next_hello {
             self.send_mkpdu().await?;
         }
 
         let next_hello = self.last_hello + Duration::from_secs(MKA_HELLO_SECS);
-        let wait = next_hello.saturating_duration_since(Instant::now());
-        let readable =
-            tokio::time::timeout(wait, self.async_fd.readable()).await;
-        match readable {
-            Ok(Ok(mut guard)) => {
-                let result = guard.try_io(|inner| {
-                    recv_eapol_frame_full(inner.get_ref().as_raw_fd())
-                });
-                match result {
-                    Ok(Ok(Some(frame))) => {
-                        self.handle_frame(frame).await?;
-                    }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(e)) => {
-                        return Err(mka_err(format!("EAPOL socket: {e}")));
-                    }
-                    Err(_) => {}
-                }
-            }
-            Ok(Err(e)) => {
-                return Err(mka_err(format!("EAPOL socket: {e:?}")));
-            }
-            Err(_) => {}
+        let wait = next_hello.saturating_duration_since(self.io.now());
+        if let Some(frame) = self.io.receive(wait).await? {
+            self.handle_frame(frame).await?;
         }
 
         self.expire_peers();
@@ -949,21 +1146,16 @@ impl MkaSession {
     }
 
     async fn ensure_macsec(&mut self) -> Result<(), WifiError> {
-        if self.macsec.is_some() {
-            return Ok(());
-        }
         let sci = self.actor_sci();
-        let dev = MacsecDevice::create(
-            &self.iface_name,
-            &self.macsec_iface,
-            sci,
-            self.replay_window,
-            self.encrypt,
-        )
-        .await?;
-        log::info!("MACsec device {} ready", dev.name());
-        self.macsec = Some(dev);
-        Ok(())
+        self.io
+            .ensure_macsec(
+                &self.iface_name,
+                &self.macsec_iface,
+                sci,
+                self.replay_window,
+                self.encrypt,
+            )
+            .await
     }
 
     fn find_peer(&self, mi: &[u8; MI_LEN]) -> Option<usize> {
@@ -981,7 +1173,7 @@ impl MkaSession {
             return Ok(());
         }
         // Packet sockets may echo our own transmitted frame back.
-        if frame.src == self.mac {
+        if frame.src == self.io.mac() {
             return Ok(());
         }
         let pdu = match MkaPdu::parse(
@@ -1027,7 +1219,21 @@ impl MkaSession {
             return Ok(());
         }
 
-        let now = Instant::now();
+        if duplicate_sci(
+            &self.peers,
+            self.actor_sci(),
+            pdu.basic.mi,
+            pdu.basic.sci,
+        ) {
+            log::warn!(
+                "ignoring MKA peer {:02x?} with duplicate SCI {:02x?}",
+                pdu.basic.mi,
+                pdu.basic.sci
+            );
+            return Ok(());
+        }
+
+        let now = self.io.now();
         let peer_idx = self.find_peer(&pdu.basic.mi);
         let is_new = peer_idx.is_none();
         let idx = match peer_idx {
@@ -1146,7 +1352,8 @@ impl MkaSession {
                     self.activate_tx_sa().await?;
                     self.need_send = true;
                 }
-                if self.peers.iter().filter(|p| p.live).all(|p| p.rx_ready) {
+                if self.all_live_peers_rx_ready() {
+                    self.retire_old_sak().await?;
                     self.dist_sak = None;
                 }
             } else if !self.is_key_server
@@ -1157,6 +1364,7 @@ impl MkaSession {
             {
                 self.ltx = true;
                 self.activate_tx_sa().await?;
+                self.retire_old_sak().await?;
                 self.need_send = true;
             }
         }
@@ -1210,27 +1418,27 @@ impl MkaSession {
                 if !scis.contains(&sender_sci) {
                     scis.push(sender_sci);
                 }
-                if let Some(dev) = self.macsec.as_mut() {
-                    for sci in &scis {
-                        dev.install_rx_sa(
+                for sci in &scis {
+                    self.io
+                        .install_rx_sa(
                             sci,
                             dist.an,
                             &ki,
                             self.sak.as_ref().unwrap(),
                         )
                         .await?;
-                    }
-                    dev.install_tx_sa(
+                }
+                self.io
+                    .install_tx_sa(
                         dist.an,
                         &ki,
                         self.sak.as_ref().unwrap(),
                         false,
                     )
                     .await?;
-                    for peer in &mut self.peers {
-                        if peer.live && scis.contains(&peer.sci) {
-                            peer.rx_installed = true;
-                        }
+                for peer in &mut self.peers {
+                    if peer.live && scis.contains(&peer.sci) {
+                        peer.rx_installed = true;
                     }
                 }
                 self.need_send = true;
@@ -1258,14 +1466,12 @@ impl MkaSession {
             return Ok(());
         };
         let pending = pending_rx_scis(&self.peers);
-        if pending.is_empty() || self.macsec.is_none() {
+        if pending.is_empty() {
             return Ok(());
         }
         let an = self.lan;
-        if let Some(dev) = self.macsec.as_mut() {
-            for sci in &pending {
-                dev.install_rx_sa(sci, an, &ki, &sak).await?;
-            }
+        for sci in &pending {
+            self.io.install_rx_sa(sci, an, &ki, &sak).await?;
         }
         for peer in &mut self.peers {
             if pending.contains(&peer.sci) {
@@ -1277,7 +1483,7 @@ impl MkaSession {
 
     fn reset_mi(&mut self) {
         let mut mi = [0u8; MI_LEN];
-        if getrandom::fill(&mut mi).is_err() {
+        if self.io.fill_random(&mut mi).is_err() {
             mi = [0x5a; MI_LEN];
         }
         self.mi = mi;
@@ -1287,18 +1493,23 @@ impl MkaSession {
         self.key_server_sci = [0u8; 8];
         self.lki = None;
         self.oki = None;
+        self.lan = 0;
+        self.oan = 0;
         self.sak = None;
         self.dist_sak = None;
+        self.next_kn = 1;
         self.last_sak_time = None;
         self.ltx = false;
         self.lrx = false;
+        self.otx = false;
+        self.orx = false;
         self.need_new_sak = false;
     }
 
     /// Drop peers that stopped sending MKPDUs and return the SCIs whose
     /// RX secure channels must be removed from the kernel.
     fn expire_peers(&mut self) -> Vec<[u8; 8]> {
-        let now = Instant::now();
+        let now = self.io.now();
         let before = self.peers.len();
         let mut expired_scis = Vec::new();
         self.peers.retain(|p| {
@@ -1325,6 +1536,38 @@ impl MkaSession {
         self.peers.iter().any(|p| p.live)
     }
 
+    fn all_live_peers_rx_ready(&self) -> bool {
+        self.has_live_peer()
+            && self.peers.iter().filter(|p| p.live).all(|p| p.rx_ready)
+    }
+
+    /// Remove the previous SAK once every live peer uses the latest one.
+    async fn retire_old_sak(&mut self) -> Result<(), WifiError> {
+        if self.is_key_server && !self.all_live_peers_rx_ready() {
+            return Ok(());
+        }
+        let Some(old_ki) = self.oki else {
+            return Ok(());
+        };
+        let old_an = self.oan;
+        self.io.remove_tx_sa(old_an).await?;
+        let scis: Vec<[u8; 8]> = self
+            .peers
+            .iter()
+            .filter(|peer| peer.sci != [0u8; 8])
+            .map(|peer| peer.sci)
+            .collect();
+        for sci in &scis {
+            self.io.remove_rx_sa(sci, old_an).await?;
+        }
+        self.oki = None;
+        self.oan = 0;
+        self.otx = false;
+        self.orx = false;
+        log::info!("MKA: retired old SAK KN={} AN={old_an}", old_ki.kn);
+        Ok(())
+    }
+
     fn is_elected_key_server(&self, sci: &[u8; 8]) -> bool {
         self.key_server_sci != [0u8; 8] && sci == &self.key_server_sci
     }
@@ -1345,9 +1588,7 @@ impl MkaSession {
             return Ok(());
         }
         log::info!("MKA: no live peers left; dropping SAs");
-        if let Some(dev) = self.macsec.as_mut() {
-            dev.clear_sas().await?;
-        }
+        self.io.clear_sas().await?;
         self.lki = None;
         self.oki = None;
         self.lan = 0;
@@ -1369,10 +1610,7 @@ impl MkaSession {
 
     /// Remove the MACsec netdev and its SAs.
     pub(crate) async fn shutdown(&mut self) -> Result<(), WifiError> {
-        if let Some(dev) = self.macsec.take() {
-            dev.remove().await?;
-        }
-        Ok(())
+        self.io.shutdown().await
     }
 
     fn elect_key_server(&mut self) {
@@ -1450,15 +1688,14 @@ impl MkaSession {
             // until MKA Life Time has elapsed since the previous one.
             let elapsed = self
                 .last_sak_time
-                .map(|time| time.elapsed())
+                .map(|time| self.io.now().saturating_duration_since(time))
                 .unwrap_or(Duration::MAX);
             if elapsed < Duration::from_secs(MKA_LIFE_SECS) {
                 return Ok(());
             }
         }
         let mut sak = vec![0u8; 16];
-        getrandom::fill(&mut sak)
-            .map_err(|e| mka_err(format!("random SAK: {e}")))?;
+        self.io.fill_random(&mut sak)?;
         let kn = self.next_kn;
         self.next_kn = self.next_kn.wrapping_add(1).max(1);
         let an = (self.lan + 1) & 0x03;
@@ -1473,7 +1710,7 @@ impl MkaSession {
         self.ltx = false;
         self.lrx = true;
         self.sak = Some(sak.clone());
-        self.last_sak_time = Some(Instant::now());
+        self.last_sak_time = Some(self.io.now());
         self.need_new_sak = false;
         for peer in &mut self.peers {
             peer.rx_ready = false;
@@ -1488,15 +1725,13 @@ impl MkaSession {
         });
 
         let peer_scis = live_peer_scis(&self.peers);
-        if let Some(dev) = self.macsec.as_mut() {
-            dev.install_tx_sa(an, &ki, &sak, false).await?;
-            for sci in &peer_scis {
-                dev.install_rx_sa(sci, an, &ki, &sak).await?;
-            }
-            for peer in &mut self.peers {
-                if peer.live && peer_scis.contains(&peer.sci) {
-                    peer.rx_installed = true;
-                }
+        self.io.install_tx_sa(an, &ki, &sak, false).await?;
+        for sci in &peer_scis {
+            self.io.install_rx_sa(sci, an, &ki, &sak).await?;
+        }
+        for peer in &mut self.peers {
+            if peer.live && peer_scis.contains(&peer.sci) {
+                peer.rx_installed = true;
             }
         }
         self.need_send = true;
@@ -1505,10 +1740,7 @@ impl MkaSession {
     }
 
     async fn activate_tx_sa(&mut self) -> Result<(), WifiError> {
-        if let Some(dev) = self.macsec.as_mut() {
-            dev.set_tx_sa_active(self.lan).await?;
-        }
-        Ok(())
+        self.io.set_tx_sa_active(self.lan).await
     }
 
     async fn send_mkpdu(&mut self) -> Result<(), WifiError> {
@@ -1559,15 +1791,11 @@ impl MkaSession {
                 None
             },
         };
-        let frame = pdu.build_eapol(&PAE_GROUP_ADDR, &self.mac, &self.ick)?;
-        send_eapol_frame(
-            self.fd.as_raw_fd(),
-            self.if_index,
-            &self.mac,
-            &frame,
-        )?;
+        let mac = self.io.mac();
+        let frame = pdu.build_eapol(&PAE_GROUP_ADDR, &mac, &self.ick)?;
+        self.io.send(&frame)?;
         self.mn = self.mn.wrapping_add(1).max(1);
-        self.last_hello = Instant::now();
+        self.last_hello = self.io.now();
         self.need_send = false;
         Ok(())
     }
