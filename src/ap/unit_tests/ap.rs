@@ -19,9 +19,9 @@ use super::{
     bind_control_socket, build_eap_config, channel_number,
     deleted_station_attrs, ft_assoc_ies, handle_control_client,
     inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
-    nl80211_hidden_ssid_mode, ok, run_control_server, should_answer_probe,
-    start_ap_security_attrs, start_bss, station_blocks_group_rekey,
-    station_inactive_time, stop_bss,
+    nl80211_hidden_ssid_mode, ok, run_control_server, sae_commit_body,
+    sae_h2e_token_matches, should_answer_probe, start_ap_security_attrs,
+    start_bss, station_blocks_group_rekey, station_inactive_time, stop_bss,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
@@ -797,4 +797,39 @@ async fn station_removal_clears_authentication_and_query_state() {
     assert!(!bss.sae_sessions.contains_key(&mac));
     assert!(!bss.sa_queries.remove(mac));
     assert!(!bss.remove_station(mac));
+}
+
+#[test]
+fn sae_anti_clogging_tokens_are_checked_without_crypto() {
+    let token = [0x11, 0x22, 0x33, 0x44];
+    let mut hnp = Vec::new();
+    hnp.extend_from_slice(&19u16.to_le_bytes());
+    hnp.extend_from_slice(&token);
+    hnp.extend_from_slice(&[0xaa; 32]);
+    hnp.extend_from_slice(&[0xbb; 64]);
+    hnp.extend_from_slice(&[0xcc, 0xdd]);
+    let (scalar, element, elements) =
+        sae_commit_body(&hnp, false, true, &token).expect("valid HnP token");
+    assert_eq!(scalar, &[0xaa; 32]);
+    assert_eq!(element, &[0xbb; 64]);
+    assert_eq!(elements, &[0xcc, 0xdd]);
+    assert!(sae_commit_body(&hnp, false, true, &[0; 4]).is_none());
+
+    let mut h2e = Vec::new();
+    h2e.extend_from_slice(&19u16.to_le_bytes());
+    h2e.extend_from_slice(&[0xaa; 32]);
+    h2e.extend_from_slice(&[0xbb; 64]);
+    h2e.push(255);
+    h2e.push(1 + token.len() as u8);
+    h2e.push(93);
+    h2e.extend_from_slice(&token);
+    let (_, _, elements) =
+        sae_commit_body(&h2e, true, true, &token).expect("valid H2E token");
+    assert!(sae_h2e_token_matches(elements, &token));
+    assert!(!sae_h2e_token_matches(elements, &[0; 4]));
+    assert!(sae_commit_body(&h2e, true, true, &[0; 4]).is_none());
+
+    let mut missing = h2e.clone();
+    missing.truncate(98);
+    assert!(sae_commit_body(&missing, true, true, &token).is_none());
 }
