@@ -8,5 +8,4 @@ mod crypto_ocv;
 mod crypto_owe;
 mod crypto_sae;
 mod pmksa;
-mod scan;
-mod wifi_integration;
+mod scan_security;

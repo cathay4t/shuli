@@ -13,8 +13,12 @@
    Personal (PSK, SAE), OWE, WPA2/WPA3-Enterprise (EAP-TLS), 802.11r fast
    BSS transition, 802.11k neighbor reports, and 802.11v BSS transition
    management. Multiple radios and BSSes are configured in YAML and
-   controlled through a Unix domain socket; the WiFi integration tests
-   now run against `shuli-apd` instead of hostapd.
+   controlled through a Unix domain socket; the Rust WiFi integration
+   tests now run against `shuli-apd` instead of hostapd.
+ - Add a feature-gated rstest WiFi integration suite for `shuli-wifi`
+   against `shuli-ap`, plus a pytest interoperability matrix covering
+   `shulid` against `shuli-apd` and hostapd, and wpa_supplicant against
+   `shuli-apd`.
  - Add `shuli-ipsec`: a native IKEv2 client and Linux XFRM manager with
    PSK, X.509, and EAP-TLS client authentication, traffic-selector
    narrowing, Child SA rekeying, NAT-T, DPD, and ownership-scoped XFRM

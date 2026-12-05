@@ -8,8 +8,8 @@ license.workspace = true
 authors.workspace = true
 documentation.workspace = true
 repository.workspace = true
-# Tests are unit tests declared as `mod tests` in lib.rs, not
-# integration tests in the tests/ directory.
+# Unit tests live under `unit_tests/`; the `hwsim-tests` feature
+# enables the in-crate rust integration tests.
 autotests = false
 
 [lib]
@@ -19,6 +19,7 @@ path = "lib.rs"
 [features]
 default = ["enterprise"]
 enterprise = ["shuli-core/eap"]
+hwsim-tests = []
 
 [dependencies]
 shuli-core = { workspace = true, features = [
@@ -50,6 +51,7 @@ libc.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+rstest.workspace = true
 serde_json.workspace = true
 env_logger.workspace = true
 shuli-ap.workspace = true

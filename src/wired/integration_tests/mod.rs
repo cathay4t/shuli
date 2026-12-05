@@ -98,9 +98,10 @@ impl Drop for WiredVethEnv {
 /// TLS 1.3 server config for the in-test wired authenticator.
 fn wired_server_config() -> ServerConfig {
     let cert =
-        cert_from_pem(include_str!("../../testdata/certs/server.pem")).unwrap();
-    let key =
-        key_from_pem(include_str!("../../testdata/certs/server.key")).unwrap();
+        cert_from_pem(include_str!("../../../testdata/certs/server.pem"))
+            .unwrap();
+    let key = key_from_pem(include_str!("../../../testdata/certs/server.key"))
+        .unwrap();
     ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)

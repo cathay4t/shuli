@@ -22,7 +22,7 @@ mod error;
 pub mod wifi_crypto;
 
 #[cfg(test)]
-mod tests;
+mod unit_tests;
 
 pub use self::error::{ErrorKind, WifiError};
 #[cfg(feature = "eap")]

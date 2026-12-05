@@ -10,11 +10,15 @@
 //! process exits. No manual environment preparation is needed.
 //!
 //! They require root (they touch the kernel wifi stack) and are skipped
-//! with a message when the test binary is not running as root. They run
-//! as root automatically: `.cargo/config.toml` sets the test runner to
-//! `sudo` and `RUST_TEST_THREADS=1`, so plain `cargo test --workspace`
-//! runs the hardware tests serially. The radios themselves are created
-//! exactly once per test process.
+//! with a message when the test binary is not running as root. The
+//! `hwsim-tests` feature keeps them out of the ordinary unit-test job; run
+//! them serially with:
+//!
+//! ```text
+//! sudo -E cargo test -p shuli-wifi --lib --features hwsim-tests
+//! ```
+//!
+//! The radios themselves are created exactly once per test process.
 //!
 //! A stray wifi daemon on the node (wpa_supplicant, NetworkManager, iwd)
 //! will grab the fresh hwsim radios, run its own scans / connect them, and
@@ -34,6 +38,7 @@ use std::{
 use genetlink::RawGenlMessage;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_packet_generic::GenlMessage;
+use rstest::rstest;
 #[cfg(feature = "enterprise")]
 use shuli_ap::EapServerConfig;
 use shuli_ap::{
@@ -1405,6 +1410,7 @@ async fn drain_pending_events(client: &mut WifiClient) {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_open_connect() {
     init_logger();
@@ -1430,6 +1436,7 @@ async fn wifi_client_open_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ht40_connect() {
     init_logger();
@@ -1490,6 +1497,7 @@ async fn wifi_client_ht40_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_acs_selects_a_usable_channel() {
     init_logger();
@@ -1515,6 +1523,7 @@ async fn wifi_client_acs_selects_a_usable_channel() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_vht80_connect() {
     init_logger();
@@ -1554,6 +1563,7 @@ async fn wifi_client_vht80_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_he80_connect() {
     init_logger();
@@ -1593,6 +1603,7 @@ async fn wifi_client_he80_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_eht80_connect() {
     init_logger();
@@ -1619,6 +1630,7 @@ async fn wifi_client_eht80_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_bridge_attachment() {
     init_logger();
@@ -1662,6 +1674,7 @@ async fn wifi_client_ap_bridge_attachment() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
     init_logger();
@@ -1700,6 +1713,7 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_mac_allow_list() {
     init_logger();
@@ -1736,6 +1750,7 @@ async fn wifi_client_ap_mac_allow_list() {
     let _ = std::fs::remove_file(path);
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_mac_deny_list() {
     init_logger();
@@ -1773,6 +1788,7 @@ async fn wifi_client_ap_mac_deny_list() {
     let _ = std::fs::remove_file(path);
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_base_compatibility() {
     init_logger();
@@ -1832,6 +1848,7 @@ async fn wifi_client_ap_base_compatibility() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_wmm_uapsd_advertisement() {
     init_logger();
@@ -1860,6 +1877,7 @@ async fn wifi_client_ap_wmm_uapsd_advertisement() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_open_5ghz_country() {
     init_logger();
@@ -1888,6 +1906,7 @@ async fn wifi_client_ap_open_5ghz_country() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_recovers_from_radar_detection() {
     init_logger();
@@ -1944,6 +1963,7 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_rejects_station_over_limit() {
     init_logger();
@@ -1985,6 +2005,7 @@ async fn wifi_client_ap_rejects_station_over_limit() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_rejects_too_large_listen_interval() {
     init_logger();
@@ -2018,6 +2039,7 @@ async fn wifi_client_ap_rejects_too_large_listen_interval() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_manager_reports_listen_interval_rejection() {
     init_logger();
@@ -2083,6 +2105,7 @@ async fn wifi_manager_reports_listen_interval_rejection() {
     shutdown_manager(manager).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_inactivity_expires_station() {
     init_logger();
@@ -2119,6 +2142,7 @@ async fn wifi_client_ap_inactivity_expires_station() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_owe_connect() {
     init_logger();
@@ -2142,6 +2166,7 @@ async fn wifi_client_owe_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_reports_tkip_group_as_no_support() {
     init_logger();
@@ -2180,6 +2205,7 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
 /// the kernel was still busy with the first one, failed with
 /// `Device or resource busy`, and lost the connection attempt to the
 /// 10-second backoff. The update must drain the in-flight scan first.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
     init_logger();
@@ -2231,6 +2257,7 @@ async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
 /// saved network list with its entries in a different order. Order is not
 /// part of a network's identity, so the update must be a no-op and must
 /// not reset the running scan.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
     init_logger();
@@ -2280,6 +2307,7 @@ async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
 /// leave the radio associated. A fresh `WifiClient` must clear that stale
 /// kernel state at init; otherwise the first `AUTHENTICATE` fails with
 /// -EALREADY and the client loops scan -> auth -> EALREADY forever.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_init_clears_stale_connection() {
     init_logger();
@@ -2328,6 +2356,7 @@ async fn wifi_client_init_clears_stale_connection() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_scan_free_reconnect_using_exported_hints() {
     init_logger();
@@ -2387,6 +2416,7 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
 /// `wowlan: true` configured) must degrade gracefully (report
 /// unsupported, keep connecting) instead of failing. WoWLAN is opt-in
 /// and defaults to off.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wowlan_unsupported_graceful() {
     init_logger();
@@ -2423,6 +2453,7 @@ async fn wifi_client_wowlan_unsupported_graceful() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_connect() {
     init_logger();
@@ -2448,6 +2479,7 @@ async fn wifi_client_sae_connect() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_group_configuration() {
     init_logger();
@@ -2478,6 +2510,7 @@ async fn wifi_client_sae_group_configuration() {
 /// `ErrorKind::WrongPassword` from `WifiClient::run()` instead of a
 /// generic retry state, so callers can tell the user to check the
 /// configured password.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wrong_sae_password_raises_error() {
     init_logger();
@@ -2509,6 +2542,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
 /// demand a token on every SAE commit (`use_anti_clogging()` returns 1
 /// unconditionally), so a successful connection proves the client
 /// re-sends its commit with the echoed token.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_anti_clogging() {
     init_logger();
@@ -2538,6 +2572,7 @@ async fn wifi_client_sae_anti_clogging() {
 /// commits. The token is carried before the scalar in HnP (unlike the
 /// extended element after the commit-element used by H2E), so this
 /// covers the AP's HnP commit parsing.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_hnp_anti_clogging() {
     init_logger();
@@ -2573,6 +2608,7 @@ async fn wifi_client_sae_hnp_anti_clogging() {
 /// well-behaved AP; that restart remains a safety net for APs that
 /// omit/misreport RSNXE yet still only accept HnP. An H2E-only network
 /// must fail instead.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_hnp_fallback() {
     init_logger();
@@ -2628,6 +2664,7 @@ async fn wifi_client_sae_hnp_fallback() {
 /// identifier into the H2E PWE and the commit's Password Identifier
 /// element, so the AP (which only knows `12345678|id=corp-id`)
 /// accepts the connection.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_password_identifier() {
     init_logger();
@@ -2657,6 +2694,7 @@ async fn wifi_client_sae_password_identifier() {
 /// BIP-GMAC-256 negotiation.  The client picks the AP's
 /// group management cipher, installs the IGTK with it, and survives an
 /// SA Query (protected action frames must reach the kernel).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_bip_gmac256() {
     init_logger();
@@ -2742,6 +2780,7 @@ async fn wifi_client_sae_bip_gmac256() {
 /// an AP that sends the Transition Disable KDE must
 /// still connect (the KDE is parsed and logged; the bits are a policy
 /// hint for future profile changes).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_transition_disable() {
     init_logger();
@@ -2769,6 +2808,7 @@ async fn wifi_client_sae_transition_disable() {
 
 /// Extended Key ID SAE connection - the AP selects a
 /// pairwise key id and the client installs the PTK RX-then-TX.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_ext_key_id() {
     init_logger();
@@ -2795,6 +2835,7 @@ async fn wifi_client_sae_ext_key_id() {
     shutdown_client(&mut client).await;
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_client_multi_network_connect() {
     init_logger();
@@ -2897,6 +2938,7 @@ async fn wifi_client_multi_network_connect() {
 /// kernel's SA Query responder answers it), and the AP disassociates a
 /// STA that gives no answer. Surviving the SA Query therefore proves
 /// the IGTK reached the kernel.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_pmf_sa_query() {
     init_logger();
@@ -2972,6 +3014,7 @@ async fn wifi_client_sae_pmf_sa_query() {
 /// WPA2-PSK with optional PMF (MFPC). The AP has ieee80211w=1, so
 /// the MFPC-bit RSNE negotiates PMF and the 4-way Message 3 carries an
 /// IGTK KDE; the connection must complete through PORT_AUTHORIZED.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_psk_pmf_connect() {
     init_logger();
@@ -3015,6 +3058,7 @@ async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
 
 /// The AP rotates GTK/IGTK on its timer, sends Group Message 1, validates
 /// Message 2, and keeps the encrypted data path alive.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_group_rekey() {
     init_logger();
@@ -3031,6 +3075,7 @@ async fn wifi_client_wpa2_group_rekey() {
 
 /// The AP starts a fresh 4-way handshake on its PTK timer and keeps the
 /// live link authorized after installing the replacement PTK.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_ptk_rekey() {
     init_logger();
@@ -3047,6 +3092,7 @@ async fn wifi_client_wpa2_ptk_rekey() {
 
 /// A WPA2-PSK BSS without a global passphrase authenticates the station
 /// with the PMK selected from `wpa_psk_file` by its MAC address.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_per_station_psk_file() {
     init_logger();
@@ -3079,6 +3125,7 @@ async fn wifi_client_wpa2_per_station_psk_file() {
 /// additionally pushes traffic over the encrypted data path: with the STA
 /// and AP on the same 192.0.2.0/24, an ICMP echo must round-trip through
 /// the installed PTK/GTK.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_psk_connect() {
     init_logger();
@@ -3109,6 +3156,7 @@ async fn wifi_client_wpa2_psk_connect() {
 /// Adding a wifi-phy to a running client must not disturb the
 /// already-connected interface, and the dynamically added interface
 /// must be driven by the shared client (dynamic event routing).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_add_iface_keeps_existing_connection() {
     init_logger();
@@ -3209,6 +3257,7 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
 /// The public manager owns persistent workers. Dropping a subscription
 /// waiter must not stop either interface's state machine, and both
 /// interfaces must make progress independently.
+#[rstest]
 #[tokio::test]
 async fn wifi_manager_runs_two_interfaces_without_run_polling() {
     init_logger();
@@ -3288,6 +3337,7 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
     init_logger();
@@ -3339,6 +3389,7 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
 /// Control commands travel through the same safe event path as kernel
 /// frames. Updating the desired networks while the worker is connected
 /// must not race or cancel the state machine.
+#[rstest]
 #[tokio::test]
 async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
     init_logger();
@@ -3399,6 +3450,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
 /// A wrong WPA2-PSK passphrase must surface as an explicit
 /// `ErrorKind::WrongPassword` (either from the Message 3 MIC check or
 /// from the AP disconnecting the initial 4-way handshake).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wrong_wpa2_password_raises_error() {
     init_logger();
@@ -3430,6 +3482,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
 /// against shuli-apd, with the encrypted data path exercised end-to-end
 /// (KDV 3 + AES-CMAC MIC + KDF-Hash-Length PTK must be correct for
 /// traffic to flow).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_psk_sha256_connect() {
     init_logger();
@@ -3473,6 +3526,7 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
 /// open-system auth, association, EAP identity + TLS over the control
 /// port, MSK -> PMK, 4-way handshake, and the encrypted data path.
 #[cfg(feature = "enterprise")]
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_eap_connect() {
     init_logger();
@@ -3541,6 +3595,7 @@ async fn wifi_client_wpa2_eap_connect() {
 /// installed (an SA Query is answered by the kernel and the
 /// connection survives), and traffic must flow.
 #[cfg(feature = "enterprise")]
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa3_eap_connect() {
     init_logger();
@@ -3635,6 +3690,7 @@ async fn wifi_client_wpa3_eap_connect() {
 
 /// An expired AP-side PMKSA must reject the stale client PMKID so the
 /// client falls back to a full SAE exchange.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
     init_logger();
@@ -3683,6 +3739,7 @@ async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
 /// WPA2-PSK OKC: after learning the PMK on one BSS, a BTM-driven full
 /// reconnection to another BSS of the same ESS carries the derived
 /// target PMKID and skips the global passphrase path.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_okc_roam() {
     init_logger();
@@ -3763,6 +3820,7 @@ async fn wifi_client_wpa2_okc_roam() {
 /// disconnects the STA, the client must reconnect without a new SAE
 /// exchange: the association carries the cached PMKID and the AP runs
 /// the 4-way handshake directly with the cached PMK.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_pmksa_reconnect() {
     init_logger();
@@ -3881,6 +3939,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
 
 /// FT-SAE caches its PMKSA under the FT-SAE AKM. A same-BSS reconnect
 /// must hit that cache instead of falling back to a full SAE exchange.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ft_sae_pmksa_reconnect() {
     init_logger();
@@ -3943,6 +4002,7 @@ async fn wifi_client_ft_sae_pmksa_reconnect() {
 /// processed that response. Answering the Message 1 eagerly failed the
 /// attempt and, on a PMKID reconnect, dropped a valid PMKSA. It must be
 /// buffered until the association-success event.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_early_msg1_is_buffered_until_association() {
     init_logger();
@@ -4025,6 +4085,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
 /// association with `WLAN_STATUS_INVALID_PMKID` (a failure (Re)Association
 /// Response); APs that deauthenticate the station with reason 9
 /// (`STA_REQ_ASSOC_WITHOUT_AUTH`) take the same fallback.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
     init_logger();
@@ -4147,6 +4208,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
 /// reconnect through the cached PMK: `psk_pmk` stays `None` on the
 /// cache-hit path (PBKDF2 is skipped), unlike the first connection
 /// which derives it from the passphrase.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_wpa2_psk_pmksa_reconnect() {
     init_logger();
@@ -4267,6 +4329,7 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
 /// Previously it was classified as a stale event (the state machine is
 /// still `Authenticating` for the whole SAE + association + handshake
 /// flow), so the client waited for a handshake that could never arrive.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ap_disconnect_after_association_retries() {
     init_logger();
@@ -4302,6 +4365,7 @@ async fn wifi_client_ap_disconnect_after_association_retries() {
 /// events are not authentication progress and must not re-arm the
 /// authentication timeout, otherwise the attempt hangs forever (the
 /// original report needed `systemctl restart nipart`).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
     init_logger();
@@ -4376,6 +4440,7 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
 /// the healthy AP and waiting out a full scan. This is the rejection
 /// mac80211 reports to userspace when it cannot use the AP's comeback
 /// element itself (the report's second AssocResp had no usable one).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     init_logger();
@@ -4526,6 +4591,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
 /// in use is the AP's MFP SA Query, not a stale PMKSA. Dropping the PMKID
 /// and running a full SAE exchange raced the still-live SA Query and ended
 /// in a kernel-association timeout, which blacklisted the healthy AP.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     init_logger();
@@ -4607,6 +4673,7 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
 /// the STA with a recoverable reason (4) and is then disabled, so the
 /// same-BSS re-authentication cannot complete and the retry loop must
 /// start a scan instead of waiting out the scan-retry backoff.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_same_bss_retry_falls_back_to_scan() {
     init_logger();
@@ -4684,6 +4751,7 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
 /// BSS left, the client must not wait out the scan-retry backoff: it
 /// scans every channel immediately and connects to the next best
 /// configured SSID.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
     init_logger();
@@ -4775,6 +4843,7 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
 /// BSSes of the same SSID on air, the client must connect to the pinned
 /// one even though the strongest-signal / BSSID ordering would pick the
 /// other.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
     init_logger();
@@ -4811,6 +4880,7 @@ async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
 /// A BSSID pin is a hard constraint: when the pinned BSS is not on air,
 /// the client must not fall back to another BSS of the same SSID, even
 /// though both are visible and joinable.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
     init_logger();
@@ -4853,6 +4923,7 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
 /// air), the client must resume the normal retry-backoff cadence: end
 /// in `Failed`, not surface a scan error and not hand over to the
 /// firmware scheduled scan.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
     init_logger();
@@ -4915,6 +4986,7 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
 
 /// A system-resume notification must cancel a pending retry backoff and
 /// re-check the link even when no disconnect event reached the client.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_resume_cancels_retry_backoff() {
     init_logger();
@@ -5104,6 +5176,7 @@ fn ft_psk_file_ap_config() -> ApConfig {
 }
 
 /// FT-PSK must select the PMK-R0 input from the per-station PSK file.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ft_psk_per_station_psk_file() {
     init_logger();
@@ -5139,6 +5212,7 @@ async fn wifi_client_ft_psk_per_station_psk_file() {
 /// connect to a two-BSS FT-SAE ESS, then let a BSS Transition
 /// Management Request steer the client to the other BSS - an
 /// over-the-air Fast BSS Transition, no new SAE exchange.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ft_sae_btm_roam() {
     ft_sae_btm_roam_with(2, "wifi_client_ft_sae_btm_roam").await;
@@ -5148,6 +5222,7 @@ async fn wifi_client_ft_sae_btm_roam() {
 /// only (`sae_pwe=0`, no SAE-H2E RSNXE in beacons). Mirrors the
 /// SweatHome5G topology from the roam failure: the FT Reassociation
 /// Request must not carry the H2E RSNXE when the SAE exchange used HnP.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ft_sae_hnp_btm_roam() {
     ft_sae_btm_roam_with(0, "wifi_client_ft_sae_hnp_btm_roam").await;
@@ -5322,6 +5397,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
 /// (replay 2..4) and never sent Message 3 - ending in "authentication
 /// timed out". An early Message 1 must be buffered until the new
 /// association response establishes the fresh FT context.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
     init_logger();
@@ -5445,6 +5521,7 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
 /// and the client FT-roams to the stronger/other BSS of the ESS on its
 /// own (no BTM Request involved). The threshold is set high so hwsim's
 /// fixed signal always qualifies.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_ft_psk_signal_roam() {
     init_logger();
@@ -5617,6 +5694,7 @@ async fn wifi_client_ft_psk_signal_roam() {
 /// scan -> select -> SAE -> EALREADY retry loop forever. `run()` must not
 /// surface the transient `Scanning` state (nor a repeated `Connected`) for
 /// these scans at all.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_roam_scan_stays_connected() {
     init_logger();
@@ -5782,6 +5860,7 @@ async fn wifi_client_roam_scan_stays_connected() {
 /// must not be dropped as stale. The link the scan was meant to preserve
 /// is gone, so the client abandons the roam and recovers through the
 /// normal immediate scan for a replacement BSS/SSID.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_disconnect_during_roam_scan_reconnects() {
     init_logger();
@@ -5983,6 +6062,7 @@ impl Drop for TwoApEnv {
 /// The client starts on AP1 (Test-WIFI-A); AP1's signal is then dropped
 /// below the critical threshold and AP2 (Test-WIFI-B) is strengthened, so
 /// the next roam engine run must move the client across SSIDs.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_cross_ssid_critical_switch() {
     init_logger();
@@ -6082,6 +6162,7 @@ async fn wifi_client_cross_ssid_critical_switch() {
 /// Regression for the cross-SSID critical roam downgrade: a saved SSID
 /// with credentials must not switch to an open BSS just because it has
 /// the right SSID and stronger signal.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
     init_logger();
@@ -6442,6 +6523,7 @@ fn get_phy_id_in_netns(netns: &str, nic: &str) -> String {
 
 /// Forced FullMAC `NL80211_CMD_CONNECT` path with the nl80211 control
 /// port (cfg80211 SME on hwsim).
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_open_connect() {
     init_logger();
@@ -6469,6 +6551,7 @@ async fn wifi_client_fullmac_open_connect() {
 
 /// Forced FullMAC CONNECT + WPA2-PSK userspace 4-way over the nl80211
 /// control port. The data path proves SET_STATION authorization ran.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_wpa2_psk_connect() {
     init_logger();
@@ -6497,6 +6580,7 @@ async fn wifi_client_fullmac_wpa2_psk_connect() {
 
 /// Forced FullMAC CONNECT + WPA2-PSK userspace 4-way over a raw AF_PACKET
 /// EAPOL socket. This is the transport real FullMAC drivers require.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
     init_logger();
@@ -6526,6 +6610,7 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
 /// Forced FullMAC CONNECT + WPA2-Enterprise: EAP-TLS and the 4-way
 /// handshake both run in userspace over the raw PAE socket.
 #[cfg(feature = "enterprise")]
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
     init_logger();
@@ -6565,6 +6650,7 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
 
 /// Forced FullMAC + WPA3-Enterprise baseline (AKM 5, mandatory PMF).
 #[cfg(feature = "enterprise")]
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_wpa3_eap_connect() {
     init_logger();
@@ -6604,6 +6690,7 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
 
 /// SAE must be rejected on a FullMAC wiphy with a clear NoSupport error
 /// instead of looping on `CMD_AUTHENTICATE`.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_rejects_sae() {
     init_logger();
@@ -6630,6 +6717,7 @@ async fn wifi_client_fullmac_rejects_sae() {
 }
 
 /// OWE must be rejected on a FullMAC wiphy with a clear NoSupport error.
+#[rstest]
 #[tokio::test]
 async fn wifi_client_fullmac_rejects_owe() {
     init_logger();
@@ -6652,5 +6740,68 @@ async fn wifi_client_fullmac_rejects_owe() {
         .expect_err("OWE must not connect on a FullMAC wiphy");
     assert_eq!(err.kind, ErrorKind::NoSupport, "unexpected error: {err}");
     assert!(err.msg.contains("OWE"), "unexpected error message: {err}");
+    shutdown_client(&mut client).await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BasicConnectCase {
+    Open,
+    Wpa2Psk,
+    Sae,
+}
+
+impl BasicConnectCase {
+    fn ap_config(self) -> ApConfig {
+        match self {
+            Self::Open => open_ap_config("Test-WIFI-NOPASS"),
+            Self::Wpa2Psk => base_psk_ap_config(),
+            Self::Sae => sae_ap_config(),
+        }
+    }
+
+    fn ssid(self) -> &'static str {
+        match self {
+            Self::Open => "Test-WIFI-NOPASS",
+            Self::Wpa2Psk => "Test-WIFI-PSK",
+            Self::Sae => "Test-WIFI",
+        }
+    }
+
+    fn password(self) -> Option<&'static str> {
+        match self {
+            Self::Open => None,
+            Self::Wpa2Psk | Self::Sae => Some("12345678"),
+        }
+    }
+}
+
+/// Exercise the same client/AP handshake through rstest's parameterized case
+/// mechanism.  The detailed per-security tests remain separate so failures
+/// keep their protocol-specific names.
+#[rstest]
+#[case::open(BasicConnectCase::Open)]
+#[case::wpa2_psk(BasicConnectCase::Wpa2Psk)]
+#[case::sae(BasicConnectCase::Sae)]
+#[tokio::test]
+async fn wifi_client_rstest_connect_matrix(#[case] case: BasicConnectCase) {
+    init_logger();
+    if !is_root() {
+        eprintln!(
+            "skipping wifi_client_rstest_connect_matrix/{case:?}: test binary \
+             not running as root"
+        );
+        return;
+    }
+
+    let _env = WifiTestEnv::setup_ap(case.ap_config());
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network(case.ssid(), case.password());
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
     shutdown_client(&mut client).await;
 }

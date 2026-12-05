@@ -7,6 +7,11 @@
 //! `enterprise` to build without the EAP/EAP-TLS supplicant and its TLS
 //! dependency.
 
+#![cfg_attr(
+    all(test, not(feature = "hwsim-tests")),
+    allow(dead_code, unused_imports)
+)]
+
 mod auth;
 mod client;
 mod config;
@@ -17,7 +22,10 @@ mod roam;
 mod scan;
 
 #[cfg(test)]
-mod tests;
+mod unit_tests;
+
+#[cfg(all(test, feature = "hwsim-tests"))]
+mod integration_tests;
 
 #[cfg(feature = "enterprise")]
 pub use shuli_core::EapConfig;
