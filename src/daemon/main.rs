@@ -8,6 +8,9 @@ mod ipsec;
 mod network;
 mod state;
 
+#[cfg(all(test, feature = "daemon-integration-tests"))]
+mod integration_tests;
+
 use std::{path::Path, process::ExitCode, time::Instant};
 
 use futures_util::StreamExt as _;
