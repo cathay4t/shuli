@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use mozim::{DhcpV4Client, DhcpV4Config, DhcpV4Lease, DhcpV4State};
 use shuli_core::{ErrorKind, WifiError};
 
-use crate::config::DnsConfig;
+use crate::{config::DnsConfig, ip::IpResource};
 
 const DHCP_TIMEOUT_SEC: u32 = 30;
 
@@ -20,7 +20,7 @@ const DHCP_TIMEOUT_SEC: u32 = 30;
 /// from the lease (if any).
 pub(crate) async fn run_dhcpv4(
     iface_name: &str,
-) -> Result<Option<DnsConfig>, WifiError> {
+) -> Result<DhcpV4Result, WifiError> {
     log::info!("Starting DHCPv4 on {iface_name}");
 
     let mut dhcp_config = DhcpV4Config::new(iface_name);
@@ -56,7 +56,7 @@ pub(crate) async fn run_dhcpv4(
         }
     };
 
-    apply_dhcpv4_lease(iface_name, &lease).await?;
+    let resources = apply_dhcpv4_lease(iface_name, &lease).await?;
 
     // Build DNS config from the lease.
     let dns = lease.dns_srvs.as_ref().map(|dns_srvs| DnsConfig {
@@ -64,13 +64,19 @@ pub(crate) async fn run_dhcpv4(
         ..Default::default()
     });
 
-    Ok(dns)
+    Ok(DhcpV4Result { dns, resources })
+}
+
+#[derive(Debug)]
+pub(crate) struct DhcpV4Result {
+    pub dns: Option<DnsConfig>,
+    pub resources: Vec<IpResource>,
 }
 
 async fn apply_dhcpv4_lease(
     iface_name: &str,
     lease: &DhcpV4Lease,
-) -> Result<(), WifiError> {
+) -> Result<Vec<IpResource>, WifiError> {
     let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| {
         WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
@@ -92,6 +98,11 @@ async fn apply_dhcpv4_lease(
                 format!("DHCP addr add {}: {e}", lease.yiaddr),
             )
         })?;
+    let mut resources = vec![IpResource::Address {
+        if_index,
+        address: ip,
+        prefix_length: lease.prefix_length(),
+    }];
     log::info!(
         "Applied DHCP address {}/{}",
         lease.yiaddr,
@@ -103,25 +114,31 @@ async fn apply_dhcpv4_lease(
     // default route; every other entry is installed as given.
     for (destination, prefix_length, gateway) in dhcp_routes(lease) {
         if prefix_length == 0 {
-            crate::ip::add_default_route(
+            if let Some(route) = crate::ip::add_default_route(
                 &handle,
                 if_index,
                 IpAddr::V4(gateway),
             )
-            .await?;
+            .await?
+            {
+                resources.push(route);
+            }
         } else {
-            crate::ip::add_route(
+            if let Some(route) = crate::ip::add_route(
                 &handle,
                 if_index,
                 destination,
                 prefix_length,
                 gateway,
             )
-            .await?;
+            .await?
+            {
+                resources.push(route);
+            }
         }
     }
 
-    Ok(())
+    Ok(resources)
 }
 
 /// Turn a DHCPv4 lease into the routes to install.  Option 121 takes

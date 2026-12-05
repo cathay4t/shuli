@@ -11,37 +11,80 @@ use shuli_core::{ErrorKind, WifiError};
 
 use crate::config::{DnsConfig, IpConfig};
 
-/// Apply static IP configuration to an interface.
+/// A kernel resource installed by this daemon.
+///
+/// Cleanup only removes resources from this list, so a pre-existing
+/// address or route is never deleted just because it matches the
+/// configured value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IpResource {
+    Address {
+        if_index: u32,
+        address: IpAddr,
+        prefix_length: u8,
+    },
+    Route {
+        if_index: u32,
+        destination: IpAddr,
+        prefix_length: u8,
+        gateway: IpAddr,
+        metric: Option<u32>,
+    },
+}
+
+/// Apply static IP configuration and DNS to an interface.
 pub(crate) async fn apply_ip_config(
     iface_name: &str,
     ipv4: Option<&IpConfig>,
     ipv6: Option<&IpConfig>,
     dns: Option<&DnsConfig>,
-) -> Result<(), WifiError> {
+) -> Result<Vec<IpResource>, WifiError> {
+    let resources = apply_static_config(iface_name, ipv4, ipv6).await?;
+    if let Some(dns_cfg) = dns
+        && let Err(error) = write_resolv_conf(dns_cfg)
+    {
+        remove_ip_resources(&resources).await;
+        return Err(error);
+    }
+    Ok(resources)
+}
+
+/// Apply only the static addresses and routes, leaving DNS ownership
+/// to the caller.
+pub(crate) async fn apply_static_config(
+    iface_name: &str,
+    ipv4: Option<&IpConfig>,
+    ipv6: Option<&IpConfig>,
+) -> Result<Vec<IpResource>, WifiError> {
     let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| {
         WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
     tokio::spawn(conn);
 
     let if_index = resolve_if_index(&handle, iface_name).await?;
+    let mut resources = Vec::new();
 
     if let Some(ipv4_cfg) = ipv4
         && !ipv4_cfg.auto
+        && let Err(error) =
+            apply_static_ip(&handle, if_index, ipv4_cfg, false, &mut resources)
+                .await
     {
-        apply_static_ip(&handle, if_index, ipv4_cfg, false).await?;
+        remove_ip_resources(&resources).await;
+        return Err(error);
     }
 
     if let Some(ipv6_cfg) = ipv6
         && !ipv6_cfg.auto
+        && let Err(error) =
+            apply_static_ip(&handle, if_index, ipv6_cfg, true, &mut resources)
+                .await
     {
-        apply_static_ip(&handle, if_index, ipv6_cfg, true).await?;
+        remove_ip_resources(&resources).await;
+        return Err(error);
     }
 
-    if let Some(dns_cfg) = dns {
-        write_resolv_conf(dns_cfg)?;
-    }
-
-    Ok(())
+    Ok(resources)
 }
 
 async fn resolve_if_index(
@@ -70,6 +113,7 @@ async fn apply_static_ip(
     if_index: u32,
     ip_cfg: &IpConfig,
     is_ipv6: bool,
+    resources: &mut Vec<IpResource>,
 ) -> Result<(), WifiError> {
     let family = if is_ipv6 { "IPv6" } else { "IPv4" };
 
@@ -93,6 +137,11 @@ async fn apply_static_ip(
                     format!("addr add {}: {e}", addr.ip),
                 )
             })?;
+        resources.push(IpResource::Address {
+            if_index,
+            address: ip,
+            prefix_length: addr.prefix_length,
+        });
         log::info!(
             "Added {family} address {}/{} on if_index {if_index}",
             addr.ip,
@@ -123,7 +172,9 @@ async fn apply_static_ip(
                 ),
             ));
         }
-        add_default_route(handle, if_index, gw).await?;
+        if let Some(route) = add_default_route(handle, if_index, gw).await? {
+            resources.push(route);
+        }
     }
 
     Ok(())
@@ -136,22 +187,41 @@ pub(crate) async fn add_route(
     destination: Ipv4Addr,
     prefix_length: u8,
     gateway: Ipv4Addr,
-) -> Result<(), WifiError> {
-    let route_msg = rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new()
-        .destination_prefix(destination, prefix_length)
-        .gateway(gateway)
-        .output_interface(if_index)
-        .build();
-    handle.route().add(route_msg).execute().await.map_err(|e| {
-        WifiError::new(
-            ErrorKind::Nl80211,
-            format!(
-                "route add {destination}/{prefix_length} via {gateway}: {e}"
-            ),
-        )
-    })?;
-    log::info!("Added route {destination}/{prefix_length} via {gateway}");
-    Ok(())
+) -> Result<Option<IpResource>, WifiError> {
+    let resource = IpResource::Route {
+        if_index,
+        destination: IpAddr::V4(destination),
+        prefix_length,
+        gateway: IpAddr::V4(gateway),
+        metric: None,
+    };
+    let route_msg = route_message(&resource)?;
+    match handle.route().add(route_msg).execute().await {
+        Ok(()) => {
+            log::info!(
+                "Added route {destination}/{prefix_length} via {gateway}"
+            );
+            Ok(Some(resource))
+        }
+        Err(e) => {
+            let error = WifiError::new(
+                ErrorKind::Nl80211,
+                format!(
+                    "route add {destination}/{prefix_length} via {gateway}: \
+                     {e}"
+                ),
+            );
+            if route_already_exists(&error) {
+                log::debug!(
+                    "route {destination}/{prefix_length} via {gateway} \
+                     already exists"
+                );
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 /// Add a default route via `gateway` on `if_index`.
@@ -168,65 +238,146 @@ pub(crate) async fn add_default_route(
     handle: &rtnetlink::Handle,
     if_index: u32,
     gateway: IpAddr,
-) -> Result<(), WifiError> {
+) -> Result<Option<IpResource>, WifiError> {
     let existing = current_default_routes(handle).await?;
     let metric = match default_route_plan(&existing, gateway, if_index) {
         DefaultRoutePlan::AlreadyInstalled => {
             log::debug!("default route via {gateway} already exists");
-            return Ok(());
+            return Ok(None);
         }
         DefaultRoutePlan::Add { metric } => metric,
     };
 
-    let route_msg = match gateway {
-        IpAddr::V4(gw4) => {
-            let mut builder = rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new()
-                .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
-                .gateway(gw4)
-                .output_interface(if_index);
-            if let Some(metric) = metric {
-                builder = builder.priority(metric);
-            }
-            builder.build()
-        }
-        IpAddr::V6(gw6) => {
-            let mut builder = rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new()
-                .destination_prefix(Ipv6Addr::UNSPECIFIED, 0)
-                .gateway(gw6)
-                .output_interface(if_index);
-            if let Some(metric) = metric {
-                builder = builder.priority(metric);
-            }
-            builder.build()
-        }
+    let resource = IpResource::Route {
+        if_index,
+        destination: match gateway {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        },
+        prefix_length: 0,
+        gateway,
+        metric,
     };
-
-    handle
-        .route()
-        .add(route_msg)
-        .execute()
-        .await
-        .map_err(|e| {
-            WifiError::new(
+    let route_msg = route_message(&resource)?;
+    match handle.route().add(route_msg).execute().await {
+        Ok(()) => {}
+        Err(e) => {
+            let error = WifiError::new(
                 ErrorKind::Nl80211,
                 format!("route add via {gateway}: {e}"),
-            )
-        })
-        .or_else(|e| {
-            // EEXIST: an identical route appeared concurrently.  Not
-            // fatal - the gateway is already routed.
-            if route_already_exists(&e) {
+            );
+            // EEXIST: an identical route appeared concurrently. Not
+            // fatal - the gateway is already routed, but this instance
+            // does not own it.
+            if route_already_exists(&error) {
                 log::debug!("default route via {gateway} already exists");
-                Ok(())
-            } else {
-                Err(e)
+                return Ok(None);
             }
-        })?;
+            return Err(error);
+        }
+    }
     match metric {
         Some(m) => log::info!("Added default route via {gateway} (metric {m})"),
         None => log::info!("Added default route via {gateway}"),
     }
-    Ok(())
+    Ok(Some(resource))
+}
+
+fn route_message(
+    resource: &IpResource,
+) -> Result<rtnetlink::packet_route::route::RouteMessage, WifiError> {
+    let IpResource::Route {
+        if_index,
+        destination,
+        prefix_length,
+        gateway,
+        metric,
+    } = resource
+    else {
+        return Err(WifiError::new(
+            ErrorKind::InvalidConfig,
+            "route message requested for a non-route resource",
+        ));
+    };
+    let message = match (destination, gateway) {
+        (IpAddr::V4(destination), IpAddr::V4(gateway)) => {
+            let mut builder = rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new()
+                .destination_prefix(*destination, *prefix_length)
+                .gateway(*gateway)
+                .output_interface(*if_index);
+            if let Some(metric) = metric {
+                builder = builder.priority(*metric);
+            }
+            builder.build()
+        }
+        (IpAddr::V6(destination), IpAddr::V6(gateway)) => {
+            let mut builder = rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new()
+                .destination_prefix(*destination, *prefix_length)
+                .gateway(*gateway)
+                .output_interface(*if_index);
+            if let Some(metric) = metric {
+                builder = builder.priority(*metric);
+            }
+            builder.build()
+        }
+        _ => {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!(
+                    "route destination {destination} and gateway {gateway} \
+                     use different address families"
+                ),
+            ));
+        }
+    };
+    Ok(message)
+}
+
+/// Remove every resource this daemon installed for a network. Cleanup
+/// is best-effort and reports the first real failure after attempting
+/// all removals.
+pub(crate) async fn remove_ip_resources(resources: &[IpResource]) {
+    if resources.is_empty() {
+        return;
+    }
+    let (conn, handle, _) = match rtnetlink::new_connection() {
+        Ok(connection) => connection,
+        Err(e) => {
+            log::warn!("rtnetlink cleanup: {e}");
+            return;
+        }
+    };
+    tokio::spawn(conn);
+    for resource in resources {
+        let result = match resource {
+            IpResource::Address {
+                if_index,
+                address,
+                prefix_length,
+            } => handle
+                .address()
+                .del_ip(*if_index, *address, *prefix_length)
+                .execute()
+                .await
+                .map_err(|e| format!("address delete {address}: {e}")),
+            IpResource::Route { .. } => {
+                let Ok(message) = route_message(resource) else {
+                    continue;
+                };
+                handle
+                    .route()
+                    .del(message)
+                    .execute()
+                    .await
+                    .map_err(|e| format!("route delete: {e}"))
+            }
+        };
+        if let Err(error) = result
+            && !resource_already_absent(&error)
+        {
+            log::warn!("IP cleanup failed: {error}");
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +416,21 @@ fn default_route_plan(
 
 fn route_already_exists(error: &WifiError) -> bool {
     error.msg.contains("File exists") || error.msg.contains("-EEXIST")
+}
+
+fn resource_already_absent(error: &str) -> bool {
+    [
+        "Cannot assign requested address",
+        "Cannot find device",
+        "No such file or directory",
+        "No such process",
+        "-EADDRNOTAVAIL",
+        "-ENODEV",
+        "-ENOENT",
+        "-ESRCH",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
 }
 
 /// Default routes currently installed in the main table, as
@@ -332,7 +498,7 @@ pub(crate) fn write_resolv_conf(dns: &DnsConfig) -> Result<(), WifiError> {
 
 /// Render the resolver configuration.  `resolv.conf` only honors the
 /// last `search` directive, so all search domains must share one line.
-fn render_resolv_conf(dns: &DnsConfig) -> String {
+pub(crate) fn render_resolv_conf(dns: &DnsConfig) -> String {
     let mut content = String::new();
     if !dns.searches.is_empty() {
         content.push_str("search ");

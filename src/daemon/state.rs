@@ -101,6 +101,9 @@ pub(crate) enum WifiAction {
         ssid: String,
         settings: NetworkSettings,
     },
+    CleanupNetwork {
+        interface: String,
+    },
 }
 
 /// A diagnostic emitted while reconciling a snapshot.
@@ -193,14 +196,21 @@ impl WifiReconciler {
                 }
 
                 let Some(entry) = find_entry(groups, interface, ssid) else {
+                    let cleanup = self.applied_ifaces.remove(interface);
                     return WifiDecision {
-                        actions: Vec::new(),
+                        actions: cleanup
+                            .map(|_| WifiAction::CleanupNetwork {
+                                interface: interface.to_string(),
+                            })
+                            .into_iter()
+                            .collect(),
                         warnings: vec![WifiWarning::NoConfigEntry {
                             interface: interface.to_string(),
                             ssid: ssid.clone(),
                         }],
                     };
                 };
+                self.applied_ifaces.remove(interface);
                 WifiDecision {
                     actions: vec![WifiAction::ApplyNetwork {
                         interface: interface.to_string(),
@@ -216,6 +226,7 @@ impl WifiReconciler {
                 self.connected_ifaces.remove(interface);
                 self.retries.remove(interface);
                 self.failure_counts.remove(interface);
+                let cleanup = self.applied_ifaces.remove(interface);
                 let warnings = match snapshot.last_error.as_ref() {
                     Some(ErrorKind::WrongPassword | ErrorKind::AuthFailed) => {
                         vec![WifiWarning::AuthenticationFailure {
@@ -228,7 +239,12 @@ impl WifiReconciler {
                     None => Vec::new(),
                 };
                 WifiDecision {
-                    actions: Vec::new(),
+                    actions: cleanup
+                        .map(|_| WifiAction::CleanupNetwork {
+                            interface: interface.to_string(),
+                        })
+                        .into_iter()
+                        .collect(),
                     warnings,
                 }
             }
@@ -323,14 +339,20 @@ impl WifiReconciler {
     }
 
     /// Forget everything associated with an interface that disappeared.
-    pub(crate) fn interface_removed(&mut self, id: u64) {
+    pub(crate) fn interface_removed(&mut self, id: u64) -> Vec<WifiAction> {
         let Some(interface) = self.interface_ids.remove(&id) else {
-            return;
+            return Vec::new();
         };
         self.connected_ifaces.remove(&interface);
-        self.applied_ifaces.remove(&interface);
         self.failure_counts.remove(&interface);
         self.retries.remove(&interface);
+        self.applied_ifaces
+            .remove(&interface)
+            .map(|_| WifiAction::CleanupNetwork {
+                interface: interface.clone(),
+            })
+            .into_iter()
+            .collect()
     }
 }
 

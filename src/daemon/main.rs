@@ -4,6 +4,7 @@ mod config;
 mod dhcp;
 mod ip;
 mod ipsec;
+mod network;
 mod state;
 
 use std::{path::Path, process::ExitCode, time::Instant};
@@ -205,10 +206,14 @@ async fn run_wifi_interfaces(
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, shuli_core::WifiError> {
     let mut reconciler = state::WifiReconciler::default();
+    let mut networks = network::SystemNetworkManager::new(
+        network::SystemNetworkBackend::default(),
+    );
     let mut subscription = client.subscribe();
 
     for state in subscription.initial().to_vec() {
-        update_wifi_state(&state, &groups, &mut reconciler).await;
+        update_wifi_state(&state, &groups, &mut reconciler, &mut networks)
+            .await;
     }
 
     loop {
@@ -225,6 +230,9 @@ async fn run_wifi_interfaces(
             _ = shutdown_rx.changed() => {
                 // The sender dropped the channel or signalled shutdown.
                 log::info!("shutting down wifi interfaces");
+                if let Err(error) = networks.cleanup_all().await {
+                    log::warn!("WiFi network cleanup failed: {error}");
+                }
                 client.shutdown().await;
                 return Ok(reconciler.connected());
             }
@@ -237,8 +245,13 @@ async fn run_wifi_interfaces(
                         | shuli_wifi::WifiSubscriptionEvent::StateChanged {
                             state,
                         } => {
-                            update_wifi_state(state, &groups, &mut reconciler)
-                                .await;
+                            update_wifi_state(
+                                state,
+                                &groups,
+                                &mut reconciler,
+                                &mut networks,
+                            )
+                            .await;
                         }
                         shuli_wifi::WifiSubscriptionEvent::InterfaceError {
                             interface,
@@ -254,9 +267,14 @@ async fn run_wifi_interfaces(
                             log::info!(
                                 "WIFI interface {interface} removed"
                             );
-                            reconciler.interface_removed(
-                                interface.as_u64(),
-                            );
+                            let actions = reconciler
+                                .interface_removed(interface.as_u64());
+                            execute_wifi_actions(
+                                actions,
+                                &mut reconciler,
+                                &mut networks,
+                            )
+                            .await;
                         }
                         _ => {}
                     },
@@ -272,12 +290,18 @@ async fn run_wifi_interfaces(
                                 &state,
                                 &groups,
                                 &mut reconciler,
+                                &mut networks,
                             )
                             .await;
                         }
                     }
                     None => {
                         log::warn!("WIFI subscription closed");
+                        if let Err(error) = networks.cleanup_all().await {
+                            log::warn!(
+                                "WiFi network cleanup failed: {error}"
+                            );
+                        }
                         client.shutdown().await;
                         return Ok(reconciler.connected());
                     }
@@ -286,7 +310,12 @@ async fn run_wifi_interfaces(
             _ = retry_due => {
                 let actions = reconciler
                     .due_retries(&groups, Instant::now());
-                execute_wifi_actions(actions, &mut reconciler).await;
+                execute_wifi_actions(
+                    actions,
+                    &mut reconciler,
+                    &mut networks,
+                )
+                .await;
             }
         }
     }
@@ -296,13 +325,14 @@ async fn update_wifi_state(
     state: &shuli_wifi::InterfaceState,
     groups: &[(String, Vec<config::WifiEntry>)],
     reconciler: &mut state::WifiReconciler,
+    networks: &mut network::SystemNetworkManager,
 ) {
     let snapshot = state::WifiSnapshot::from(state);
     let decision = reconciler.observe(&snapshot, groups);
     for warning in decision.warnings {
         log_wifi_warning(&warning);
     }
-    execute_wifi_actions(decision.actions, reconciler).await;
+    execute_wifi_actions(decision.actions, reconciler, networks).await;
 }
 
 fn log_wifi_warning(warning: &state::WifiWarning) {
@@ -328,6 +358,7 @@ fn log_wifi_warning(warning: &state::WifiWarning) {
 async fn execute_wifi_actions(
     actions: Vec<state::WifiAction>,
     reconciler: &mut state::WifiReconciler,
+    networks: &mut network::SystemNetworkManager,
 ) {
     for action in actions {
         match action {
@@ -340,13 +371,13 @@ async fn execute_wifi_actions(
                     "connection established to '{ssid}' on {interface} - link \
                      up"
                 );
-                let result = apply_network_config(
-                    &interface,
-                    settings.dns.as_ref(),
-                    settings.ipv4.as_ref(),
-                    settings.ipv6.as_ref(),
-                )
-                .await;
+                let result = networks
+                    .apply(network::NetworkRequest {
+                        interface: &interface,
+                        ssid: &ssid,
+                        settings: &settings,
+                    })
+                    .await;
                 match &result {
                     Ok(()) => log::info!(
                         "holding connection on {interface} (Ctrl-C to \
@@ -362,6 +393,13 @@ async fn execute_wifi_actions(
                     result.as_ref().map(|_| ()),
                     Instant::now(),
                 );
+            }
+            state::WifiAction::CleanupNetwork { interface } => {
+                if let Err(error) = networks.cleanup(&interface).await {
+                    log::warn!(
+                        "network cleanup on {interface} failed: {error}"
+                    );
+                }
             }
         }
     }
@@ -428,9 +466,9 @@ async fn apply_network_config(
     if let Some(ipv4) = ipv4
         && ipv4.auto
     {
-        let lease_dns = dhcp::run_dhcpv4(iface_name).await?;
+        let lease = dhcp::run_dhcpv4(iface_name).await?;
         if dns.is_none() {
-            dns = lease_dns;
+            dns = lease.dns;
         }
     }
 
@@ -443,7 +481,9 @@ async fn apply_network_config(
 
     // Apply static IP config (addresses/gateway for non-auto, and
     // DNS from either config or DHCP lease).
-    ip::apply_ip_config(iface_name, ipv4, ipv6, dns.as_ref()).await
+    ip::apply_ip_config(iface_name, ipv4, ipv6, dns.as_ref())
+        .await
+        .map(|_| ())
 }
 
 /// Pick the wired authentication mode for `entry` and the interface
