@@ -4,8 +4,9 @@ mod config;
 mod dhcp;
 mod ip;
 mod ipsec;
+mod state;
 
-use std::{collections::HashMap, path::Path, process::ExitCode};
+use std::{path::Path, process::ExitCode, time::Instant};
 
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use tokio::{
@@ -203,32 +204,20 @@ async fn run_wifi_interfaces(
     groups: Vec<(String, Vec<config::WifiEntry>)>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, shuli_core::WifiError> {
-    // SSID whose IP config was last applied per interface; lets us
-    // re-apply when a later connection lands on a different configured
-    // network.
-    let mut applied_ssid: HashMap<String, String> = HashMap::new();
-    // Interfaces currently associated, used to retry a failed IP setup.
-    let mut connected_ifaces: HashMap<String, String> = HashMap::new();
-    let mut ip_retry_at: Option<tokio::time::Instant> = None;
-    let mut connected = false;
+    let mut reconciler = state::WifiReconciler::default();
     let mut subscription = client.subscribe();
 
     for state in subscription.initial().to_vec() {
-        update_wifi_state(
-            &state,
-            &groups,
-            &mut applied_ssid,
-            &mut connected_ifaces,
-            &mut ip_retry_at,
-            &mut connected,
-        )
-        .await;
+        update_wifi_state(&state, &groups, &mut reconciler).await;
     }
 
     loop {
+        let retry_at = reconciler.next_retry_at();
         let retry_due = async {
-            match ip_retry_at {
-                Some(deadline) => tokio::time::sleep_until(deadline).await,
+            match retry_at {
+                Some(deadline) => {
+                    tokio::time::sleep_until(deadline.into()).await;
+                }
                 None => std::future::pending::<()>().await,
             }
         };
@@ -237,7 +226,7 @@ async fn run_wifi_interfaces(
                 // The sender dropped the channel or signalled shutdown.
                 log::info!("shutting down wifi interfaces");
                 client.shutdown().await;
-                return Ok(connected);
+                return Ok(reconciler.connected());
             }
             maybe_event = subscription.recv() => {
                 match maybe_event {
@@ -248,15 +237,8 @@ async fn run_wifi_interfaces(
                         | shuli_wifi::WifiSubscriptionEvent::StateChanged {
                             state,
                         } => {
-                            update_wifi_state(
-                                state,
-                                &groups,
-                                &mut applied_ssid,
-                                &mut connected_ifaces,
-                                &mut ip_retry_at,
-                                &mut connected,
-                            )
-                            .await;
+                            update_wifi_state(state, &groups, &mut reconciler)
+                                .await;
                         }
                         shuli_wifi::WifiSubscriptionEvent::InterfaceError {
                             interface,
@@ -272,6 +254,9 @@ async fn run_wifi_interfaces(
                             log::info!(
                                 "WIFI interface {interface} removed"
                             );
+                            reconciler.interface_removed(
+                                interface.as_u64(),
+                            );
                         }
                         _ => {}
                     },
@@ -286,10 +271,7 @@ async fn run_wifi_interfaces(
                             update_wifi_state(
                                 &state,
                                 &groups,
-                                &mut applied_ssid,
-                                &mut connected_ifaces,
-                                &mut ip_retry_at,
-                                &mut connected,
+                                &mut reconciler,
                             )
                             .await;
                         }
@@ -297,50 +279,14 @@ async fn run_wifi_interfaces(
                     None => {
                         log::warn!("WIFI subscription closed");
                         client.shutdown().await;
-                        return Ok(connected);
+                        return Ok(reconciler.connected());
                     }
                 }
             }
             _ = retry_due => {
-                let mut retry = false;
-                for (iface_name, ssid) in &connected_ifaces {
-                    if applied_ssid.get(iface_name) == Some(ssid) {
-                        continue;
-                    }
-                    let Some(entry) = groups
-                        .iter()
-                        .find(|(name, _)| name == iface_name)
-                        .and_then(|(_, entries)| {
-                            entries.iter().find(|entry| entry.ssid == *ssid)
-                        })
-                    else {
-                        continue;
-                    };
-                    match apply_network_config(
-                        iface_name,
-                        entry.dns.as_ref(),
-                        entry.ipv4.as_ref(),
-                        entry.ipv6.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            applied_ssid
-                                .insert(iface_name.clone(), ssid.clone());
-                            log::info!(
-                                "IP config applied on {iface_name} after                                  retry"
-                            );
-                        }
-                        Err(e) => {
-                            log::warn!("IP config retry failed: {e}");
-                            retry = true;
-                        }
-                    }
-                }
-                ip_retry_at = retry.then(|| {
-                    tokio::time::Instant::now()
-                        + std::time::Duration::from_secs(10)
-                });
+                let actions = reconciler
+                    .due_retries(&groups, Instant::now());
+                execute_wifi_actions(actions, &mut reconciler).await;
             }
         }
     }
@@ -349,100 +295,75 @@ async fn run_wifi_interfaces(
 async fn update_wifi_state(
     state: &shuli_wifi::InterfaceState,
     groups: &[(String, Vec<config::WifiEntry>)],
-    applied_ssid: &mut HashMap<String, String>,
-    connected_ifaces: &mut HashMap<String, String>,
-    ip_retry_at: &mut Option<tokio::time::Instant>,
-    connected: &mut bool,
+    reconciler: &mut state::WifiReconciler,
 ) {
-    let iface_name = state.name.as_ref();
-    match state.link {
-        shuli_wifi::LinkStatus::Connected => {
-            *connected = true;
-            let Some(link) = &state.current_link else {
-                log::warn!("WIFI {iface_name} connected but no current SSID");
-                return;
-            };
-            let ssid = link.ssid.clone();
-            connected_ifaces.insert(iface_name.to_string(), ssid.clone());
-            if applied_ssid.get(iface_name).map(String::as_str)
-                == Some(ssid.as_str())
-            {
-                return;
-            }
+    let snapshot = state::WifiSnapshot::from(state);
+    let decision = reconciler.observe(&snapshot, groups);
+    for warning in decision.warnings {
+        log_wifi_warning(&warning);
+    }
+    execute_wifi_actions(decision.actions, reconciler).await;
+}
 
-            log::info!(
-                "connection established to '{ssid}' on {iface_name} - link up"
+fn log_wifi_warning(warning: &state::WifiWarning) {
+    match warning {
+        state::WifiWarning::ConnectedWithoutSsid { interface } => {
+            log::warn!("WIFI {interface} connected but no current SSID");
+        }
+        state::WifiWarning::NoConfigEntry { interface, ssid } => {
+            log::warn!(
+                "no wifis config entry for connected SSID '{ssid}' on \
+                 {interface}; skipping IP config"
             );
-            let entries = groups
-                .iter()
-                .find(|(name, _)| name == iface_name)
-                .map(|(_, entries)| entries.as_slice())
-                .unwrap_or(&[]);
-            match entries.iter().find(|entry| entry.ssid == ssid) {
-                Some(entry) => {
-                    match apply_network_config(
-                        iface_name,
-                        entry.dns.as_ref(),
-                        entry.ipv4.as_ref(),
-                        entry.ipv6.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            applied_ssid
-                                .insert(iface_name.to_string(), ssid.clone());
-                            log::info!(
-                                "holding connection on {iface_name} (Ctrl-C \
-                                 to disconnect)"
-                            );
-                        }
-                        Err(error) => {
-                            log::warn!("IP config failed: {error}");
-                        }
+        }
+        state::WifiWarning::AuthenticationFailure { interface } => {
+            log::warn!("authentication failed on {interface} - retrying");
+        }
+        state::WifiWarning::ConnectionFailure { interface } => {
+            log::warn!("connection failed on {interface} - retrying");
+        }
+    }
+}
+
+async fn execute_wifi_actions(
+    actions: Vec<state::WifiAction>,
+    reconciler: &mut state::WifiReconciler,
+) {
+    for action in actions {
+        match action {
+            state::WifiAction::ApplyNetwork {
+                interface,
+                ssid,
+                settings,
+            } => {
+                log::info!(
+                    "connection established to '{ssid}' on {interface} - link \
+                     up"
+                );
+                let result = apply_network_config(
+                    &interface,
+                    settings.dns.as_ref(),
+                    settings.ipv4.as_ref(),
+                    settings.ipv6.as_ref(),
+                )
+                .await;
+                match &result {
+                    Ok(()) => log::info!(
+                        "holding connection on {interface} (Ctrl-C to \
+                         disconnect)"
+                    ),
+                    Err(error) => {
+                        log::warn!("IP config failed on {interface}: {error}")
                     }
                 }
-                None => log::warn!(
-                    "no wifis config entry for connected SSID '{ssid}'; \
-                     skipping IP config"
-                ),
-            }
-            if applied_ssid.get(iface_name) != Some(&ssid) {
-                *ip_retry_at = Some(
-                    tokio::time::Instant::now()
-                        + std::time::Duration::from_secs(10),
+                reconciler.ip_result(
+                    &interface,
+                    &ssid,
+                    result.as_ref().map(|_| ()),
+                    Instant::now(),
                 );
             }
         }
-        shuli_wifi::LinkStatus::Retrying
-        | shuli_wifi::LinkStatus::Disconnected
-        | shuli_wifi::LinkStatus::Unavailable => {
-            connected_ifaces.remove(iface_name);
-            match state.last_error.as_ref() {
-                Some(error)
-                    if matches!(
-                        error.kind,
-                        shuli_core::ErrorKind::WrongPassword
-                            | shuli_core::ErrorKind::AuthFailed
-                    ) =>
-                {
-                    log::warn!(
-                        "authentication failed on {iface_name} - retrying"
-                    );
-                }
-                Some(_) => {
-                    log::warn!("connection failed on {iface_name} - retrying");
-                }
-                None => log::debug!("WIFI {iface_name} is disconnected"),
-            }
-        }
-        shuli_wifi::LinkStatus::Connecting
-        | shuli_wifi::LinkStatus::Roaming
-        | shuli_wifi::LinkStatus::Disconnecting
-            if state.current_link.is_none() =>
-        {
-            connected_ifaces.remove(iface_name);
-        }
-        _ => {}
     }
 }
 

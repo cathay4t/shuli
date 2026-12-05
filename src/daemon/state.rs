@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Pure WiFi state reconciliation.
+//!
+//! The daemon loop converts kernel-backed [`shuli_wifi::InterfaceState`]
+//! snapshots into [`WifiSnapshot`] values and feeds them to
+//! [`WifiReconciler`].  The reconciler only decides which networks need
+//! IP configuration and when a failed apply should be retried; applying
+//! changes to the system stays in the caller.
+
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use shuli_core::ErrorKind;
+
+use crate::config::{DnsConfig, IpConfig, WifiEntry};
+
+pub(crate) const IP_RETRY_INITIAL: Duration = Duration::from_secs(10);
+pub(crate) const IP_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// Coarse WiFi link state used by the daemon reducer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WifiLinkState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Roaming,
+    Disconnecting,
+    Retrying,
+    Unavailable,
+}
+
+impl From<shuli_wifi::LinkStatus> for WifiLinkState {
+    fn from(status: shuli_wifi::LinkStatus) -> Self {
+        match status {
+            shuli_wifi::LinkStatus::Disconnected => Self::Disconnected,
+            shuli_wifi::LinkStatus::Connecting => Self::Connecting,
+            shuli_wifi::LinkStatus::Connected => Self::Connected,
+            shuli_wifi::LinkStatus::Roaming => Self::Roaming,
+            shuli_wifi::LinkStatus::Disconnecting => Self::Disconnecting,
+            shuli_wifi::LinkStatus::Retrying => Self::Retrying,
+            shuli_wifi::LinkStatus::Unavailable => Self::Unavailable,
+            // `LinkStatus` is non-exhaustive. Treat a future state as
+            // unavailable rather than assuming that IP configuration is
+            // still valid.
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// The daemon-owned subset of one `InterfaceState` snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WifiSnapshot {
+    pub id: u64,
+    pub interface: String,
+    pub link: WifiLinkState,
+    pub ssid: Option<String>,
+    pub last_error: Option<ErrorKind>,
+}
+
+impl From<&shuli_wifi::InterfaceState> for WifiSnapshot {
+    fn from(state: &shuli_wifi::InterfaceState) -> Self {
+        Self {
+            id: state.id.as_u64(),
+            interface: state.name.to_string(),
+            link: state.link.into(),
+            ssid: state.current_link.as_ref().map(|link| link.ssid.clone()),
+            last_error: state
+                .last_error
+                .as_ref()
+                .map(|error| error.kind.clone()),
+        }
+    }
+}
+
+/// Network settings applied after a WiFi link is established.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NetworkSettings {
+    pub dns: Option<DnsConfig>,
+    pub ipv4: Option<IpConfig>,
+    pub ipv6: Option<IpConfig>,
+}
+
+impl NetworkSettings {
+    fn from_entry(entry: &WifiEntry) -> Self {
+        Self {
+            dns: entry.dns.clone(),
+            ipv4: entry.ipv4.clone(),
+            ipv6: entry.ipv6.clone(),
+        }
+    }
+}
+
+/// An effect requested by the reducer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WifiAction {
+    ApplyNetwork {
+        interface: String,
+        ssid: String,
+        settings: NetworkSettings,
+    },
+}
+
+/// A diagnostic emitted while reconciling a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WifiWarning {
+    ConnectedWithoutSsid { interface: String },
+    NoConfigEntry { interface: String, ssid: String },
+    AuthenticationFailure { interface: String },
+    ConnectionFailure { interface: String },
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WifiDecision {
+    pub actions: Vec<WifiAction>,
+    pub warnings: Vec<WifiWarning>,
+}
+
+#[derive(Debug, Clone)]
+struct IpRetry {
+    ssid: String,
+    deadline: Instant,
+}
+
+/// Stateful, side-effect-free WiFi reconciliation.
+#[derive(Debug, Default)]
+pub(crate) struct WifiReconciler {
+    connected: bool,
+    interface_ids: HashMap<u64, String>,
+    connected_ifaces: HashMap<String, String>,
+    applied_ifaces: HashMap<String, String>,
+    failure_counts: HashMap<String, u32>,
+    retries: HashMap<String, IpRetry>,
+}
+
+impl WifiReconciler {
+    pub(crate) fn connected(&self) -> bool {
+        self.connected
+    }
+
+    pub(crate) fn applied_ssid(&self, interface: &str) -> Option<&str> {
+        self.applied_ifaces.get(interface).map(String::as_str)
+    }
+
+    pub(crate) fn connected_ssid(&self, interface: &str) -> Option<&str> {
+        self.connected_ifaces.get(interface).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    #[cfg(test)]
+    pub(crate) fn retry_deadline(&self, interface: &str) -> Option<Instant> {
+        self.retries.get(interface).map(|retry| retry.deadline)
+    }
+
+    pub(crate) fn next_retry_at(&self) -> Option<Instant> {
+        self.retries.values().map(|retry| retry.deadline).min()
+    }
+
+    /// Observe one interface snapshot and return the configuration work
+    /// it requires.
+    pub(crate) fn observe(
+        &mut self,
+        snapshot: &WifiSnapshot,
+        groups: &[(String, Vec<WifiEntry>)],
+    ) -> WifiDecision {
+        let interface = snapshot.interface.as_str();
+        self.interface_ids
+            .insert(snapshot.id, interface.to_string());
+        match snapshot.link {
+            WifiLinkState::Connected => {
+                self.connected = true;
+                let Some(ssid) = snapshot.ssid.as_ref() else {
+                    return WifiDecision {
+                        actions: Vec::new(),
+                        warnings: vec![WifiWarning::ConnectedWithoutSsid {
+                            interface: interface.to_string(),
+                        }],
+                    };
+                };
+                let previous = self
+                    .connected_ifaces
+                    .insert(interface.to_string(), ssid.clone());
+                if previous.as_deref() != Some(ssid.as_str()) {
+                    self.retries.remove(interface);
+                    self.failure_counts.remove(interface);
+                }
+                if self.applied_ssid(interface) == Some(ssid.as_str()) {
+                    self.retries.remove(interface);
+                    self.failure_counts.remove(interface);
+                    return WifiDecision::default();
+                }
+
+                let Some(entry) = find_entry(groups, interface, ssid) else {
+                    return WifiDecision {
+                        actions: Vec::new(),
+                        warnings: vec![WifiWarning::NoConfigEntry {
+                            interface: interface.to_string(),
+                            ssid: ssid.clone(),
+                        }],
+                    };
+                };
+                WifiDecision {
+                    actions: vec![WifiAction::ApplyNetwork {
+                        interface: interface.to_string(),
+                        ssid: ssid.clone(),
+                        settings: NetworkSettings::from_entry(entry),
+                    }],
+                    warnings: Vec::new(),
+                }
+            }
+            WifiLinkState::Retrying
+            | WifiLinkState::Disconnected
+            | WifiLinkState::Unavailable => {
+                self.connected_ifaces.remove(interface);
+                self.retries.remove(interface);
+                self.failure_counts.remove(interface);
+                let warnings = match snapshot.last_error.as_ref() {
+                    Some(ErrorKind::WrongPassword | ErrorKind::AuthFailed) => {
+                        vec![WifiWarning::AuthenticationFailure {
+                            interface: interface.to_string(),
+                        }]
+                    }
+                    Some(_) => vec![WifiWarning::ConnectionFailure {
+                        interface: interface.to_string(),
+                    }],
+                    None => Vec::new(),
+                };
+                WifiDecision {
+                    actions: Vec::new(),
+                    warnings,
+                }
+            }
+            WifiLinkState::Connecting
+            | WifiLinkState::Roaming
+            | WifiLinkState::Disconnecting
+                if snapshot.ssid.is_none() =>
+            {
+                self.connected_ifaces.remove(interface);
+                self.retries.remove(interface);
+                self.failure_counts.remove(interface);
+                WifiDecision::default()
+            }
+            WifiLinkState::Connecting
+            | WifiLinkState::Roaming
+            | WifiLinkState::Disconnecting => WifiDecision::default(),
+        }
+    }
+
+    /// Record the result of an [`WifiAction::ApplyNetwork`] effect.
+    pub(crate) fn ip_result(
+        &mut self,
+        interface: &str,
+        ssid: &str,
+        result: Result<(), &shuli_core::WifiError>,
+        now: Instant,
+    ) {
+        match result {
+            Ok(()) => {
+                self.applied_ifaces
+                    .insert(interface.to_string(), ssid.to_string());
+                self.retries.remove(interface);
+                self.failure_counts.remove(interface);
+            }
+            Err(_) => {
+                if self.connected_ssid(interface) != Some(ssid) {
+                    return;
+                }
+                let failures = self
+                    .failure_counts
+                    .get(interface)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                self.failure_counts.insert(interface.to_string(), failures);
+                let delay = retry_delay(failures);
+                self.retries.insert(
+                    interface.to_string(),
+                    IpRetry {
+                        ssid: ssid.to_string(),
+                        deadline: now + delay,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Return configuration work whose retry deadline has elapsed.
+    pub(crate) fn due_retries(
+        &mut self,
+        groups: &[(String, Vec<WifiEntry>)],
+        now: Instant,
+    ) -> Vec<WifiAction> {
+        let due: Vec<(String, String)> = self
+            .retries
+            .iter()
+            .filter(|(_, retry)| retry.deadline <= now)
+            .map(|(interface, retry)| (interface.clone(), retry.ssid.clone()))
+            .collect();
+        let mut actions = Vec::new();
+        for (interface, ssid) in due {
+            if self.connected_ssid(&interface) != Some(ssid.as_str()) {
+                self.retries.remove(&interface);
+                continue;
+            }
+            if self.applied_ssid(&interface) == Some(ssid.as_str()) {
+                self.retries.remove(&interface);
+                continue;
+            }
+            let Some(entry) = find_entry(groups, &interface, &ssid) else {
+                self.retries.remove(&interface);
+                continue;
+            };
+            self.retries.remove(&interface);
+            actions.push(WifiAction::ApplyNetwork {
+                interface,
+                ssid,
+                settings: NetworkSettings::from_entry(entry),
+            });
+        }
+        actions
+    }
+
+    /// Forget everything associated with an interface that disappeared.
+    pub(crate) fn interface_removed(&mut self, id: u64) {
+        let Some(interface) = self.interface_ids.remove(&id) else {
+            return;
+        };
+        self.connected_ifaces.remove(&interface);
+        self.applied_ifaces.remove(&interface);
+        self.failure_counts.remove(&interface);
+        self.retries.remove(&interface);
+    }
+}
+
+fn find_entry<'a>(
+    groups: &'a [(String, Vec<WifiEntry>)],
+    interface: &str,
+    ssid: &str,
+) -> Option<&'a WifiEntry> {
+    groups.iter().find(|(name, _)| name == interface).and_then(
+        |(_, entries)| entries.iter().find(|entry| entry.ssid == ssid),
+    )
+}
+
+fn retry_delay(failures: u32) -> Duration {
+    let exponent = failures.saturating_sub(1).min(16);
+    IP_RETRY_INITIAL
+        .saturating_mul(1u32 << exponent)
+        .min(IP_RETRY_MAX)
+}
+
+#[cfg(test)]
+#[path = "unit_tests/state.rs"]
+mod unit_tests;

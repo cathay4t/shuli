@@ -277,7 +277,7 @@ pub(crate) struct EthernetEntry {
     pub ipv6: Option<IpConfig>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DnsConfig {
     #[serde(default)]
     pub nameservers: Vec<String>,
@@ -285,7 +285,7 @@ pub(crate) struct DnsConfig {
     pub searches: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IpConfig {
     /// `true` = DHCP / auto-config, `false` = full static.
     #[serde(default)]
@@ -296,7 +296,7 @@ pub(crate) struct IpConfig {
     pub gateway: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IpAddress {
     pub ip: String,
     #[serde(rename = "prefix-length")]
