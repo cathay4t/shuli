@@ -13,7 +13,11 @@ import subprocess
 
 import pytest
 
-from .testlib.capabilities import require_hwsim, require_tools
+from .testlib.capabilities import (
+    require_first_wifi_interface,
+    require_hwsim,
+    require_tools,
+)
 from .testlib.cmdlib import exec_cmd
 from .testlib.env import run_path
 from .testlib.hwsim import binary
@@ -31,6 +35,7 @@ from .testlib.wifi import (
 
 require_hwsim()
 require_tools("hostapd", "dnsmasq")
+require_first_wifi_interface(HWSIM0_PERM_MAC)
 
 SHULI_CONFIG = run_path("any-config.yml")
 SHULI_LOG = run_path("any-shulid.log")

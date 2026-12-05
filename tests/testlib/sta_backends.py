@@ -92,7 +92,7 @@ class WpaSupplicantBackend(StaBackend):
     name = "wpa_supplicant"
 
     def start(self) -> None:
-        require_tools("wpa_supplicant", "wpa_cli")
+        require_tools("wpa_supplicant", "wpa_cli", module_level=False)
         executable = shutil.which("wpa_supplicant")
         out = ensure_run_dir()
         self.control_dir = out / f"{self.scenario.key}-wpa-ctrl"

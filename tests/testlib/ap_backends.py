@@ -126,7 +126,7 @@ class HostapdBackend(ApBackend):
     name = "hostapd"
 
     def start(self) -> None:
-        require_tools("hostapd")
+        require_tools("hostapd", module_level=False)
         executable = shutil.which("hostapd")
         out = ensure_run_dir()
         self.config_path = out / f"{self.scenario.key}-hostapd.conf"

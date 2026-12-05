@@ -52,7 +52,7 @@ PHASE1_TIMEOUT = 150
 # backoff interval away, plus scan and auth time.
 CONNECT_TIMEOUT = 150
 
-RETRY_RE = re.compile(r"retrying in (\d+) seconds")
+RETRY_RE = re.compile(r"retrying in (\d+)s")
 
 
 @pytest.fixture(scope="module")
@@ -146,7 +146,13 @@ wifis:
 
 
 def _retry_values():
-    return [int(m) for m in RETRY_RE.findall(_read_log())]
+    # The first failure schedules a short 2 s retry; the backoff checks
+    # the subsequent 10, 20, 40, 80 s retries.
+    return [
+        int(value)
+        for value in RETRY_RE.findall(_read_log())
+        if int(value) >= 10
+    ]
 
 
 def _wait_for_retry_count(n, timeout):
