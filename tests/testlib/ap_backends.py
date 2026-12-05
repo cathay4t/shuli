@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .capabilities import require_tools
+from .capabilities import require_scenario_capabilities
 from .hwsim import (
     AP_NIC,
     TEST_NET_NS,
@@ -16,7 +16,10 @@ from .hwsim import (
     scan_contains,
     wait_for,
 )
-from .scenario import WifiScenario
+from .scenario import WifiScenario, eap_credentials
+
+
+PMF_HOSTAPD = {"disabled": 0, "optional": 1, "required": 2}
 
 
 class ApBackend:
@@ -32,7 +35,7 @@ class ApBackend:
         self.log_file = None
 
     def start(self) -> None:
-        raise NotImplementedError
+        require_scenario_capabilities(self.scenario, self.name)
 
     def stop(self) -> None:
         if self.proc is not None:
@@ -64,11 +67,12 @@ class ShuliApdBackend(ApBackend):
     name = "shuli-apd"
 
     def start(self) -> None:
+        super().start()
         out = ensure_run_dir()
         self.config_path = out / f"{self.scenario.key}-shuli-apd.yml"
         self.log_path = out / f"{self.scenario.key}-shuli-apd.log"
         self.control_dir = out / f"{self.scenario.key}-apd.sock"
-        self.config_path.write_text(self._config())
+        self.config_path.write_text(self._config(out))
         self.log_file = open(self.log_path, "w")
         env = {**os.environ, "RUST_LOG": "info"}
         self.proc = subprocess.Popen(
@@ -88,29 +92,53 @@ class ShuliApdBackend(ApBackend):
         )
         self.wait_ready()
 
-    def _config(self) -> str:
-        security = ""
-        if self.scenario.security == "wpa2-psk":
-            security = """
+    def _security(self, out: Path) -> str:
+        scenario = self.scenario
+        if scenario.is_enterprise:
+            creds = eap_credentials()
+            users = out / f"{scenario.key}-eap-users"
+            users.write_text(f'"{creds["identity"]}" TLS\n')
+            return f"""
         security:
-          mode: wpa2-psk
-          passphrase: "{}"
-          pmf: {}
-""".format(self.scenario.password, self.scenario.pmf)
-        elif self.scenario.security == "sae":
-            security = """
+          mode: {scenario.security}
+          pmf: {scenario.pmf}
+          eap:
+            ca_cert: "{creds["ca_cert"]}"
+            server_cert: "{creds["server_cert"]}"
+            private_key: "{creds["server_key"]}"
+            users: "{users}"
+"""
+        if scenario.security in {"wpa2-psk", "wpa2-psk-sha256"}:
+            return f"""
+        security:
+          mode: {scenario.security}
+          passphrase: "{scenario.password}"
+          pmf: {scenario.pmf}
+"""
+        if scenario.security == "sae":
+            return f"""
         security:
           mode: sae
-          sae_password: "{}"
+          sae_password: "{scenario.password}"
           pmf: required
-          sae_pwe: h2e
-""".format(self.scenario.password)
-        elif self.scenario.security == "owe":
-            security = """
+          sae_pwe: {scenario.sae_pwe}
+"""
+        if scenario.security == "owe":
+            return """
         security:
           mode: owe
           pmf: required
 """
+        if scenario.security == "open":
+            return ""
+        raise ValueError(f"unsupported shuli-apd security: {scenario.security}")
+
+    def _config(self, out: Path) -> str:
+        hidden = (
+            "\n        ignore_broadcast_ssid: 2"
+            if self.scenario.hidden
+            else ""
+        )
         return f"""---
 control_socket: {self.control_dir}
 radios:
@@ -118,20 +146,20 @@ radios:
     channel: {self.scenario.channel}
     hw_mode: {self.scenario.hw_mode}
     bss:
-      - ssid: {self.scenario.ssid}
-{security}"""
+      - ssid: {self.scenario.ssid}{hidden}
+{self._security(out)}"""
 
 
 class HostapdBackend(ApBackend):
     name = "hostapd"
 
     def start(self) -> None:
-        require_tools("hostapd", module_level=False)
+        super().start()
         executable = shutil.which("hostapd")
         out = ensure_run_dir()
         self.config_path = out / f"{self.scenario.key}-hostapd.conf"
         self.log_path = out / f"{self.scenario.key}-hostapd.log"
-        self.config_path.write_text(self._config())
+        self.config_path.write_text(self._config(out))
         self.log_file = open(self.log_path, "w")
         self.proc = subprocess.Popen(
             [
@@ -150,39 +178,70 @@ class HostapdBackend(ApBackend):
         )
         self.wait_ready()
 
-    def _config(self) -> str:
+    def _security(self, out: Path) -> str:
+        scenario = self.scenario
+        ieee80211w = PMF_HOSTAPD[scenario.pmf]
+        if scenario.security in {"wpa2-psk", "wpa2-psk-sha256"}:
+            key_mgmt = (
+                "WPA-PSK-SHA256"
+                if scenario.security == "wpa2-psk-sha256"
+                else "WPA-PSK"
+            )
+            return f"""wpa=2
+wpa_key_mgmt={key_mgmt}
+rsn_pairwise=CCMP
+wpa_passphrase={scenario.password}
+ieee80211w={ieee80211w}
+"""
+        if scenario.security == "sae":
+            return f"""wpa=2
+wpa_key_mgmt=SAE
+rsn_pairwise=CCMP
+ieee80211w=2
+sae_pwe={scenario.hostapd_sae_pwe}
+sae_password={scenario.password}
+"""
+        if scenario.security == "owe":
+            return """wpa=2
+wpa_key_mgmt=OWE
+rsn_pairwise=CCMP
+ieee80211w=2
+"""
+        if scenario.is_enterprise:
+            creds = eap_credentials()
+            users = out / f"{scenario.key}-hostapd-eap-users"
+            users.write_text(f'"{creds["identity"]}" TLS\n')
+            key_mgmt = (
+                "WPA-EAP-SHA256"
+                if scenario.security == "wpa3-eap"
+                else "WPA-EAP"
+            )
+            return f"""wpa=2
+wpa_key_mgmt={key_mgmt}
+rsn_pairwise=CCMP
+ieee80211w={ieee80211w}
+ieee8021x=1
+eap_server=1
+eap_user_file={users}
+ca_cert={creds["ca_cert"]}
+server_cert={creds["server_cert"]}
+private_key={creds["server_key"]}
+own_ip_addr=127.0.0.1
+"""
+        return """wpa=0
+auth_algs=1
+macaddr_acl=0
+"""
+
+    def _config(self, out: Path) -> str:
         base = f"""interface={AP_NIC}
 driver=nl80211
 hw_mode={self.scenario.hw_mode}
 channel={self.scenario.channel}
 ssid={self.scenario.ssid}
-ignore_broadcast_ssid={1 if self.scenario.hidden else 0}
+ignore_broadcast_ssid={2 if self.scenario.hidden else 0}
 """
-        if self.scenario.security == "wpa2-psk":
-            return base + f"""wpa=2
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-wpa_passphrase={self.scenario.password}
-ieee80211w={0 if self.scenario.pmf == "disabled" else 1}
-"""
-        if self.scenario.security == "sae":
-            return base + f"""wpa=2
-wpa_key_mgmt=SAE
-rsn_pairwise=CCMP
-ieee80211w=2
-sae_pwe={self.scenario.sae_pwe}
-sae_password={self.scenario.password}
-"""
-        if self.scenario.security == "owe":
-            return base + """wpa=2
-wpa_key_mgmt=OWE
-rsn_pairwise=CCMP
-ieee80211w=2
-"""
-        return base + """wpa=0
-auth_algs=1
-macaddr_acl=0
-"""
+        return base + self._security(out)
 
 
 def make_ap_backend(name: str, scenario: WifiScenario) -> ApBackend:
