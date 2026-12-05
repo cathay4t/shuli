@@ -95,3 +95,29 @@ fn prefix_selectors_use_the_common_prefix() {
     assert_eq!(record.selector.prefixlen_s, 8);
     assert_eq!(record.selector.prefixlen_d, 16);
 }
+
+#[test]
+fn policy_mark_is_part_of_the_ownership_key() {
+    let local = TrafficSelector::host(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let remote = TrafficSelector::host(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+    let mut marked = spec(ChildMode::Tunnel, 7);
+    marked.mark = Some(0x42);
+    marked.mark_mask = 0xff;
+    let first =
+        build(Direction::Out, local, remote, &marked, &child()).unwrap();
+    let mut second = first.clone();
+    second.id = 99;
+    assert!(first.same_policy(&second));
+    assert_eq!(first.mark, Some(0x42));
+    assert_eq!(first.mark_mask, 0xff);
+    assert!(first.message.nlas.iter().any(|attr| matches!(
+        attr,
+        XfrmAttrs::Mark(netlink_packet_xfrm::Mark {
+            value: 0x42,
+            mask: 0xff,
+        })
+    )));
+
+    second.mark = Some(0x43);
+    assert!(!first.same_policy(&second));
+}

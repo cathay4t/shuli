@@ -22,6 +22,10 @@ pub mod xfrm;
 #[cfg(test)]
 mod unit_tests;
 
+#[cfg(all(test, feature = "xfrm-integration-tests"))]
+#[path = "unit_tests/xfrm_ownership.rs"]
+mod xfrm_ownership_tests;
+
 /// Alias for the EAP-TLS client configuration used by
 /// [`AuthConfig::EapTls`].
 pub type EapConfig = EapTlsConfig;

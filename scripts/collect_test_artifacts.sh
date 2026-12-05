@@ -17,6 +17,8 @@ capture() {
 capture interfaces.txt ip -details link show
 capture addresses.txt ip addr show
 capture routes.txt ip route show table all
+capture xfrm-state.txt ip xfrm state list
+capture xfrm-policy.txt ip xfrm policy list
 capture netns.txt ip netns list
 capture iw-dev.txt iw dev
 capture iw-reg.txt iw reg get

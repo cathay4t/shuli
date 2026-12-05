@@ -40,6 +40,7 @@ num-bigint = "0.4"
 [features]
 default = []
 serde = ["dep:serde"]
+xfrm-integration-tests = []
 
 [dependencies.serde]
 workspace = true
