@@ -41,6 +41,7 @@ num-bigint = "0.4"
 default = []
 serde = ["dep:serde"]
 xfrm-integration-tests = []
+strongswan-interop-tests = []
 
 [dependencies.serde]
 workspace = true

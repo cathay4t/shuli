@@ -367,10 +367,15 @@ fn encrypted_payload_uses_rfc_7296_padding() {
         plaintext.push(padding as u8);
         let key = vec![0x42; encryption.key_len() + encryption.salt_len()];
         let iv = vec![0x24; encryption.iv_len()];
+        let tag_len = if encryption.is_aead() { 16 } else { 0 };
+        let sk_len = 4 + iv.len() + plaintext.len() + tag_len;
         let mut wire_header = header.clone();
         wire_header.next_payload = payload_type::SK;
-        wire_header.length = (28 + 4 + iv.len() + plaintext.len() + 16) as u32;
-        let aad = wire_header.encode();
+        wire_header.length = (28 + sk_len) as u32;
+        let mut aad = wire_header.encode();
+        aad.push(payload_type::NONCE);
+        aad.push(0);
+        aad.extend_from_slice(&(sk_len as u16).to_be_bytes());
         let ciphertext =
             crypto::encrypt(encryption, &key, &iv, &plaintext, &aad).unwrap();
         let mut data = iv.clone();
@@ -386,7 +391,7 @@ fn encrypted_payload_uses_rfc_7296_padding() {
             &key,
             &[],
         )
-        .unwrap();
+        .unwrap_or_else(|error| panic!("{encryption:?}: {error}"));
         assert_eq!(opened, payloads, "{encryption:?}");
     }
 
@@ -1511,6 +1516,24 @@ fn traffic_selector_intersection_is_symmetric_and_bounded() {
                 assert!(intersection.is_subset_of(left));
                 assert!(intersection.is_subset_of(right));
             }
+        }
+    }
+}
+
+#[test]
+fn ecdh_wire_public_values_use_rfc5903_encoding() {
+    for (group, length) in [
+        (crate::config::DhGroup::Ecp256, 64),
+        (crate::config::DhGroup::Ecp384, 96),
+        (crate::config::DhGroup::X25519, 32),
+    ] {
+        let pair = crypto::DhKeyPair::generate(group).unwrap();
+        assert_eq!(pair.public().len(), length, "{group:?}");
+        if matches!(
+            group,
+            crate::config::DhGroup::Ecp256 | crate::config::DhGroup::Ecp384
+        ) {
+            assert_ne!(pair.public().first(), Some(&4));
         }
     }
 }

@@ -26,6 +26,10 @@ mod unit_tests;
 #[path = "unit_tests/xfrm_ownership.rs"]
 mod xfrm_ownership_tests;
 
+#[cfg(all(test, feature = "strongswan-interop-tests"))]
+#[path = "unit_tests/strongswan.rs"]
+mod strongswan_interop_tests;
+
 /// Alias for the EAP-TLS client configuration used by
 /// [`AuthConfig::EapTls`].
 pub type EapConfig = EapTlsConfig;
