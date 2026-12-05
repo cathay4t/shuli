@@ -10,6 +10,7 @@ into a passing skipped test.  Local developers can opt into skips with
 import os
 import re
 import shutil
+import tempfile
 
 import pytest
 
@@ -40,6 +41,42 @@ def require(
         f"{reason}. Install the prerequisite or, for local development "
         f"only, set {ALLOW_SKIPS_ENV}=1 to skip explicitly",
         pytrace=False,
+    )
+
+
+def hostapd_supports_key_mgmt(key_mgmt: str) -> bool:
+    """Whether this hostapd build parses ``wpa_key_mgmt`` values.
+
+    ``hostapd -t`` reports interface errors even when the configuration
+    is valid, so inspect only the parser diagnostics.
+    """
+    hostapd = shutil.which("hostapd")
+    if hostapd is None:
+        return False
+    config = f"""interface=__shuli-test0
+driver=nl80211
+hw_mode=g
+channel=1
+ssid=shuli-test
+wpa=2
+wpa_key_mgmt={key_mgmt}
+rsn_pairwise=CCMP
+ieee80211w=2
+"""
+    if key_mgmt != "OWE":
+        config += "wpa_passphrase=12345678\n"
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".conf", delete=False
+    ) as config_file:
+        config_file.write(config)
+        path = config_file.name
+    try:
+        _, out, err = exec_cmd([hostapd, "-t", path], check=False)
+    finally:
+        os.unlink(path)
+    return (
+        "invalid key_mgmt" not in out + err
+        and "errors found in configuration file" not in out + err
     )
 
 
@@ -172,6 +209,9 @@ def require_scenario_capabilities(
             f"scenario {scenario.key}",
             module_level=module_level,
         )
+    if backend == "hostapd" and scenario.security == "owe":
+        if not hostapd_supports_key_mgmt("OWE"):
+            pytest.skip("hostapd was built without OWE support")
     if scenario.is_enterprise:
         from .scenario import eap_credentials
 
