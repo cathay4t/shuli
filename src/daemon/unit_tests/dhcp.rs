@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
 use mozim::DhcpV4ClasslessRoute;
 use tokio::sync::oneshot;
 
@@ -109,4 +115,152 @@ async fn session_shutdown_signals_and_joins_the_worker() {
     let _ = release_tx.send(());
     session.shutdown().await;
     assert!(done_rx.await.is_ok());
+}
+
+struct FakeClient {
+    states: VecDeque<Result<DhcpV4State, DhcpError>>,
+    released: Arc<Mutex<Vec<DhcpV4Lease>>>,
+}
+
+impl DhcpSessionClient for FakeClient {
+    fn run(&mut self) -> BoxFuture<'_, Result<DhcpV4State, DhcpError>> {
+        Box::pin(async move {
+            match self.states.pop_front() {
+                Some(state) => state,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn release<'a>(
+        &'a mut self,
+        lease: &'a DhcpV4Lease,
+    ) -> BoxFuture<'a, Result<(), DhcpError>> {
+        Box::pin(async move {
+            self.released.lock().unwrap().push(lease.clone());
+            Ok(())
+        })
+    }
+}
+
+struct FakeApplier {
+    applied: Arc<Mutex<Vec<Ipv4Addr>>>,
+    removed: Arc<Mutex<Vec<Vec<IpResource>>>>,
+}
+
+impl DhcpLeaseApplier for FakeApplier {
+    fn apply<'a>(
+        &'a mut self,
+        _interface: &'a str,
+        lease: &'a DhcpV4Lease,
+    ) -> BoxFuture<'a, Result<Vec<IpResource>, WifiError>> {
+        Box::pin(async move {
+            self.applied.lock().unwrap().push(lease.yiaddr);
+            Ok(vec![IpResource::Address {
+                if_index: 7,
+                address: IpAddr::V4(lease.yiaddr),
+                prefix_length: lease.prefix_length(),
+            }])
+        })
+    }
+
+    fn remove<'a>(
+        &'a mut self,
+        resources: &'a [IpResource],
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.removed.lock().unwrap().push(resources.to_vec());
+        })
+    }
+}
+
+fn test_lease(address: Ipv4Addr, dns: Ipv4Addr) -> DhcpV4Lease {
+    let mut lease = DhcpV4Lease::default();
+    lease.yiaddr = address;
+    lease.subnet_mask = Ipv4Addr::new(255, 255, 255, 0);
+    lease.gateways = Some(vec![Ipv4Addr::new(192, 0, 2, 1)]);
+    lease.dns_srvs = Some(vec![dns]);
+    lease.t1_sec = 30;
+    lease.t2_sec = 60;
+    lease.lease_time_sec = 120;
+    lease
+}
+
+#[tokio::test]
+async fn renewal_and_rebinding_replace_lease_resources_and_release() {
+    let first =
+        test_lease(Ipv4Addr::new(192, 0, 2, 10), Ipv4Addr::new(192, 0, 2, 53));
+    let renewed =
+        test_lease(Ipv4Addr::new(192, 0, 2, 11), Ipv4Addr::new(192, 0, 2, 54));
+    let released = Arc::new(Mutex::new(Vec::new()));
+    let client = FakeClient {
+        states: VecDeque::from([
+            Ok(DhcpV4State::Renewing),
+            Ok(DhcpV4State::Rebinding),
+            Ok(DhcpV4State::Done(Box::new(renewed.clone()))),
+        ]),
+        released: released.clone(),
+    };
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let removed = Arc::new(Mutex::new(Vec::new()));
+    let applier = FakeApplier {
+        applied: applied.clone(),
+        removed: removed.clone(),
+    };
+    let initial_resources = vec![IpResource::Address {
+        if_index: 7,
+        address: IpAddr::V4(first.yiaddr),
+        prefix_length: 24,
+    }];
+    let (updates, mut update_rx) = mpsc::unbounded_channel();
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let task = tokio::spawn(run_lease_session(
+        client,
+        applier,
+        LeaseSessionState {
+            interface: "wlan0".to_string(),
+            ssid: "Home".to_string(),
+            lease: first,
+            resources: initial_resources.clone(),
+        },
+        cancel_rx,
+        updates,
+    ));
+
+    let update = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(DhcpUpdate::Lease { dns, .. }) = update_rx.recv().await
+                && dns
+                    .as_ref()
+                    .is_some_and(|dns| dns.nameservers == ["192.0.2.54"])
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    update.expect("renewed lease update");
+    assert_eq!(*applied.lock().unwrap(), vec![renewed.yiaddr]);
+    assert_eq!(*removed.lock().unwrap(), vec![initial_resources.clone()]);
+
+    cancel_tx.send(()).unwrap();
+    task.await.unwrap();
+    assert_eq!(
+        released
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|lease| lease.yiaddr)
+            .collect::<Vec<_>>(),
+        vec![renewed.yiaddr]
+    );
+    assert_eq!(removed.lock().unwrap().len(), 2);
+    assert_eq!(
+        removed.lock().unwrap()[1],
+        vec![IpResource::Address {
+            if_index: 7,
+            address: IpAddr::V4(renewed.yiaddr),
+            prefix_length: 24,
+        }]
+    );
 }
