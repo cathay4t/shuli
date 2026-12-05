@@ -389,16 +389,5 @@ fn netlink_error(error: impl std::fmt::Display) -> WifiError {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::net::Ipv4Addr;
-
-    use super::*;
-
-    #[test]
-    fn route_source_ip_picks_the_loopback_address() {
-        assert_eq!(
-            route_source_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap(),
-            IpAddr::V4(Ipv4Addr::LOCALHOST)
-        );
-    }
-}
+#[path = "unit_tests/ipsec.rs"]
+mod unit_tests;

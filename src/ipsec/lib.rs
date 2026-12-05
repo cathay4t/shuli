@@ -20,7 +20,7 @@ pub mod ikev2;
 pub mod xfrm;
 
 #[cfg(test)]
-mod tests;
+mod unit_tests;
 
 /// Alias for the EAP-TLS client configuration used by
 /// [`AuthConfig::EapTls`].

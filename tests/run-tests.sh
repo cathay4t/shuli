@@ -1,28 +1,36 @@
 #!/bin/bash -e
 # SPDX-License-Identifier: Apache-2.0
 #
-# Run the shuli integration tests (WPA3-Personal SAE) via pytest.
+# Run the Python WiFi test suite via pytest.
 #
-# Sets up a mac80211_hwsim virtual AP (hostapd, WPA3-SAE/H2E) and STA (shulid),
-# then verifies that shulid completes SAE authentication + the 4-way handshake,
-# installs keys, and that data flows by pinging the AP's IP address.
+# Exercises the daemon interoperability matrix on mac80211_hwsim:
+# shulid against shuli-apd and hostapd, plus wpa_supplicant against
+# shuli-apd.
 #
 # Prerequisites:
 #   - root (uses sudo when invoked as non-root)
-#   - mac80211_hwsim, hostapd (SAE), dnsmasq, iw, pytest
+#   - mac80211_hwsim, hostapd, wpa_supplicant, dnsmasq, iw, pytest
+#
+# PYTEST_TARGETS selects the default pytest targets.  Pass test paths as
+# arguments to override it; use PYTEST_TARGETS=tests to run legacy tests.
 
 EXEC_PATH=$(dirname "$(realpath "$0")")
 PROJECT_PATH="$(dirname "$EXEC_PATH")"
+PYTEST_TARGETS=${PYTEST_TARGETS:-tests/test_interop.py}
 
 if [ $UID -ne 0 ]; then
-    SUDO="sudo"
+    SUDO="sudo -E"
 else
     SUDO=""
 fi
 
 # Build the shulid binary if it is missing.
 cd "$PROJECT_PATH"
-[ -x target/debug/shulid ] || cargo build
+[ -x target/debug/shulid ] && [ -x target/debug/shuli-apd ] || \
+    cargo build -p shulid -p shuli-apd
 
 cd "$EXEC_PATH"
+if [ $# -eq 0 ]; then
+    set -- "$PYTEST_TARGETS"
+fi
 $SUDO pytest --verbose --verbose --durations=5 "$@"

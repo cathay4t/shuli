@@ -7,8 +7,8 @@ mod eap;
 mod macsec;
 mod mka;
 
-#[cfg(test)]
-mod tests;
+#[cfg(all(test, feature = "wired-integration-tests"))]
+mod integration_tests;
 
 pub use shuli_core::EapConfig;
 

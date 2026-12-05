@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+const G_RATES: [u8; 12] = [
+    0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
+];
+const A_RATES: [u8; 8] = [0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+
+fn ie_ids(elements: &[u8]) -> Vec<u8> {
+    let mut ids = Vec::new();
+    let mut pos = 0;
+    while pos + 2 <= elements.len() {
+        let len = elements[pos + 1] as usize;
+        let end = pos + 2 + len;
+        assert!(end <= elements.len(), "truncated IE {}", elements[pos]);
+        ids.push(elements[pos]);
+        pos = end;
+    }
+    assert_eq!(pos, elements.len(), "trailing IE bytes");
+    ids
+}
+
+#[test]
+fn beacon_head_stops_before_tim_and_before_tail_elements() {
+    let bss = BssConfig::new("shuli-order");
+    let head = beacon_head(
+        [2, 0, 0, 0, 0, 1],
+        &bss,
+        1,
+        250,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+    );
+    assert_eq!(u16::from_le_bytes([head[32], head[33]]), 250);
+    let ies = &head[36..];
+    assert_eq!(
+        ie_ids(ies),
+        vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM,]
+    );
+
+    let tail = beacon_tail(
+        &bss,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+        None,
+        &PhyIes::default(),
+    );
+    assert_eq!(ie_ids(&tail), vec![EID_ERP, EID_EXT_SUPPORTED_RATES]);
+}
+
+#[test]
+fn probe_response_uses_standard_element_order() {
+    let bss = BssConfig::new("shuli-order");
+    let body = probe_resp_body(
+        &bss,
+        1,
+        250,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+        None,
+        &PhyIes::default(),
+    );
+    assert_eq!(u16::from_le_bytes([body[8], body[9]]), 250);
+    assert_eq!(
+        ie_ids(&body[12..]),
+        vec![
+            EID_SSID,
+            EID_SUPPORTED_RATES,
+            EID_DS_PARAM,
+            EID_ERP,
+            EID_EXT_SUPPORTED_RATES,
+        ]
+    );
+}
+
+#[test]
+fn five_ghz_omits_two_ghz_legacy_elements_and_capabilities() {
+    let bss = BssConfig::new("shuli-5g");
+    let head = beacon_head(
+        [2, 0, 0, 0, 0, 1],
+        &bss,
+        36,
+        100,
+        &A_RATES,
+        LegacyBand::from_hw_mode("a"),
+    );
+    assert_eq!(ie_ids(&head[36..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
+    assert!(
+        beacon_tail(
+            &bss,
+            &A_RATES,
+            LegacyBand::from_hw_mode("a"),
+            None,
+            &PhyIes::default(),
+        )
+        .is_empty()
+    );
+
+    let body = probe_resp_body(
+        &bss,
+        36,
+        100,
+        &A_RATES,
+        LegacyBand::from_hw_mode("a"),
+        None,
+        &PhyIes::default(),
+    );
+    assert_eq!(ie_ids(&body[12..]), vec![EID_SSID, EID_SUPPORTED_RATES]);
+    assert_eq!(
+        capability_info(&bss.security, LegacyBand::from_hw_mode("a")),
+        CAPABILITY_ESS
+    );
+}
+
+#[test]
+fn eleven_b_omits_erp_and_short_slot_signaling() {
+    let bss = BssConfig::new("shuli-11b");
+    let band = LegacyBand::from_hw_mode("b");
+    let b_rates = [0x82, 0x84, 0x8b, 0x96];
+    let head = beacon_head([2, 0, 0, 0, 0, 1], &bss, 1, 100, &b_rates, band);
+    assert_eq!(
+        ie_ids(&head[36..]),
+        vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
+    );
+    assert!(
+        beacon_tail(&bss, &b_rates, band, None, &PhyIes::default()).is_empty()
+    );
+
+    let body =
+        probe_resp_body(&bss, 1, 100, &b_rates, band, None, &PhyIes::default());
+    assert_eq!(
+        ie_ids(&body[12..]),
+        vec![EID_SSID, EID_SUPPORTED_RATES, EID_DS_PARAM]
+    );
+    assert_eq!(
+        capability_info(&bss.security, band),
+        CAPABILITY_ESS | CAPABILITY_SHORT_PREAMBLE
+    );
+}
+
+#[test]
+fn country_element_covers_the_operating_subband() {
+    assert_eq!(
+        country_ie(*b"CN", 36),
+        vec![EID_COUNTRY, 6, b'C', b'N', b' ', 36, 4, 20]
+    );
+
+    let bss = BssConfig::new("shuli-5g");
+    let country = country_ie(*b"CN", 36);
+    let body = probe_resp_body(
+        &bss,
+        36,
+        100,
+        &A_RATES,
+        LegacyBand::from_hw_mode("a"),
+        Some(&country),
+        &PhyIes::default(),
+    );
+    assert_eq!(
+        ie_ids(&body[12..]),
+        vec![EID_SSID, EID_SUPPORTED_RATES, EID_COUNTRY]
+    );
+}
+
+#[test]
+fn country_element_uses_regulatory_rule_power() {
+    let rules = [
+        RegRule {
+            start_freq_mhz: 5170,
+            end_freq_mhz: 5250,
+            max_bandwidth_mhz: 80,
+            max_eirp_dbm: 23,
+            flags: 0,
+        },
+        RegRule {
+            start_freq_mhz: 5250,
+            end_freq_mhz: 5330,
+            max_bandwidth_mhz: 80,
+            max_eirp_dbm: 17,
+            flags: 0,
+        },
+    ];
+    let radio = RadioConfig {
+        channel: 36,
+        hw_mode: "a".to_string(),
+        band: crate::config::RadioBand::Ghz5,
+        ieee80211d: true,
+        country: Some("US".to_string()),
+        ..Default::default()
+    };
+    let element =
+        country_ie_from_rules(*b"US", &rules, &radio, 36, &PhyIes::default());
+    assert_eq!(
+        element,
+        vec![EID_COUNTRY, 10, b'U', b'S', b' ', 36, 4, 23, 52, 4, 17, 0]
+    );
+}
+
+#[test]
+fn six_ghz_country_element_uses_an_operating_triplet() {
+    let rules = [RegRule {
+        start_freq_mhz: 5950,
+        end_freq_mhz: 7125,
+        max_bandwidth_mhz: 160,
+        max_eirp_dbm: 20,
+        flags: 0,
+    }];
+    let radio = RadioConfig {
+        channel: 33,
+        hw_mode: "a".to_string(),
+        band: crate::config::RadioBand::Ghz6,
+        ieee80211d: true,
+        country: Some("US".to_string()),
+        ieee80211ax: true,
+        ..Default::default()
+    };
+    let element =
+        country_ie_from_rules(*b"US", &rules, &radio, 33, &PhyIes::default());
+    assert_eq!(
+        element,
+        vec![EID_COUNTRY, 10, b'U', b'S', 0x04, 201, 131, 0, 1, 59, 0, 0]
+    );
+}
+
+#[test]
+fn rate_ies_split_at_eight_and_preserve_basic_bits() {
+    let rates = [0x82, 0x84, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0xe0];
+    let ies = supported_rates_ies(&rates);
+    assert_eq!(
+        ies,
+        vec![
+            EID_SUPPORTED_RATES,
+            8,
+            0x82,
+            0x84,
+            0x0c,
+            0x12,
+            0x18,
+            0x24,
+            0x30,
+            0x48,
+            EID_EXT_SUPPORTED_RATES,
+            1,
+            0xe0,
+        ]
+    );
+}
+
+#[test]
+fn hidden_ssid_modes_change_only_the_beacon_ssid_element() {
+    let mut bss = BssConfig::new("hidden");
+    bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroLength;
+    let head = beacon_head(
+        [2, 0, 0, 0, 0, 1],
+        &bss,
+        1,
+        100,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+    );
+    assert_eq!(&head[36..38], &[EID_SSID, 0]);
+
+    bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
+    let head = beacon_head(
+        [2, 0, 0, 0, 0, 1],
+        &bss,
+        1,
+        100,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+    );
+    assert_eq!(&head[36..44], &[EID_SSID, 6, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn wmm_parameter_element_encodes_default_ac_parameters_and_uapsd() {
+    let plain = wmm_parameter_ie(false);
+    assert_eq!(
+        plain,
+        vec![
+            EID_VENDOR_SPECIFIC,
+            24,
+            0x00,
+            0x50,
+            0xf2,
+            0x02,
+            0x01,
+            0x01,
+            0x01,
+            0x00,
+            0x03,
+            0xa4,
+            0x00,
+            0x00,
+            0x27,
+            0xa4,
+            0x00,
+            0x00,
+            0x42,
+            0x43,
+            0x5e,
+            0x00,
+            0x62,
+            0x32,
+            0x2f,
+            0x00,
+        ]
+    );
+    assert_eq!(wmm_parameter_ie(true)[8], 0x81);
+}
+
+fn configured_order_bss() -> BssConfig {
+    let mut bss = BssConfig::new("shuli-order");
+    bss.wmm_enabled = true;
+    bss.wmm_uapsd = true;
+    bss.bss_transition = true;
+    bss.rrm_neighbor_report = true;
+    bss.security.mode = SecurityMode::FtSae;
+    bss.security.sae_pwe = crate::config::SaePwe::H2e;
+    bss.security.ft = Some(crate::config::FtConfig {
+        mobility_domain: Some("a1b2".to_string()),
+        ..Default::default()
+    });
+    bss
+}
+
+#[test]
+fn beacon_tail_uses_hostapd_element_order() {
+    let bss = configured_order_bss();
+    let tail = beacon_tail(
+        &bss,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+        None,
+        &PhyIes::default(),
+    );
+    assert_eq!(
+        ie_ids(&tail),
+        vec![
+            EID_ERP,
+            EID_EXT_SUPPORTED_RATES,
+            EID_RSN,
+            EID_RM_ENABLED_CAPAB,
+            wl_nl80211::ELEMENT_ID_MDIE,
+            EID_EXT_CAPAB,
+            wl_nl80211::ELEMENT_ID_RSN_EXT,
+            EID_VENDOR_SPECIFIC,
+        ]
+    );
+}
+
+#[test]
+fn probe_response_uses_hostapd_element_order() {
+    let bss = configured_order_bss();
+    let body = probe_resp_body(
+        &bss,
+        1,
+        100,
+        &G_RATES,
+        LegacyBand::from_hw_mode("g"),
+        None,
+        &PhyIes::default(),
+    );
+    assert_eq!(
+        ie_ids(&body[12..]),
+        vec![
+            EID_SSID,
+            EID_SUPPORTED_RATES,
+            EID_DS_PARAM,
+            EID_ERP,
+            EID_EXT_SUPPORTED_RATES,
+            EID_RSN,
+            EID_RM_ENABLED_CAPAB,
+            wl_nl80211::ELEMENT_ID_MDIE,
+            EID_EXT_CAPAB,
+            wl_nl80211::ELEMENT_ID_RSN_EXT,
+            EID_VENDOR_SPECIFIC,
+        ]
+    );
+}
+
+#[test]
+fn association_response_puts_security_between_rm_and_extensions() {
+    let bss = configured_order_bss();
+    let mut security_ies = rsne(&bss).expect("RSNE");
+    security_ies.extend_from_slice(&ft_mdie(&bss));
+    security_ies.extend_from_slice(&ie(wl_nl80211::ELEMENT_ID_FTIE, &[0u8; 4]));
+    let response_ies =
+        association_tail(&bss, &security_ies, &PhyIes::default());
+    let body = assoc_resp_body(1, 1, &G_RATES, &response_ies);
+    assert_eq!(
+        ie_ids(&body[6..]),
+        vec![
+            EID_SUPPORTED_RATES,
+            EID_EXT_SUPPORTED_RATES,
+            EID_RM_ENABLED_CAPAB,
+            EID_RSN,
+            wl_nl80211::ELEMENT_ID_MDIE,
+            wl_nl80211::ELEMENT_ID_FTIE,
+            EID_EXT_CAPAB,
+            wl_nl80211::ELEMENT_ID_RSN_EXT,
+            EID_VENDOR_SPECIFIC,
+        ]
+    );
+}

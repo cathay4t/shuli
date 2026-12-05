@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+fn entry(ssid: &str, interface: Option<&str>) -> config::WifiEntry {
+    config::WifiEntry {
+        ssid: ssid.to_string(),
+        password: None,
+        bssid: None,
+        hidden: false,
+        prefered: false,
+        roaming: true,
+        roaming_threshold: shuli_wifi::DEFAULT_ROAM_THRESHOLD_DBM,
+        switch_ssid_lower_than_dbm:
+            shuli_wifi::DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
+        wowlan: false,
+        eap: None,
+        sae_pwe: config::SaePweConfig::Auto,
+        sae_password_id: None,
+        ocv: false,
+        ext_key_id: false,
+        interface: interface.map(|s| s.to_string()),
+        dns: None,
+        ipv4: None,
+        ipv6: None,
+    }
+}
+
+fn ethernet_entry(name: &str) -> config::EthernetEntry {
+    config::EthernetEntry {
+        name: name.to_string(),
+        eap: None,
+        macsec: None,
+        dns: None,
+        ipv4: None,
+        ipv6: None,
+    }
+}
+
+fn macsec_entry(iface: Option<&str>) -> config::MacsecEntry {
+    config::MacsecEntry {
+        cak: "00112233445566778899aabbccddeeff".to_string(),
+        ckn: "00112233445566778899aabbccddeeff".to_string(),
+        key_server_priority: 0xff,
+        can_be_key_server: false,
+        macsec_iface: iface.map(str::to_string),
+        replay_window: 0,
+        encrypt: true,
+    }
+}
+
+#[test]
+fn wired_macsec_ip_configures_macsec_dev() {
+    let mut entry = ethernet_entry("eth0");
+    entry.macsec = Some(macsec_entry(None));
+    let (auth, iface) = wired_auth_and_ip_iface(&entry).unwrap();
+    assert!(matches!(auth, shuli_wired::WiredAuth::Macsec(_)));
+    assert_eq!(iface, shuli_wired::DEFAULT_MACSEC_IFACE);
+
+    entry.macsec = Some(macsec_entry(Some("ms1")));
+    let (_, iface) = wired_auth_and_ip_iface(&entry).unwrap();
+    assert_eq!(iface, "ms1");
+}
+
+#[test]
+fn wired_eap_ip_configures_physical_dev() {
+    let mut entry = ethernet_entry("eth0");
+    entry.eap = Some(config::EapEntry::default());
+    let (auth, iface) = wired_auth_and_ip_iface(&entry).unwrap();
+    assert!(matches!(auth, shuli_wired::WiredAuth::Eap(_)));
+    assert_eq!(iface, "eth0");
+}
+
+#[test]
+fn wired_auth_requires_exactly_one_mode() {
+    let entry = ethernet_entry("eth0");
+    assert!(wired_auth_and_ip_iface(&entry).is_err());
+
+    let mut entry = ethernet_entry("eth0");
+    entry.eap = Some(config::EapEntry::default());
+    entry.macsec = Some(macsec_entry(None));
+    assert!(wired_auth_and_ip_iface(&entry).is_err());
+}
+
+#[test]
+fn group_absent_and_any_entries_to_the_same_iface() {
+    let wifis = vec![
+        entry("Home", None),
+        entry("Guest", Some("any")),
+        entry("Office", Some("wlan1")),
+    ];
+    let groups = group_by_interface(&wifis, "wlan0");
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].0, "wlan0");
+    assert_eq!(
+        groups[0]
+            .1
+            .iter()
+            .map(|e| e.ssid.as_str())
+            .collect::<Vec<_>>(),
+        ["Home", "Guest"]
+    );
+    assert_eq!(groups[1].0, "wlan1");
+    assert_eq!(groups[1].1[0].ssid, "Office");
+}
+
+#[test]
+fn group_keeps_wifis_config_order() {
+    let wifis = vec![
+        entry("A", Some("wlan1")),
+        entry("B", None),
+        entry("C", Some("wlan1")),
+    ];
+    let groups = group_by_interface(&wifis, "wlan0");
+    assert_eq!(groups.len(), 2);
+    // First-seen interface order, entries in config order.
+    assert_eq!(groups[0].0, "wlan1");
+    assert_eq!(
+        groups[0]
+            .1
+            .iter()
+            .map(|e| e.ssid.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "C"]
+    );
+    assert_eq!(groups[1].0, "wlan0");
+    assert_eq!(groups[1].1[0].ssid, "B");
+}
+
+#[test]
+fn explicit_only_config_ignores_any_iface() {
+    let wifis = vec![entry("X", Some("wlan3"))];
+    let groups = group_by_interface(&wifis, "");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].0, "wlan3");
+}

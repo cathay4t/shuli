@@ -546,14 +546,17 @@ fn hex_bytes(value: &str) -> Vec<u8> {
 fn certificate_eku_depends_on_peer_role() {
     use crate::ikev2::auth::cert::{PeerRole, parse_certificates, verify_peer};
 
-    let ca = parse_certificates(include_bytes!("../../testdata/certs/ca.pem"))
-        .unwrap();
-    let server =
-        parse_certificates(include_bytes!("../../testdata/certs/server.pem"))
+    let ca =
+        parse_certificates(include_bytes!("../../../testdata/certs/ca.pem"))
             .unwrap();
-    let client =
-        parse_certificates(include_bytes!("../../testdata/certs/client.pem"))
-            .unwrap();
+    let server = parse_certificates(include_bytes!(
+        "../../../testdata/certs/server.pem"
+    ))
+    .unwrap();
+    let client = parse_certificates(include_bytes!(
+        "../../../testdata/certs/client.pem"
+    ))
+    .unwrap();
 
     verify_peer(
         &ca,

@@ -8,7 +8,7 @@ license.workspace = true
 authors.workspace = true
 documentation.workspace = true
 repository.workspace = true
-# Tests are unit tests declared as `mod tests` in lib.rs.
+# Unit tests live under `unit_tests/`.
 autotests = false
 
 [lib]

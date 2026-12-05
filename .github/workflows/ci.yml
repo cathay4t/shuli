@@ -39,8 +39,39 @@ jobs:
       - name: Build test
         run: cargo +1.96 build --workspace --all-targets --ignore-rust-version
 
-  integration:
-    name: Integration Test
+  unit:
+    name: Unit tests
+    needs:
+      - rustfmt_clippy
+      - msrv
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run hermetic unit tests
+        run: cargo test --workspace --lib --bins
+
+  wired_integration:
+    name: Wired integration
+    needs:
+      - rustfmt_clippy
+      - msrv
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install wired test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2
+
+      - name: Run wired veth and MKA tests
+        run: >-
+          sudo -E cargo test -p shuli-wired --lib
+          --features wired-integration-tests
+
+  rust_hwsim:
+    name: Rust hwsim integration
     needs:
       - rustfmt_clippy
       - msrv
@@ -62,5 +93,35 @@ jobs:
           sudo modprobe cfg80211
           sudo iw reg reload
 
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run shuli-wifi against shuli-ap
+        run: >-
+          sudo -E cargo test -p shuli-wifi --lib
+          --features hwsim-tests
+
+  pytest_hwsim:
+    name: Pytest interoperability
+    needs:
+      - rustfmt_clippy
+      - msrv
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install interoperability prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            hostapd wpa_supplicant iw wireless-regdb python3-pytest
+
+      - name: Prepare WiFi test environment
+        run: |
+          sudo systemctl stop NetworkManager wpa_supplicant 2>/dev/null || true
+          sudo modprobe -r mac80211_hwsim 2>/dev/null || true
+          sudo modprobe cfg80211
+          sudo iw reg reload
+
+      - name: Build test daemons
+        run: cargo build -p shulid -p shuli-apd
+
+      - name: Run daemon interoperability matrix
+        run: sudo -E pytest -q tests/test_interop.py
