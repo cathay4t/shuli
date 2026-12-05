@@ -157,3 +157,49 @@ fn sched_scan_chunk_caps_at_wpa_supplicant_max() {
     assert!(!more);
     assert_eq!(cursor, 0);
 }
+
+#[test]
+fn event_sender_stamps_events_with_the_current_attempt_generation() {
+    use super::{
+        AttemptGeneration, WifiEvent, WifiEventSender,
+        control_port::RawEapolFrame,
+    };
+
+    let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let attempt = AttemptGeneration::default();
+    let sender = WifiEventSender::new(tx, attempt.clone());
+    let frame = RawEapolFrame {
+        src: [0x02, 0x00, 0x00, 0x00, 0x01, 0x00],
+        payload: vec![2, 0, 0, 0],
+    };
+
+    assert_eq!(attempt.current(), 0);
+    assert!(sender.eapol(frame.clone()));
+    let stale_generation = match rx.try_recv().expect("event") {
+        WifiEvent::Eapol { generation, .. } => generation,
+        other => panic!("expected EAPOL event, got {other:?}"),
+    };
+    assert_eq!(stale_generation, 0);
+
+    assert_eq!(attempt.bump(), 1);
+    assert_ne!(stale_generation, attempt.current());
+    assert!(sender.eapol(frame));
+    match rx.try_recv().expect("event") {
+        WifiEvent::Eapol { generation, .. } => assert_eq!(generation, 1),
+        other => panic!("expected EAPOL event, got {other:?}"),
+    }
+}
+
+#[test]
+fn closed_event_sender_reports_delivery_failure() {
+    use super::{AttemptGeneration, WifiEventSender};
+
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    drop(rx);
+    let sender = WifiEventSender::new(tx, AttemptGeneration::default());
+    let frame = super::control_port::RawEapolFrame {
+        src: [0; 6],
+        payload: vec![1, 3, 0, 0],
+    };
+    assert!(!sender.eapol(frame));
+}

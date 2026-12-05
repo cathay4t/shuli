@@ -14,13 +14,12 @@ use std::{
     sync::Arc,
 };
 
-use futures_channel::mpsc::UnboundedSender;
 #[cfg(feature = "enterprise")]
 use shuli_core::eapol::EapolEapFrame;
 use tokio::{io::unix::AsyncFd, task::JoinHandle};
 use wl_nl80211::Ieee80211EapolKeyFrame;
 
-use super::{WifiEvent, WifiState};
+use super::{WifiEventSender, WifiState};
 use crate::{ETH_ALEN, ErrorKind, WifiError};
 
 const ETH_P_PAE: u16 = 0x888E;
@@ -194,7 +193,7 @@ impl RawControlPort {
     /// interface event queue.
     pub(crate) fn spawn_reader(
         &self,
-        event_tx: UnboundedSender<WifiEvent>,
+        event_tx: WifiEventSender,
     ) -> JoinHandle<()> {
         let async_fd = Arc::clone(&self.async_fd);
         tokio::spawn(async move {
@@ -211,10 +210,7 @@ impl RawControlPort {
                         .try_io(|inner| recv_eapol(inner.get_ref().as_raw_fd()))
                     {
                         Ok(Ok(Some(frame))) => {
-                            if event_tx
-                                .unbounded_send(WifiEvent::Eapol(frame))
-                                .is_err()
-                            {
+                            if !event_tx.eapol(frame) {
                                 return;
                             }
                         }

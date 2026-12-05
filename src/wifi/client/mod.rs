@@ -11,6 +11,11 @@
 //! pre-association authentication (SAE today, WPA2/EAP later) in
 //! `auth.rs`, and nl80211 details in `nl80211.rs`.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
 use netlink_packet_core::NetlinkMessage;
 use wl_nl80211::{
     Ieee80211ReasonCode, Ieee80211StatusCode, Nl80211Attr, Nl80211Disconnect,
@@ -35,10 +40,70 @@ use crate::{
 };
 
 type Nl80211EventMsg = NetlinkMessage<genetlink::RawGenlMessage>;
-pub(crate) type WifiEventSender =
-    futures_channel::mpsc::UnboundedSender<WifiEvent>;
 pub(crate) type WifiEventReceiver =
     futures_channel::mpsc::UnboundedReceiver<WifiEvent>;
+
+/// Monotonic generation of one connection attempt.
+///
+/// Events are stamped with the generation current when they enter the
+/// interface queue. A result queued before a retry, PMKSA fallback, FT
+/// roam, or failed attempt can therefore be ignored even when it reaches
+/// the state machine after the next attempt started.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AttemptGeneration(Arc<AtomicU64>);
+
+impl AttemptGeneration {
+    pub(crate) fn bump(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    }
+
+    pub(crate) fn current(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Per-interface event sender that stamps kernel and EAPOL events with
+/// the attempt generation at enqueue time.
+#[derive(Debug, Clone)]
+pub(crate) struct WifiEventSender {
+    tx: futures_channel::mpsc::UnboundedSender<WifiEvent>,
+    attempt: AttemptGeneration,
+}
+
+impl WifiEventSender {
+    pub(crate) fn new(
+        tx: futures_channel::mpsc::UnboundedSender<WifiEvent>,
+        attempt: AttemptGeneration,
+    ) -> Self {
+        Self { tx, attempt }
+    }
+
+    pub(crate) fn attempt(&self) -> AttemptGeneration {
+        self.attempt.clone()
+    }
+
+    pub(crate) fn send(&self, event: WifiEvent) -> bool {
+        self.tx.unbounded_send(event).is_ok()
+    }
+
+    pub(crate) fn kernel(&self, message: Nl80211EventMsg) -> bool {
+        self.send(WifiEvent::Kernel {
+            message,
+            generation: self.attempt.current(),
+        })
+    }
+
+    pub(crate) fn eapol(&self, frame: control_port::RawEapolFrame) -> bool {
+        self.send(WifiEvent::Eapol {
+            frame,
+            generation: self.attempt.current(),
+        })
+    }
+
+    pub(crate) fn control(&self, control: IfaceControl) -> bool {
+        self.send(WifiEvent::Control(control))
+    }
+}
 
 /// One event delivered to a [`WifiIface`].
 ///
@@ -47,8 +112,14 @@ pub(crate) type WifiEventReceiver =
 /// cannot use `NL80211_CMD_CONTROL_PORT_FRAME`.
 #[derive(Debug)]
 pub(crate) enum WifiEvent {
-    Kernel(Nl80211EventMsg),
-    Eapol(control_port::RawEapolFrame),
+    Kernel {
+        message: Nl80211EventMsg,
+        generation: u64,
+    },
+    Eapol {
+        frame: control_port::RawEapolFrame,
+        generation: u64,
+    },
     Control(IfaceControl),
 }
 
