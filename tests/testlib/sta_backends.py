@@ -14,7 +14,7 @@ from .scenario import WifiScenario, eap_credentials
 
 
 PMF_WPA = {"disabled": 0, "optional": 1, "required": 2}
-SAE_PWE_WPA = {"auto": 0, "hnp": 1, "h2e": 2}
+SAE_PWE_WPA = {"auto": 2, "hnp": 0, "h2e": 1}
 
 
 class StaBackend:

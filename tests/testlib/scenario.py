@@ -22,7 +22,7 @@ class WifiScenario:
 
     @property
     def hostapd_sae_pwe(self) -> int:
-        return {"auto": 0, "hnp": 1, "h2e": 2}[self.sae_pwe]
+        return {"auto": 2, "hnp": 0, "h2e": 1}[self.sae_pwe]
 
     @property
     def is_enterprise(self) -> bool:
