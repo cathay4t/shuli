@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Root-only IKEv2 interoperability against strongSwan.
+
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    Identity, IpsecEvent,
+    config::{
+        AuthConfig, ChildConfig, DpdConfig, IkeConfig, IpsecConfig,
+        LocalConfig, PeerConfig, RekeyConfig, RemoteConfig, Secret, Topology,
+        TrafficSelectorPair, XfrmConfig,
+    },
+};
+
+const VICI_SOCKET: &str = "/var/run/charon.vici";
+const CHARON_CANDIDATES: &[&str] = &[
+    "/usr/lib/strongswan/charon",
+    "/usr/lib/ipsec/charon",
+    "/usr/libexec/strongswan/charon",
+];
+const SWANCTL_CANDIDATES: &[&str] = &["/usr/sbin/swanctl", "/usr/bin/swanctl"];
+const PSK: &str = "correct horse battery staple";
+
+fn executable(candidates: &[&str], name: &str) -> String {
+    candidates
+        .iter()
+        .find(|path| Path::new(path).exists())
+        .map(|path| (*path).to_string())
+        .unwrap_or_else(|| name.to_string())
+}
+
+struct StrongSwan {
+    child: Option<Child>,
+    dir: PathBuf,
+    connection: String,
+}
+
+impl Drop for StrongSwan {
+    fn drop(&mut self) {
+        let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
+        let _ = Command::new(swanctl)
+            .args(["--terminate", "--ike", &self.connection])
+            .output();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl StrongSwan {
+    fn start() -> Self {
+        let dir = std::env::temp_dir()
+            .join(format!("shuli-strongswan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let connection = format!("shuli-{}", std::process::id());
+        let mut swan = Self {
+            child: None,
+            dir,
+            connection,
+        };
+        let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
+        let running = Command::new(&swanctl)
+            .arg("--stats")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !running {
+            let _ = fs::remove_file(VICI_SOCKET);
+            let log = fs::File::create(swan.dir.join("charon.log")).unwrap();
+            let stderr = log.try_clone().unwrap();
+            let charon = executable(CHARON_CANDIDATES, "charon");
+            let child = Command::new("stdbuf")
+                .args([
+                    "-oL",
+                    "-eL",
+                    &charon,
+                    "--debug-dmn",
+                    "1",
+                    "--debug-cfg",
+                    "2",
+                    "--debug-ike",
+                    "3",
+                    "--debug-enc",
+                    "4",
+                ])
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(stderr))
+                .spawn()
+                .expect("start strongSwan charon");
+            swan.child = Some(child);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ready = Command::new(&swanctl)
+                .arg("--stats")
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if ready {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "strongSwan VICI socket did not become ready"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        swan.write_config();
+        swan.swanctl(&["--load-creds", "--file"]);
+        swan.swanctl(&["--load-conns", "--file"]);
+        swan
+    }
+
+    fn write_config(&self) {
+        let child = format!("{}-child", self.connection);
+        let config = format!(
+            r#"connections {{
+  {name} {{
+    version = 2
+    local_addrs = 127.0.0.2
+    remote_addrs = 127.0.0.1
+    proposals = aes256gcm16-prfsha256-ecp256
+    local {{
+      auth = psk
+      id = b.example
+    }}
+    remote {{
+      auth = psk
+      id = a.example
+    }}
+    children {{
+      {child} {{
+        local_ts = 10.0.0.2/32
+        remote_ts = 10.0.0.1/32
+        esp_proposals = aes256gcm16-ecp256
+        start_action = trap
+        dpd_action = clear
+      }}
+    }}
+  }}
+}}
+secrets {{
+  ike {{
+    id = a.example
+    secret = "{PSK}"
+  }}
+}}
+"#,
+            name = self.connection,
+            child = child,
+        );
+        fs::write(self.dir.join("swanctl.conf"), config).unwrap();
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.dir.join("charon.log")).unwrap_or_default()
+    }
+
+    fn swanctl(&self, args: &[&str]) {
+        let path = self.dir.join("swanctl.conf");
+        let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
+        let output = Command::new(swanctl)
+            .args(args)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "swanctl {args:?} failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+fn config() -> IpsecConfig {
+    let local: SocketAddr = "127.0.0.1:15555".parse().unwrap();
+    let child = ChildConfig {
+        lifetime: Duration::from_secs(4),
+        ..ChildConfig::default()
+    };
+    IpsecConfig {
+        name: "strongswan-psk".to_string(),
+        topology: Topology::PointToPoint,
+        local: LocalConfig {
+            address: Some(local.ip()),
+            interface: None,
+            identity: Identity::Fqdn("a.example".into()),
+            port: local.port(),
+            nat_t: false,
+            request_inner_address: false,
+            request_dns: false,
+        },
+        peers: vec![PeerConfig {
+            remote: RemoteConfig {
+                address: Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))),
+                identity: Identity::Fqdn("b.example".into()),
+                port: 500,
+            },
+            selectors: TrafficSelectorPair::hosts(
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
+            ),
+            auth: AuthConfig::Psk(Secret::from(PSK)),
+        }],
+        ike: IkeConfig::default(),
+        child,
+        xfrm: XfrmConfig::default(),
+        rekey: RekeyConfig {
+            child_margin_percent: 50,
+            ..RekeyConfig::default()
+        },
+        dpd: DpdConfig {
+            interval: Duration::from_secs(1),
+            timeout: Duration::from_secs(1),
+            retries: 2,
+            enabled: true,
+        },
+    }
+}
+
+#[tokio::test]
+async fn psk_child_sa_against_strongswan() {
+    let _swan = StrongSwan::start();
+    let mut client = crate::IpsecClient::init(vec![config()]).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut ready = None;
+    while tokio::time::Instant::now() < deadline {
+        let event =
+            tokio::time::timeout(Duration::from_millis(500), client.run())
+                .await;
+        match event {
+            Ok(Ok(IpsecEvent::ChildSaReady { child, lease, .. })) => {
+                ready = Some((child, lease));
+                break;
+            }
+            Ok(Ok(IpsecEvent::Error { error, .. })) => {
+                panic!("strongSwan interop error: {error}\n{}", _swan.log());
+            }
+            Ok(Ok(_)) | Err(_) => {}
+            Ok(Err(error)) => panic!("IPsec event stream failed: {error}"),
+        }
+    }
+    let (child, lease) = ready.unwrap_or_else(|| {
+        panic!("strongSwan did not establish a Child SA\n{}", _swan.log())
+    });
+    assert_eq!(child.local_selectors().len(), 1);
+    assert_eq!(child.remote_selectors().len(), 1);
+    assert_eq!(
+        lease.remote_address,
+        Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)))
+    );
+
+    let old_spi = child.local_spi();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut refreshed = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), client.run())
+            .await
+        {
+            Ok(Ok(IpsecEvent::ChildSaRefreshed { child, .. })) => {
+                assert_ne!(child.local_spi(), old_spi);
+                refreshed = true;
+                break;
+            }
+            Ok(Ok(IpsecEvent::Error { error, .. })) => {
+                panic!("strongSwan rekey error: {error}\n{}", _swan.log());
+            }
+            Ok(Ok(_)) | Err(_) => {}
+            Ok(Err(error)) => panic!("IPsec event stream failed: {error}"),
+        }
+    }
+    assert!(
+        refreshed,
+        "strongSwan did not accept the Child SA rekey\n{}",
+        _swan.log()
+    );
+
+    client.shutdown().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
+    loop {
+        let output = Command::new(&swanctl).arg("--list-sas").output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        if !text.contains(&_swan.connection) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "strongSwan kept the IKE SA after Delete:\n{text}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

@@ -26,6 +26,7 @@ record() {
     record python3 --version
     record pytest --version
     record ip -V
+    record swanctl --version
     record iw --version
     record hostapd -v
     record wpa_supplicant -v

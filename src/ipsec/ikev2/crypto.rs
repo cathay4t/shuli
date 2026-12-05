@@ -324,7 +324,19 @@ impl DhKeyPair {
         match self.private {
             DhPrivate::Ephemeral(private) => {
                 let algorithm = agreement_algorithm(self.group)?;
-                let peer = UnparsedPublicKey::new(algorithm, peer_public);
+                // RFC 5903 encodes ECDH points as x | y without the
+                // SEC1 uncompressed-point prefix expected by ring.
+                let encoded_peer;
+                let peer_bytes = match self.group {
+                    DhGroup::Ecp256 | DhGroup::Ecp384
+                        if matches!(peer_public.len(), 64 | 96) =>
+                    {
+                        encoded_peer = [&[4u8], peer_public].concat();
+                        encoded_peer.as_slice()
+                    }
+                    _ => peer_public,
+                };
+                let peer = UnparsedPublicKey::new(algorithm, peer_bytes);
                 let shared =
                     agreement::agree_ephemeral(private, &peer, |secret| {
                         secret.to_vec()
@@ -362,13 +374,22 @@ impl DhKeyPair {
                 .map_err(|_| {
                     IpsecError::internal("DH key generation failed")
                 })?;
-                let public = private
-                    .compute_public_key()
-                    .map_err(|_| {
+                let raw_public =
+                    private.compute_public_key().map_err(|_| {
                         IpsecError::internal("DH public key generation failed")
-                    })?
-                    .as_ref()
-                    .to_vec();
+                    })?;
+                let raw_public = raw_public.as_ref();
+                let public = match group {
+                    DhGroup::Ecp256 | DhGroup::Ecp384 => raw_public
+                        .strip_prefix(&[4u8])
+                        .ok_or_else(|| {
+                            IpsecError::internal(
+                                "ECDH public key is not an uncompressed point",
+                            )
+                        })?
+                        .to_vec(),
+                    _ => raw_public.to_vec(),
+                };
                 Ok(Self {
                     group,
                     public,

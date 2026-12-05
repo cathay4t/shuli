@@ -273,22 +273,23 @@ pub(crate) fn seal_message(
     let mut header = header.clone();
     header.next_payload = codec::payload_type::SK;
     header.length = total as u32;
-    let aad = header.encode();
+
+    let sk_header =
+        [payloads.first().map(Payload::payload_type).unwrap_or(0), 0];
+    let sk_length = (4 + iv_len + ciphertext_len + icv_len) as u16;
+    let mut associated = header.encode();
+    associated.extend_from_slice(&sk_header);
+    associated.extend_from_slice(&sk_length.to_be_bytes());
 
     let mut iv = vec![0u8; iv_len];
     crypto::random_bytes(&mut iv)?;
-    let ciphertext = crypto::encrypt(encryption, key_e, &iv, &plaintext, &aad)?;
+    let ciphertext =
+        crypto::encrypt(encryption, key_e, &iv, &plaintext, &associated)?;
 
-    // RFC 7296 section 3.14: for non-AEAD suites the ICV covers the
-    // entire message except the ICV itself, including the SK generic
-    // header and the IV.  Build that prefix first, authenticate it,
-    // then append the ICV.
-    let mut message = aad;
-    message.push(payloads.first().map(Payload::payload_type).unwrap_or(0));
-    message.push(0);
-    message.extend_from_slice(
-        &((4 + iv.len() + ciphertext.len() + icv_len) as u16).to_be_bytes(),
-    );
+    // RFC 5282 requires the associated data to include the IKE header
+    // and the SK generic header.  For non-AEAD suites the ICV covers
+    // the same prefix plus the IV and ciphertext.
+    let mut message = associated;
     message.extend_from_slice(&iv);
     message.extend_from_slice(&ciphertext);
     if integrity != IntegrityAlgorithm::None {
@@ -320,19 +321,20 @@ pub(crate) fn open_message(
     if data.len() < iv_len + icv_len {
         return Err(IpsecError::ike("truncated encrypted IKE payload"));
     }
+    let mut associated = header.encode();
+    associated.push(*next);
+    associated.push(0);
+    associated.extend_from_slice(&((4 + data.len()) as u16).to_be_bytes());
     if integrity != IntegrityAlgorithm::None {
         let split = data.len() - icv_len;
-        let mut signed = header.encode();
-        signed.push(*next);
-        signed.push(0);
-        signed.extend_from_slice(&((4 + data.len()) as u16).to_be_bytes());
+        let mut signed = associated.clone();
         signed.extend_from_slice(&data[..split]);
         crypto::verify_integrity(integrity, key_a, &signed, &data[split..])?;
     }
     let (iv, rest) = data.split_at(iv_len);
     let ciphertext = &rest[..rest.len() - icv_len];
     let plaintext =
-        crypto::decrypt(encryption, key_e, iv, ciphertext, &header.encode())?;
+        crypto::decrypt(encryption, key_e, iv, ciphertext, &associated)?;
     let padding = *plaintext
         .last()
         .ok_or_else(|| IpsecError::ike("empty encrypted IKE payload"))?
