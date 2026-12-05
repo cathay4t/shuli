@@ -30,7 +30,7 @@ use crate::{
         crypto::{self, DhKeyPair},
         proposal,
         sa::{self, IkeKeys, Role},
-        transport::{IkeTransport, NAT_T_PORT, Retransmit},
+        transport::{IkeTransport, IkeTransportIo, NAT_T_PORT, Retransmit},
     },
 };
 
@@ -78,7 +78,9 @@ pub(crate) async fn spawn(
             dpd_deadline: None,
             dpd_failures: 0,
             rekey_deadline: None,
+            ike_rekey_deadline: None,
             pending_rekey: None,
+            retired_ike_spis: Vec::new(),
             started: false,
         };
         runner.run().await;
@@ -99,17 +101,27 @@ struct PendingSaInit {
     private: DhKeyPair,
     nonce: Vec<u8>,
     proposals: Vec<IkeProposal>,
+    payloads: Vec<Payload>,
     real_message1: Vec<u8>,
     local_spi: u64,
     local_address: IpAddr,
     local_port: u16,
+    cookie_retries: u8,
+    ke_retries: u8,
 }
 
-struct PendingRekey {
-    private: Option<DhKeyPair>,
-    nonce_i: Vec<u8>,
-    local_spi: u32,
-    suite: ChildProposal,
+enum PendingRekey {
+    Child {
+        private: Option<DhKeyPair>,
+        nonce_i: Vec<u8>,
+        local_spi: u32,
+        suite: ChildProposal,
+    },
+    Ike {
+        private: DhKeyPair,
+        nonce_i: Vec<u8>,
+        local_spi: u64,
+    },
 }
 
 struct IkeRuntime {
@@ -132,12 +144,12 @@ struct ChildRuntime {
     handle: ChildSaHandle,
 }
 
-struct Runner {
+struct Runner<T: IkeTransportIo> {
     config: IpsecConfig,
     events: mpsc::UnboundedSender<IpsecEvent>,
     states: Arc<Mutex<HashMap<String, IpsecState>>>,
     shutdown: watch::Receiver<bool>,
-    transport: IkeTransport,
+    transport: T,
     phase: Phase,
     ike: Option<IkeRuntime>,
     peer_index: usize,
@@ -148,11 +160,13 @@ struct Runner {
     dpd_deadline: Option<tokio::time::Instant>,
     dpd_failures: u8,
     rekey_deadline: Option<tokio::time::Instant>,
+    ike_rekey_deadline: Option<tokio::time::Instant>,
     pending_rekey: Option<PendingRekey>,
+    retired_ike_spis: Vec<(u64, u64)>,
     started: bool,
 }
 
-impl Runner {
+impl<T: IkeTransportIo> Runner<T> {
     async fn run(mut self) {
         if self.config.peers[0].remote.address.is_some() {
             self.started = true;
@@ -165,6 +179,7 @@ impl Runner {
                 self.retransmit.as_ref().map(Retransmit::deadline);
             let dpd_at = self.dpd_deadline;
             let rekey_at = self.rekey_deadline;
+            let ike_rekey_at = self.ike_rekey_deadline;
             tokio::select! {
                 changed = self.shutdown.changed() => {
                     if changed.is_err() || *self.shutdown.borrow() {
@@ -195,6 +210,11 @@ impl Runner {
                 }
                 _ = wait_until(rekey_at) => {
                     if let Err(error) = self.initiate_rekey().await {
+                        self.report_error(error);
+                    }
+                }
+                _ = wait_until(ike_rekey_at) => {
+                    if let Err(error) = self.initiate_ike_rekey().await {
                         self.report_error(error);
                     }
                 }
@@ -281,10 +301,13 @@ impl Runner {
             private: key_pair,
             nonce: nonce.clone(),
             proposals: self.config.ike.proposals.proposals.clone(),
+            payloads,
             real_message1: message.clone(),
             local_spi,
             local_address: source_address,
             local_port,
+            cookie_retries: 0,
+            ke_retries: 0,
         });
         self.retransmit = Some(Retransmit::new(
             message,
@@ -307,6 +330,17 @@ impl Runner {
             self.transport.set_remote(source);
         }
         let message = codec::Message::decode(data)?;
+        if self.retired_ike_spis.iter().any(|(initiator, responder)| {
+            *initiator == message.header.initiator_spi
+                && *responder == message.header.responder_spi
+        }) {
+            log::debug!(
+                "ignoring message for a retired IKE SA ({} / {})",
+                message.header.initiator_spi,
+                message.header.responder_spi
+            );
+            return Ok(());
+        }
         if message.header.is_response() {
             match self.phase {
                 Phase::SaInitSent => {
@@ -372,7 +406,10 @@ impl Runner {
             })
             .cloned()
             .ok_or_else(|| {
-                IpsecError::authentication("no configured peer for IKE_SA_INIT")
+                IpsecError::new(
+                    IpsecErrorKind::PeerNotFound,
+                    "no configured peer for IKE_SA_INIT",
+                )
             })?;
         self.transport.set_remote(source);
         let sa = message
@@ -548,14 +585,29 @@ impl Runner {
         let pending = self.pending_sa_init.take().ok_or_else(|| {
             IpsecError::internal("unexpected IKE_SA_INIT response")
         })?;
+
+        if let Some(cookie) =
+            response_notify(message, codec::notify_type::COOKIE)
+        {
+            return self.retry_sa_init_with_cookie(pending, cookie).await;
+        }
+        if let Some(group) =
+            response_notify(message, codec::notify_type::INVALID_KE_PAYLOAD)
+        {
+            return self.retry_sa_init_with_ke(pending, group).await;
+        }
+
         let PendingSaInit {
             private,
             nonce: nonce_i,
             proposals: offered_proposals,
+            payloads: _,
             real_message1,
             local_spi,
             local_address,
             local_port,
+            cookie_retries: _,
+            ke_retries: _,
         } = pending;
         let sa = message.payload(codec::payload_type::SA).ok_or_else(|| {
             IpsecError::ike("IKE_SA_INIT response without SA")
@@ -653,6 +705,120 @@ impl Runner {
             dns: Vec::new(),
         });
         self.send_auth().await
+    }
+
+    async fn retry_sa_init_with_cookie(
+        &mut self,
+        mut pending: PendingSaInit,
+        cookie: &[u8],
+    ) -> Result<(), IpsecError> {
+        if cookie.is_empty() {
+            return Err(IpsecError::ike("peer sent an empty COOKIE"));
+        }
+        pending.cookie_retries = pending.cookie_retries.saturating_add(1);
+        if pending.cookie_retries > 2 {
+            return Err(IpsecError::ike(
+                "peer rejected IKE_SA_INIT cookies repeatedly",
+            ));
+        }
+        pending.payloads.retain(|payload| {
+            !matches!(payload, Payload::Notify {
+                notify_type,
+                ..
+            } if *notify_type == codec::notify_type::COOKIE)
+        });
+        pending.payloads.push(Payload::Notify {
+            protocol: codec::protocol_id::IKE,
+            spi: Vec::new(),
+            notify_type: codec::notify_type::COOKIE,
+            data: cookie.to_vec(),
+        });
+        let header = IkeHeader::new(
+            pending.local_spi,
+            0,
+            ExchangeType::IkeSaInit,
+            FLAG_INITIATOR,
+            0,
+        );
+        let message =
+            codec::Message::new(header, pending.payloads.clone()).encode()?;
+        self.transport.send(&message).await?;
+        pending.real_message1 = message.clone();
+        self.retransmit = Some(Retransmit::new(
+            message,
+            self.config.dpd.timeout.max(RETRANSMIT_TIMEOUT),
+            MAX_RETRANSMITS,
+        ));
+        self.pending_sa_init = Some(pending);
+        self.phase = Phase::SaInitSent;
+        Ok(())
+    }
+
+    async fn retry_sa_init_with_ke(
+        &mut self,
+        mut pending: PendingSaInit,
+        group_data: &[u8],
+    ) -> Result<(), IpsecError> {
+        if group_data.len() != 2 {
+            return Err(IpsecError::ike(
+                "INVALID_KE_PAYLOAD did not carry a two-byte group",
+            ));
+        }
+        let group_id = u16::from_be_bytes([group_data[0], group_data[1]]);
+        let group = DhGroup::from_transform_id(group_id).ok_or_else(|| {
+            IpsecError::new(
+                IpsecErrorKind::Proposal,
+                format!("peer requested unsupported DH group {group_id}"),
+            )
+        })?;
+        pending.ke_retries = pending.ke_retries.saturating_add(1);
+        if pending.ke_retries > 2 {
+            return Err(IpsecError::ike(
+                "peer rejected the IKE DH group repeatedly",
+            ));
+        }
+        pending.proposals.retain(|proposal| proposal.dh == group);
+        if pending.proposals.is_empty() {
+            return Err(IpsecError::new(
+                IpsecErrorKind::Proposal,
+                format!("peer requested unoffered DH group {group:?}"),
+            ));
+        }
+        let private = DhKeyPair::generate(group)?;
+        let proposals = proposal::build_ike(&pending.proposals);
+        for payload in &mut pending.payloads {
+            match payload {
+                Payload::Sa(offers) => *offers = proposals.clone(),
+                Payload::Ke {
+                    group: current,
+                    data,
+                } => {
+                    *current = group.transform_id();
+                    *data = private.public().to_vec();
+                }
+                _ => {}
+            }
+        }
+        pending.private = private;
+        let header = IkeHeader::new(
+            pending.local_spi,
+            0,
+            ExchangeType::IkeSaInit,
+            FLAG_INITIATOR,
+            0,
+        );
+        let message =
+            codec::Message::new(header, pending.payloads.clone()).encode()?;
+        self.transport.send(&message).await?;
+        pending.real_message1 = message.clone();
+        self.retransmit = Some(Retransmit::new(
+            message,
+            self.config.dpd.timeout.max(RETRANSMIT_TIMEOUT),
+            MAX_RETRANSMITS,
+        ));
+        self.pending_sa_init = Some(pending);
+        self.phase = Phase::SaInitSent;
+        Ok(())
     }
 
     async fn send_auth(&mut self) -> Result<(), IpsecError> {
@@ -753,6 +919,9 @@ impl Runner {
             }
             payloads.push(Payload::Config(attributes));
         }
+        if let Some(notify) = transport_mode_notify(self.config.child.mode) {
+            payloads.push(notify);
+        }
         payloads.push(Payload::Sa(proposal::build_esp(
             &self.config.child.proposals.proposals,
             local_child_spi,
@@ -795,6 +964,7 @@ impl Runner {
         self.transport.set_remote(source);
         self.retransmit = None;
         let payloads = self.open_encrypted(message)?;
+        validate_transport_mode(&payloads, self.config.child.mode)?;
         let peer = self
             .config
             .peers
@@ -959,6 +1129,9 @@ impl Runner {
             }
             AuthConfig::EapTls(_) => unreachable!(),
         }
+        if let Some(notify) = transport_mode_notify(self.config.child.mode) {
+            response_payloads.push(notify);
+        }
         response_payloads.push(Payload::Sa(vec![codec::Proposal {
             number: child_proposal_number,
             protocol: codec::protocol_id::ESP,
@@ -1015,6 +1188,7 @@ impl Runner {
     ) -> Result<(), IpsecError> {
         self.retransmit = None;
         let payloads = self.open_encrypted(message)?;
+        validate_transport_mode(&payloads, self.config.child.mode)?;
 
         if let Some(eap_payload) =
             payloads.iter().find_map(|payload| match payload {
@@ -1276,6 +1450,7 @@ impl Runner {
     ) -> Result<(), IpsecError> {
         let payloads = self.open_encrypted(message)?;
         let mut response = Vec::new();
+        let mut deleted_ike = false;
         for payload in &payloads {
             match payload {
                 Payload::Notify {
@@ -1289,11 +1464,22 @@ impl Runner {
                     });
                 }
                 Payload::Delete { protocol, spis, .. }
+                    if *protocol == codec::protocol_id::IKE =>
+                {
+                    let matches = self.ike.as_ref().is_some_and(|ike| {
+                        spis.contains(&ike.local_spi)
+                            || spis.contains(&ike.remote_spi)
+                    });
+                    if matches {
+                        deleted_ike = true;
+                    }
+                }
+                Payload::Delete { protocol, spis, .. }
                     if *protocol == codec::protocol_id::ESP =>
                 {
                     let local_spi = self.ike.as_ref().and_then(|ike| {
                         ike.child.as_ref().and_then(|child| {
-                            spis.contains(&child.handle.remote_spi)
+                            spis.contains(&u64::from(child.handle.remote_spi))
                                 .then_some(child.handle.local_spi)
                         })
                     });
@@ -1301,7 +1487,7 @@ impl Runner {
                         response.push(Payload::Delete {
                             protocol: codec::protocol_id::ESP,
                             spi_size: 4,
-                            spis: vec![local_spi],
+                            spis: vec![u64::from(local_spi)],
                         });
                         self.remove_child(
                             crate::client::ChildSaRemovalReason::PeerDelete,
@@ -1319,6 +1505,12 @@ impl Runner {
         );
         let encrypted = self.seal(&header, &response)?;
         self.transport.send(&encrypted).await?;
+        if deleted_ike {
+            self.remove_child(crate::client::ChildSaRemovalReason::PeerDelete)
+                .await;
+            self.phase = Phase::Closed;
+            self.set_state(IpsecState::Closed).await;
+        }
         Ok(())
     }
 
@@ -1342,11 +1534,25 @@ impl Runner {
         let local_spi = crypto::random_u32()?;
         let mut nonce_i = vec![0u8; NONCE_LEN];
         crypto::random_bytes(&mut nonce_i)?;
-        let mut payloads = vec![Payload::Sa(proposal::build_esp(
+        let mut payloads = Vec::new();
+        if let Some(child) =
+            self.ike.as_ref().and_then(|ike| ike.child.as_ref())
+        {
+            payloads.push(Payload::Notify {
+                protocol: codec::protocol_id::ESP,
+                spi: child.handle.local_spi.to_be_bytes().to_vec(),
+                notify_type: codec::notify_type::REKEY_SA,
+                data: Vec::new(),
+            });
+        }
+        if let Some(notify) = transport_mode_notify(self.config.child.mode) {
+            payloads.push(notify);
+        }
+        payloads.push(Payload::Sa(proposal::build_esp(
             &self.config.child.proposals.proposals,
             local_spi,
             true,
-        ))];
+        )));
         let private = if suite.dh != crate::config::DhGroup::None {
             let private = DhKeyPair::generate(suite.dh)?;
             payloads.push(Payload::Ke {
@@ -1380,13 +1586,365 @@ impl Runner {
             self.config.dpd.timeout.max(RETRANSMIT_TIMEOUT),
             MAX_RETRANSMITS,
         ));
-        self.pending_rekey = Some(PendingRekey {
+        self.pending_rekey = Some(PendingRekey::Child {
             private,
             nonce_i,
             local_spi,
             suite,
         });
         self.set_state(IpsecState::Rekeying).await;
+        Ok(())
+    }
+
+    async fn initiate_ike_rekey(&mut self) -> Result<(), IpsecError> {
+        self.ike_rekey_deadline = None;
+        if self.phase != Phase::Established || self.ike.is_none() {
+            return Ok(());
+        }
+        if self.pending_rekey.is_some() {
+            self.ike_rekey_deadline =
+                Some(tokio::time::Instant::now() + Duration::from_secs(5));
+            return Ok(());
+        }
+        let suite = *self
+            .config
+            .ike
+            .proposals
+            .proposals
+            .first()
+            .ok_or_else(|| IpsecError::config("no IKE proposal"))?;
+        if suite.dh == DhGroup::None {
+            return Err(IpsecError::new(
+                IpsecErrorKind::Proposal,
+                "IKE SA rekey requires a Diffie-Hellman group",
+            ));
+        }
+        let local_spi = crypto::random_u64()?;
+        let private = DhKeyPair::generate(suite.dh)?;
+        let mut nonce_i = vec![0u8; NONCE_LEN];
+        crypto::random_bytes(&mut nonce_i)?;
+        let payloads = vec![
+            Payload::Sa(proposal::build_ike_rekey(
+                &self.config.ike.proposals.proposals,
+                local_spi,
+            )),
+            Payload::Ke {
+                group: suite.dh.transform_id(),
+                data: private.public().to_vec(),
+            },
+            Payload::Nonce(nonce_i.clone()),
+        ];
+        let header = self.header_for(
+            ExchangeType::CreateChildSa,
+            self.next_message_id,
+            true,
+        );
+        self.next_message_id = self.next_message_id.wrapping_add(1);
+        let encrypted = self.seal(&header, &payloads)?;
+        self.transport.send(&encrypted).await?;
+        self.retransmit = Some(Retransmit::new(
+            encrypted,
+            self.config.dpd.timeout.max(RETRANSMIT_TIMEOUT),
+            MAX_RETRANSMITS,
+        ));
+        self.pending_rekey = Some(PendingRekey::Ike {
+            private,
+            nonce_i,
+            local_spi,
+        });
+        self.set_state(IpsecState::Rekeying).await;
+        Ok(())
+    }
+
+    async fn finish_ike_rekey_response(
+        &mut self,
+        payloads: &[Payload],
+        private: DhKeyPair,
+        nonce_i: Vec<u8>,
+        local_spi: u64,
+        sa: &[codec::Proposal],
+    ) -> Result<(), IpsecError> {
+        let selected = proposal::parse_selected_ike(sa)?;
+        if !self.config.ike.proposals.proposals.contains(&selected) {
+            return Err(IpsecError::new(
+                IpsecErrorKind::Proposal,
+                "peer selected an IKE rekey proposal that was not offered",
+            ));
+        }
+        let proposal = sa
+            .iter()
+            .find(|proposal| proposal.protocol == codec::protocol_id::IKE)
+            .ok_or_else(|| {
+                IpsecError::ike("IKE rekey response without an IKE proposal")
+            })?;
+        let remote_spi = proposal
+            .spi
+            .get(..8)
+            .map(|spi| u64::from_be_bytes(spi.try_into().unwrap()))
+            .ok_or_else(|| {
+                IpsecError::ike("IKE rekey response without an SPI")
+            })?;
+        let nonce_r = payloads
+            .iter()
+            .find_map(|payload| match payload {
+                Payload::Nonce(nonce) => Some(nonce.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                IpsecError::ike("IKE rekey response without a nonce")
+            })?;
+        let (peer_group, peer_public) = payloads
+            .iter()
+            .find_map(|payload| match payload {
+                Payload::Ke { group, data } => Some((*group, data.clone())),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                IpsecError::ike("IKE rekey response without a KE payload")
+            })?;
+        if peer_group != selected.dh.transform_id() {
+            return Err(IpsecError::new(
+                IpsecErrorKind::Proposal,
+                "IKE rekey response used a different DH group",
+            ));
+        }
+        let shared = private.agree(&peer_public)?;
+        let (
+            old_prf,
+            old_sk_d,
+            old_retired,
+            old_local_spi,
+            child,
+            local_child_spi,
+            inner_addresses,
+            dns,
+        ) = {
+            let old = self.ike.as_ref().ok_or_else(|| {
+                IpsecError::internal("IKE rekey without an existing IKE SA")
+            })?;
+            let retired = if old.role == Role::Initiator {
+                (old.local_spi, old.remote_spi)
+            } else {
+                (old.remote_spi, old.local_spi)
+            };
+            (
+                old.suite.prf,
+                old.keys.sk_d.clone(),
+                retired,
+                old.local_spi,
+                old.child.as_ref().map(|child| clone_handle(&child.handle)),
+                old.local_child_spi,
+                old.inner_addresses.clone(),
+                old.dns.clone(),
+            )
+        };
+        let keys = IkeKeys::derive_rekey(
+            old_prf,
+            &old_sk_d,
+            &shared,
+            &nonce_i,
+            &nonce_r,
+            local_spi,
+            remote_spi,
+            selected.prf,
+            selected.encryption,
+            selected.integrity,
+        );
+
+        // The Delete payload that removes the old IKE SA must be sent
+        // under the old SA before switching the receive state.
+        let delete_header = self.header_for(
+            ExchangeType::Informational,
+            self.next_message_id,
+            true,
+        );
+        let delete = self.seal(
+            &delete_header,
+            &[Payload::Delete {
+                protocol: codec::protocol_id::IKE,
+                spi_size: 8,
+                spis: vec![old_local_spi],
+            }],
+        )?;
+        self.transport.send(&delete).await?;
+        self.next_message_id = self.next_message_id.wrapping_add(1);
+        self.retired_ike_spis.push(old_retired);
+
+        self.ike = Some(IkeRuntime {
+            role: Role::Initiator,
+            local_spi,
+            remote_spi,
+            keys,
+            suite: selected,
+            nonce_i,
+            nonce_r,
+            real_message1: Vec::new(),
+            real_message2: Vec::new(),
+            local_child_spi,
+            child: child.map(|handle| ChildRuntime { handle }),
+            inner_addresses,
+            dns,
+        });
+        self.pending_rekey = None;
+        self.retransmit = None;
+        self.phase = Phase::Established;
+        self.next_message_id = 0;
+        self.dpd_failures = 0;
+        if self.config.dpd.enabled {
+            self.dpd_deadline =
+                Some(tokio::time::Instant::now() + self.config.dpd.interval);
+        }
+        self.schedule_ike_rekey();
+        self.set_state(IpsecState::Established).await;
+        Ok(())
+    }
+
+    async fn handle_ike_rekey_request(
+        &mut self,
+        message: &codec::Message,
+        payloads: &[Payload],
+    ) -> Result<(), IpsecError> {
+        let sa = payloads
+            .iter()
+            .find_map(|payload| match payload {
+                Payload::Sa(proposals) => Some(proposals.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| IpsecError::ike("IKE rekey without SA"))?;
+        let (suite, proposal_number) =
+            proposal::select_ike(&self.config.ike.proposals.proposals, &sa)?;
+        if suite.dh == DhGroup::None {
+            return Err(IpsecError::new(
+                IpsecErrorKind::Proposal,
+                "IKE SA rekey requires a Diffie-Hellman group",
+            ));
+        }
+        let remote_spi = sa
+            .iter()
+            .find(|proposal| {
+                proposal.number == proposal_number
+                    && proposal.protocol == codec::protocol_id::IKE
+            })
+            .and_then(|proposal| proposal.spi.get(..8))
+            .map(|spi| u64::from_be_bytes(spi.try_into().unwrap()))
+            .ok_or_else(|| IpsecError::ike("IKE rekey SA without SPI"))?;
+        let nonce_i = payloads
+            .iter()
+            .find_map(|payload| match payload {
+                Payload::Nonce(nonce) => Some(nonce.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| IpsecError::ike("IKE rekey without nonce"))?;
+        let (peer_group, peer_public) = payloads
+            .iter()
+            .find_map(|payload| match payload {
+                Payload::Ke { group, data } => Some((*group, data.clone())),
+                _ => None,
+            })
+            .ok_or_else(|| IpsecError::ike("IKE rekey without KE"))?;
+        if peer_group != suite.dh.transform_id() {
+            return Err(IpsecError::new(
+                IpsecErrorKind::Proposal,
+                "IKE rekey KE group does not match the selected proposal",
+            ));
+        }
+        let private = DhKeyPair::generate(suite.dh)?;
+        let public = private.public().to_vec();
+        let shared = private.agree(&peer_public)?;
+        let local_spi = crypto::random_u64()?;
+        let mut nonce_r = vec![0u8; NONCE_LEN];
+        crypto::random_bytes(&mut nonce_r)?;
+        let response = vec![
+            Payload::Sa(vec![codec::Proposal {
+                number: proposal_number,
+                protocol: codec::protocol_id::IKE,
+                spi: local_spi.to_be_bytes().to_vec(),
+                transforms: codec::ike_transforms(
+                    suite.encryption,
+                    suite.prf,
+                    suite.integrity,
+                    suite.dh,
+                ),
+            }]),
+            Payload::Ke {
+                group: suite.dh.transform_id(),
+                data: public,
+            },
+            Payload::Nonce(nonce_r.clone()),
+        ];
+        let header = self.header_for(
+            ExchangeType::CreateChildSa,
+            message.header.message_id,
+            false,
+        );
+        let encrypted = self.seal(&header, &response)?;
+        self.transport.send(&encrypted).await?;
+        let (
+            old_prf,
+            old_sk_d,
+            old_retired,
+            child,
+            local_child_spi,
+            inner_addresses,
+            dns,
+        ) = {
+            let old = self.ike.as_ref().ok_or_else(|| {
+                IpsecError::internal("IKE rekey without an existing IKE SA")
+            })?;
+            let retired = if old.role == Role::Initiator {
+                (old.local_spi, old.remote_spi)
+            } else {
+                (old.remote_spi, old.local_spi)
+            };
+            (
+                old.suite.prf,
+                old.keys.sk_d.clone(),
+                retired,
+                old.child.as_ref().map(|child| clone_handle(&child.handle)),
+                old.local_child_spi,
+                old.inner_addresses.clone(),
+                old.dns.clone(),
+            )
+        };
+        let keys = IkeKeys::derive_rekey(
+            old_prf,
+            &old_sk_d,
+            &shared,
+            &nonce_i,
+            &nonce_r,
+            remote_spi,
+            local_spi,
+            suite.prf,
+            suite.encryption,
+            suite.integrity,
+        );
+        self.retired_ike_spis.push(old_retired);
+        self.ike = Some(IkeRuntime {
+            role: Role::Responder,
+            local_spi,
+            remote_spi,
+            keys,
+            suite,
+            nonce_i,
+            nonce_r,
+            real_message1: Vec::new(),
+            real_message2: Vec::new(),
+            local_child_spi,
+            child: child.map(|handle| ChildRuntime { handle }),
+            inner_addresses,
+            dns,
+        });
+        self.pending_rekey = None;
+        self.retransmit = None;
+        self.phase = Phase::Established;
+        self.next_message_id = 0;
+        self.dpd_failures = 0;
+        if self.config.dpd.enabled {
+            self.dpd_deadline =
+                Some(tokio::time::Instant::now() + self.config.dpd.interval);
+        }
+        self.schedule_ike_rekey();
+        self.set_state(IpsecState::Established).await;
         Ok(())
     }
 
@@ -1408,70 +1966,101 @@ impl Runner {
             .ok_or_else(|| {
                 IpsecError::ike("CREATE_CHILD_SA response without SA")
             })?;
-        let (suite, _) =
-            proposal::select_esp(&self.config.child.proposals.proposals, &sa)?;
-        if suite.dh != pending.suite.dh {
-            return Err(IpsecError::new(
-                IpsecErrorKind::Proposal,
-                "responder selected a different PFS group",
-            ));
+        match pending {
+            PendingRekey::Ike {
+                private,
+                nonce_i,
+                local_spi,
+            } => {
+                self.finish_ike_rekey_response(
+                    &payloads, private, nonce_i, local_spi, &sa,
+                )
+                .await
+            }
+            PendingRekey::Child {
+                private,
+                nonce_i,
+                local_spi,
+                suite,
+            } => {
+                let (selected_suite, _) = proposal::select_esp(
+                    &self.config.child.proposals.proposals,
+                    &sa,
+                )?;
+                if selected_suite.dh != suite.dh {
+                    return Err(IpsecError::new(
+                        IpsecErrorKind::Proposal,
+                        "responder selected a different PFS group",
+                    ));
+                }
+                let remote_spi = sa
+                    .iter()
+                    .find(|proposal| {
+                        proposal.protocol == codec::protocol_id::ESP
+                    })
+                    .and_then(|proposal| proposal.spi.get(..4))
+                    .map(|spi| u32::from_be_bytes(spi.try_into().unwrap()))
+                    .ok_or_else(|| {
+                        IpsecError::ike(
+                            "CREATE_CHILD_SA response SA without SPI",
+                        )
+                    })?;
+                let nonce_r = payloads
+                    .iter()
+                    .find_map(|payload| match payload {
+                        Payload::Nonce(nonce) => Some(nonce.clone()),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        IpsecError::ike(
+                            "CREATE_CHILD_SA response without nonce",
+                        )
+                    })?;
+                let shared = match (
+                    private,
+                    payloads.iter().find_map(|payload| match payload {
+                        Payload::Ke { data, .. } => Some(data.clone()),
+                        _ => None,
+                    }),
+                ) {
+                    (Some(private), Some(peer_public)) => {
+                        Some(private.agree(&peer_public)?)
+                    }
+                    (None, None) => None,
+                    _ => {
+                        return Err(IpsecError::ike(
+                            "CREATE_CHILD_SA KE mismatch",
+                        ));
+                    }
+                };
+                let (local_selectors, remote_selectors) =
+                    narrow_response_selectors(
+                        &self.config.peers[self.peer_index].selectors,
+                        &payloads,
+                    )?;
+                let key_material = {
+                    let ike = self.ike.as_ref().unwrap();
+                    sa::derive_child_keys(
+                        ike.suite.prf,
+                        &ike.keys.sk_d,
+                        &nonce_i,
+                        &nonce_r,
+                        shared.as_ref().map(|value| value.as_slice()),
+                        ike.role,
+                        selected_suite.encryption,
+                        selected_suite.integrity,
+                        local_spi,
+                        remote_spi,
+                        self.config.child.mode,
+                        local_selectors,
+                        remote_selectors,
+                        selected_suite.esn,
+                    )
+                };
+                self.install_child(key_material, selected_suite).await;
+                Ok(())
+            }
         }
-        let remote_spi = sa
-            .first()
-            .and_then(|proposal| proposal.spi.get(..4))
-            .map(|spi| u32::from_be_bytes(spi.try_into().unwrap()))
-            .ok_or_else(|| {
-                IpsecError::ike("CREATE_CHILD_SA response SA without SPI")
-            })?;
-        let nonce_r = payloads
-            .iter()
-            .find_map(|payload| match payload {
-                Payload::Nonce(nonce) => Some(nonce.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                IpsecError::ike("CREATE_CHILD_SA response without nonce")
-            })?;
-        let shared = match (
-            pending.private,
-            payloads.iter().find_map(|payload| match payload {
-                Payload::Ke { data, .. } => Some(data.clone()),
-                _ => None,
-            }),
-        ) {
-            (Some(private), Some(peer_public)) => {
-                Some(private.agree(&peer_public)?)
-            }
-            (None, None) => None,
-            _ => {
-                return Err(IpsecError::ike("CREATE_CHILD_SA KE mismatch"));
-            }
-        };
-        let (local_selectors, remote_selectors) = narrow_response_selectors(
-            &self.config.peers[self.peer_index].selectors,
-            &payloads,
-        )?;
-        let key_material = {
-            let ike = self.ike.as_ref().unwrap();
-            sa::derive_child_keys(
-                ike.suite.prf,
-                &ike.keys.sk_d,
-                &pending.nonce_i,
-                &nonce_r,
-                shared.as_ref().map(|value| value.as_slice()),
-                ike.role,
-                suite.encryption,
-                suite.integrity,
-                pending.local_spi,
-                remote_spi,
-                self.config.child.mode,
-                local_selectors,
-                remote_selectors,
-                suite.esn,
-            )
-        };
-        self.install_child(key_material, suite).await;
-        Ok(())
     }
 
     async fn handle_create_child_request(
@@ -1487,6 +2076,37 @@ impl Runner {
                 _ => None,
             })
             .ok_or_else(|| IpsecError::ike("CREATE_CHILD_SA without SA"))?;
+        if sa
+            .iter()
+            .any(|proposal| proposal.protocol == codec::protocol_id::IKE)
+        {
+            return self.handle_ike_rekey_request(message, &payloads).await;
+        }
+        validate_transport_mode(&payloads, self.config.child.mode)?;
+        if let Some(rekey_spi) =
+            payloads.iter().find_map(|payload| match payload {
+                Payload::Notify {
+                    notify_type: codec::notify_type::REKEY_SA,
+                    protocol: codec::protocol_id::ESP,
+                    spi,
+                    ..
+                } if spi.len() == 4 => {
+                    Some(u32::from_be_bytes(spi.as_slice().try_into().unwrap()))
+                }
+                _ => None,
+            })
+        {
+            let known = self
+                .ike
+                .as_ref()
+                .and_then(|ike| ike.child.as_ref())
+                .is_some_and(|child| child.handle.remote_spi == rekey_spi);
+            if !known {
+                return Err(IpsecError::ike(
+                    "REKEY_SA did not identify the current Child SA",
+                ));
+            }
+        }
         let (suite, proposal_number) =
             proposal::select_esp(&self.config.child.proposals.proposals, &sa)?;
         // Use the SPI of the proposal that was actually selected; the
@@ -1517,7 +2137,11 @@ impl Runner {
             Payload::Ke { group, data } => Some((*group, data.clone())),
             _ => None,
         });
-        let mut response = vec![Payload::Sa(vec![codec::Proposal {
+        let mut response = Vec::new();
+        if let Some(notify) = transport_mode_notify(self.config.child.mode) {
+            response.push(notify);
+        }
+        response.push(Payload::Sa(vec![codec::Proposal {
             number: proposal_number,
             protocol: codec::protocol_id::ESP,
             spi: local_spi.to_be_bytes().to_vec(),
@@ -1527,7 +2151,7 @@ impl Runner {
                 suite.esn,
                 suite.dh,
             ),
-        }])];
+        }]));
         let shared = if let Some((group, peer_public)) = peer_ke {
             if suite.dh == DhGroup::None {
                 return Err(IpsecError::new(
@@ -1597,6 +2221,14 @@ impl Runner {
         Ok(())
     }
 
+    fn schedule_ike_rekey(&mut self) {
+        let lifetime = self.config.ike.lifetime;
+        let margin = self.config.rekey.ike_margin_percent.clamp(1, 99) as u64;
+        let rekey_after = lifetime.mul_f64(margin as f64 / 100.0);
+        self.ike_rekey_deadline =
+            Some(tokio::time::Instant::now() + rekey_after);
+    }
+
     async fn install_child(
         &mut self,
         handle: ChildSaHandle,
@@ -1638,6 +2270,9 @@ impl Runner {
         let margin = self.config.rekey.child_margin_percent.clamp(1, 99) as u64;
         let rekey_after = lifetime.mul_f64(margin as f64 / 100.0);
         self.rekey_deadline = Some(tokio::time::Instant::now() + rekey_after);
+        if self.ike_rekey_deadline.is_none() {
+            self.schedule_ike_rekey();
+        }
     }
 
     async fn remove_child(
@@ -1781,17 +2416,16 @@ impl Runner {
                 self.next_message_id,
                 true,
             );
-            let payload = ike.child.as_ref().map(|child| Payload::Delete {
-                protocol: codec::protocol_id::ESP,
-                spi_size: 4,
-                spis: vec![child.handle.local_spi],
-            });
-            if let Some(payload) = payload
-                && let Ok(encrypted) = self.seal(&header, &[payload])
-            {
+            let payload = Payload::Delete {
+                protocol: codec::protocol_id::IKE,
+                spi_size: 8,
+                spis: vec![ike.local_spi],
+            };
+            if let Ok(encrypted) = self.seal(&header, &[payload]) {
                 let _ = self.transport.send(&encrypted).await;
             }
         }
+        self.phase = Phase::Closed;
         self.set_state(IpsecState::Closed).await;
     }
 
@@ -1942,6 +2576,20 @@ async fn wait_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
+fn response_notify(
+    message: &codec::Message,
+    notify_type: u16,
+) -> Option<&[u8]> {
+    message.payloads.iter().find_map(|payload| match payload {
+        Payload::Notify {
+            notify_type: found,
+            data,
+            ..
+        } if *found == notify_type => Some(data.as_slice()),
+        _ => None,
+    })
+}
+
 fn parse_config_payload(payloads: &[Payload]) -> (Vec<IpNet>, Vec<IpAddr>) {
     let mut addresses = Vec::new();
     let mut dns = Vec::new();
@@ -1986,6 +2634,41 @@ fn parse_config_payload(payloads: &[Payload]) -> (Vec<IpNet>, Vec<IpAddr>) {
         }
     }
     (addresses, dns)
+}
+
+fn transport_mode_notify(mode: crate::config::ChildMode) -> Option<Payload> {
+    (mode == crate::config::ChildMode::Transport).then_some(Payload::Notify {
+        protocol: codec::protocol_id::IKE,
+        spi: Vec::new(),
+        notify_type: codec::notify_type::USE_TRANSPORT_MODE,
+        data: Vec::new(),
+    })
+}
+
+fn has_transport_mode_notify(payloads: &[Payload]) -> bool {
+    payloads.iter().any(|payload| {
+        matches!(
+            payload,
+            Payload::Notify {
+                notify_type: codec::notify_type::USE_TRANSPORT_MODE,
+                ..
+            }
+        )
+    })
+}
+
+fn validate_transport_mode(
+    payloads: &[Payload],
+    mode: crate::config::ChildMode,
+) -> Result<(), IpsecError> {
+    let expected = mode == crate::config::ChildMode::Transport;
+    if expected != has_transport_mode_notify(payloads) {
+        return Err(IpsecError::new(
+            IpsecErrorKind::Proposal,
+            "peer did not agree on the configured Child SA mode",
+        ));
+    }
+    Ok(())
 }
 
 fn ts_wire(selector: &TrafficSelector) -> TsSelector {
@@ -2179,3 +2862,7 @@ fn stable_id(name: &str) -> u32 {
     }
     hash.max(1)
 }
+
+#[cfg(test)]
+#[path = "../unit_tests/engine.rs"]
+mod tests;

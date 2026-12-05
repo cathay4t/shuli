@@ -52,6 +52,60 @@ impl IkeKeys {
         encryption: EncryptionAlgorithm,
         integrity: IntegrityAlgorithm,
     ) -> Self {
+        let skeyseed = Zeroizing::new(crypto::prf(
+            prf,
+            &[nonce_i, nonce_r].concat(),
+            shared_secret,
+        ));
+        Self::expand(
+            prf, &skeyseed, nonce_i, nonce_r, spi_i, spi_r, encryption,
+            integrity,
+        )
+    }
+
+    /// Derive keys for a rekeyed IKE SA (RFC 7296 section 2.18).
+    ///
+    /// The new SKEYSEED is keyed with the old `SK_d` and covers the new
+    /// DH shared secret and nonces.  The original SA's PRF is used only
+    /// to derive SKEYSEED; key expansion uses the new SA's PRF.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn derive_rekey(
+        old_prf: PrfAlgorithm,
+        old_sk_d: &[u8],
+        shared_secret: &[u8],
+        nonce_i: &[u8],
+        nonce_r: &[u8],
+        spi_i: u64,
+        spi_r: u64,
+        prf: PrfAlgorithm,
+        encryption: EncryptionAlgorithm,
+        integrity: IntegrityAlgorithm,
+    ) -> Self {
+        let mut material = Vec::with_capacity(
+            shared_secret.len() + nonce_i.len() + nonce_r.len(),
+        );
+        material.extend_from_slice(shared_secret);
+        material.extend_from_slice(nonce_i);
+        material.extend_from_slice(nonce_r);
+        let skeyseed =
+            Zeroizing::new(crypto::prf(old_prf, old_sk_d, &material));
+        Self::expand(
+            prf, &skeyseed, nonce_i, nonce_r, spi_i, spi_r, encryption,
+            integrity,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand(
+        prf: PrfAlgorithm,
+        skeyseed: &[u8],
+        nonce_i: &[u8],
+        nonce_r: &[u8],
+        spi_i: u64,
+        spi_r: u64,
+        encryption: EncryptionAlgorithm,
+        integrity: IntegrityAlgorithm,
+    ) -> Self {
         let mut seed = Vec::new();
         seed.extend_from_slice(nonce_i);
         seed.extend_from_slice(nonce_r);
@@ -59,18 +113,12 @@ impl IkeKeys {
         seed.extend_from_slice(&spi_r.to_be_bytes());
         let mut seed = Zeroizing::new(seed);
 
-        let skeyseed = Zeroizing::new(crypto::prf(
-            prf,
-            &[nonce_i, nonce_r].concat(),
-            shared_secret,
-        ));
-
         let prf_len = prf.key_len();
         let enc_len = encryption.key_len() + encryption.salt_len();
         let integ_len = integrity.key_len();
         let total = prf_len * 3 + enc_len * 2 + integ_len * 2;
         let material =
-            Zeroizing::new(crypto::prf_plus(prf, &skeyseed, &seed, total));
+            Zeroizing::new(crypto::prf_plus(prf, skeyseed, &seed, total));
         let mut offset = 0;
         let mut take = |length: usize| {
             let value =

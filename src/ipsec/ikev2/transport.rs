@@ -4,6 +4,7 @@
 //! helpers.
 
 use std::{
+    future::Future,
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -15,6 +16,31 @@ use crate::error::IpsecError;
 
 /// NAT-T encapsulation port.
 pub const NAT_T_PORT: u16 = 4500;
+
+/// Narrow transport boundary used by the IKE engine.
+///
+/// Production uses [`IkeTransport`]; tests can substitute an in-memory
+/// implementation and drive complete exchanges without binding sockets.
+pub(crate) trait IkeTransportIo: Send {
+    fn local_addr(&self) -> Result<SocketAddr, IpsecError>;
+    fn remote(&self) -> SocketAddr;
+    fn set_remote(&mut self, remote: SocketAddr);
+    fn nat_t_enabled(&self) -> bool;
+    fn enable_nat_t(
+        &mut self,
+    ) -> impl Future<Output = Result<(), IpsecError>> + Send;
+    fn route_source_ip(
+        &self,
+        remote: SocketAddr,
+    ) -> impl Future<Output = Result<IpAddr, IpsecError>> + Send;
+    fn send(
+        &self,
+        message: &[u8],
+    ) -> impl Future<Output = Result<(), IpsecError>> + Send;
+    fn recv(
+        &mut self,
+    ) -> impl Future<Output = Result<(Vec<u8>, SocketAddr), IpsecError>> + Send;
+}
 
 /// One IKE UDP socket.
 pub struct IkeTransport {
@@ -139,7 +165,7 @@ impl IkeTransport {
         Ok(())
     }
 
-    pub async fn recv(&self) -> Result<(Vec<u8>, SocketAddr), IpsecError> {
+    pub async fn recv(&mut self) -> Result<(Vec<u8>, SocketAddr), IpsecError> {
         let mut buffer = vec![0u8; 65_535];
         let (length, source) = self.socket.recv_from(&mut buffer).await?;
         buffer.truncate(length);
@@ -153,6 +179,43 @@ impl IkeTransport {
             }
         }
         Ok((buffer, source))
+    }
+}
+
+impl IkeTransportIo for IkeTransport {
+    fn local_addr(&self) -> Result<SocketAddr, IpsecError> {
+        IkeTransport::local_addr(self)
+    }
+
+    fn remote(&self) -> SocketAddr {
+        IkeTransport::remote(self)
+    }
+
+    fn set_remote(&mut self, remote: SocketAddr) {
+        IkeTransport::set_remote(self, remote);
+    }
+
+    fn nat_t_enabled(&self) -> bool {
+        IkeTransport::nat_t_enabled(self)
+    }
+
+    async fn enable_nat_t(&mut self) -> Result<(), IpsecError> {
+        IkeTransport::enable_nat_t(self).await
+    }
+
+    async fn route_source_ip(
+        &self,
+        remote: SocketAddr,
+    ) -> Result<IpAddr, IpsecError> {
+        IkeTransport::route_source_ip(self, remote).await
+    }
+
+    async fn send(&self, message: &[u8]) -> Result<(), IpsecError> {
+        IkeTransport::send(self, message).await
+    }
+
+    async fn recv(&mut self) -> Result<(Vec<u8>, SocketAddr), IpsecError> {
+        IkeTransport::recv(self).await
     }
 }
 

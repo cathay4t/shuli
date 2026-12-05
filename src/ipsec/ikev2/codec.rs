@@ -84,6 +84,7 @@ pub mod notify_type {
     pub const ESP_TFC_PADDING_NOT_SUPPORTED: u16 = 16394;
     pub const NON_FIRST_FRAGMENTS_ALSO: u16 = 16395;
     pub const MOBIKE_SUPPORTED: u16 = 16396;
+    pub const USE_TRANSPORT_MODE: u16 = 16391;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,7 +272,7 @@ pub enum Payload {
     Delete {
         protocol: u8,
         spi_size: u8,
-        spis: Vec<u32>,
+        spis: Vec<u64>,
     },
     Ts {
         initiator: bool,
@@ -382,10 +383,10 @@ impl Payload {
                 body.extend_from_slice(&(spis.len() as u16).to_be_bytes());
                 for spi in spis {
                     match *spi_size {
-                        4 => body.extend_from_slice(&spi.to_be_bytes()),
-                        8 => {
-                            body.extend_from_slice(&(*spi as u64).to_be_bytes())
+                        4 => {
+                            body.extend_from_slice(&(*spi as u32).to_be_bytes())
                         }
+                        8 => body.extend_from_slice(&spi.to_be_bytes()),
                         _ => {
                             return Err(IpsecError::ike(
                                 "invalid delete SPI size",
@@ -833,25 +834,17 @@ fn decode_payload(
             for index in 0..count {
                 let start = 4 + index * spi_size;
                 let spi = match spi_size {
-                    4 => u32::from_be_bytes(
+                    4 => u64::from(u32::from_be_bytes(
                         body[start..start + 4].try_into().unwrap(),
+                    )),
+                    8 => u64::from_be_bytes(
+                        body[start..start + 8].try_into().unwrap(),
                     ),
-                    8 => {
-                        let high = u32::from_be_bytes(
-                            body[start..start + 4].try_into().unwrap(),
-                        );
-                        let low = u32::from_be_bytes(
-                            body[start + 4..start + 8].try_into().unwrap(),
-                        );
-                        if high != 0 {
-                            return Err(IpsecError::ike(
-                                "64-bit SPI does not fit the IKE SPI \
-                                 representation",
-                            ));
-                        }
-                        low
+                    _ => {
+                        return Err(IpsecError::ike(
+                            "unsupported Delete SPI size",
+                        ));
                     }
-                    _ => 0,
                 };
                 spis.push(spi);
             }
