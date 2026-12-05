@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 TEST_PATH_PARTS = {"tests", "unit_tests", "integration_tests", "examples"}
+INTEGRATION_ONLY_MARKER = "// coverage: integration-only"
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -85,6 +86,26 @@ def changed_lines(root: pathlib.Path, base_ref: str) -> dict[str, set[int]]:
     return changed
 
 
+def split_integration_only(
+    root: pathlib.Path, changed: dict[str, set[int]]
+) -> tuple[dict[str, set[int]], list[str]]:
+    hermetic: dict[str, set[int]] = {}
+    excluded: list[str] = []
+    for file_name, lines in changed.items():
+        source = root / file_name
+        try:
+            head = "\n".join(
+                source.read_text(errors="replace").splitlines()[:20]
+            )
+        except OSError:
+            head = ""
+        if INTEGRATION_ONLY_MARKER in head:
+            excluded.append(file_name)
+        else:
+            hermetic[file_name] = lines
+    return hermetic, excluded
+
+
 def line_ranges(lines: list[int]) -> str:
     if not lines:
         return "-"
@@ -116,14 +137,27 @@ def main() -> int:
     root = args.repo_root.resolve()
     coverage = parse_lcov(args.lcov, root)
     changed = changed_lines(root, args.base_ref)
+    changed, integration_only = split_integration_only(root, changed)
 
     total = covered = 0
     report = [
         "## Changed-line coverage",
         "",
-        "| File | Covered | Total | Percent | Uncovered |",
-        "|---|---:|---:|---:|---|",
     ]
+    if integration_only:
+        report.extend(
+            [
+                "Excluded integration-only files:",
+                *[f"- `{file_name}`" for file_name in integration_only],
+                "",
+            ]
+        )
+    report.extend(
+        [
+            "| File | Covered | Total | Percent | Uncovered |",
+            "|---|---:|---:|---:|---|",
+        ]
+    )
     for file_name in sorted(changed):
         lines = changed[file_name]
         file_coverage = coverage.get(file_name, {})
