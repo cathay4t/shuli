@@ -49,7 +49,18 @@ impl Drop for StrongSwan {
             .args(["--terminate", "--ike", &self.connection])
             .output();
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
+            unsafe {
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while child.try_wait().ok().flatten().is_none()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill();
+            }
             let _ = child.wait();
         }
         let _ = fs::remove_dir_all(&self.dir);
@@ -141,7 +152,7 @@ impl StrongSwan {
         local_ts = 10.0.0.2/32
         remote_ts = 10.0.0.1/32
         esp_proposals = aes256gcm16-ecp256
-        start_action = trap
+        start_action = none
         dpd_action = clear
       }}
     }}
