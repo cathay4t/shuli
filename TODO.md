@@ -25,16 +25,13 @@
   document PSK-only MACsec.
 - Wired 802.1X stops reading EAPOL after the first EAP-Success; switch
   reauthentication and link-down/up recovery need a reauth state machine.
-- IPsec: IKE SA rekey/deletion, the `ike.lifetime`/`ike_margin_percent`
-  knobs, multi-peer connections, COOKIE/INVALID_KE_PAYLOAD handling,
-  and transport-mode `USE_TRANSPORT_MODE` negotiation are not
-  implemented.
-- IPsec XFRM ownership: policies and interfaces are adopted by
-  selector/name and deleted by selector, so a rekey can delete the
-  replacement policy and another manager's objects can be stolen.
-  Child rekey also omits `REKEY_SA` and never deletes the replaced SA,
-  and the daemon's route EEXIST handling drops live routes on rekey.
-  A unique owner token/index and a rekey handover policy are needed.
+- IPsec: outbound multi-peer selection and failover are not
+  implemented; multiple configured peers are currently selected only
+  on the responder side. Responder-side stateless COOKIE challenges
+  are also missing.
+- IPsec external interoperability currently covers strongSwan PSK,
+  Child SA rekey, DPD, and deletion. Add X.509, EAP-TLS, and NAT-T
+  cases against an independent peer.
 - IPsec certificate identities: only IP/FQDN are bound to the
   certificate; Email/DER-DN/KeyId identities accept any certificate
   signed by the configured CA. Decide the SAN/DN matching rules.
