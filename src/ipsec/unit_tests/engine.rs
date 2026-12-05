@@ -989,3 +989,47 @@ fn traffic_selector_narrowing_deduplicates_overlaps() {
     assert_eq!(selected, vec![net("10.1.0.0", 16), net("10.2.0.0", 16)]);
     assert!(narrow(&[net("172.16.0.0", 12)], &configured).is_err());
 }
+
+#[tokio::test]
+async fn child_rekey_soak_refreshes_both_sides_without_losing_the_ike_sa() {
+    let mut a = initiator();
+    let mut b = responder();
+    establish(&mut a, &mut b).await;
+    let _ = a.child_ready_count();
+    let _ = b.child_ready_count();
+    let mut previous_a = a
+        .runner
+        .ike
+        .as_ref()
+        .unwrap()
+        .child
+        .as_ref()
+        .unwrap()
+        .handle
+        .local_spi;
+    for cycle in 0..32 {
+        a.runner.initiate_rekey().await.unwrap();
+        let request = a.take_one();
+        b.runner.handle_datagram(&request, A_ADDR).await.unwrap();
+        let response = b.take_one();
+        a.runner.handle_datagram(&response, B_ADDR).await.unwrap();
+        let current_a = a
+            .runner
+            .ike
+            .as_ref()
+            .unwrap()
+            .child
+            .as_ref()
+            .unwrap()
+            .handle
+            .local_spi;
+        assert_ne!(current_a, previous_a, "cycle {cycle}");
+        assert_eq!(a.refreshed_count(), 1, "cycle {cycle}");
+        assert_eq!(b.refreshed_count(), 1, "cycle {cycle}");
+        assert_eq!(a.runner.phase, Phase::Established);
+        assert_eq!(b.runner.phase, Phase::Established);
+        assert_eq!(a.state("a"), Some(IpsecState::Established));
+        assert_eq!(b.state("b"), Some(IpsecState::Established));
+        previous_a = current_a;
+    }
+}

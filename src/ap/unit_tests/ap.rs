@@ -833,3 +833,25 @@ fn sae_anti_clogging_tokens_are_checked_without_crypto() {
     missing.truncate(98);
     assert!(sae_commit_body(&missing, true, true, &token).is_none());
 }
+
+#[tokio::test]
+async fn bss_create_delete_soak_clears_per_cycle_station_state() {
+    let mut io = FakeIo::default();
+    let mut bss = test_bss("soak", "wlan-soak", 51);
+    let mac = [0x02, 0, 0, 0, 0, 0x51];
+    const CYCLES: usize = 512;
+    for cycle in 0..CYCLES {
+        bss.stations
+            .insert(mac, test_station((cycle % 2007) as u16));
+        start_bss(&mut io, &mut bss).await.unwrap();
+        assert!(bss.running);
+        stop_bss(&mut io, &mut bss).await.unwrap();
+        assert!(!bss.running);
+        assert!(bss.stations.is_empty());
+        assert_eq!(bss.next_aid, 1);
+        assert!(bss.group_rekey_at.is_none());
+    }
+    assert_eq!(io.starts.len(), CYCLES);
+    assert_eq!(io.stops.len(), CYCLES);
+    assert!(io.starts.iter().all(|(_, attrs)| *attrs > 0));
+}
