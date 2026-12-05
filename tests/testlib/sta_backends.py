@@ -186,6 +186,11 @@ class WpaSupplicantBackend(StaBackend):
     psk="{scenario.station_secret}"
     ieee80211w={ieee80211w}
 """
+        if scenario.security == "ft-psk":
+            return f"""    key_mgmt=FT-PSK
+    psk="{scenario.station_secret}"
+    ieee80211w={ieee80211w}
+"""
         if scenario.security == "sae":
             return f"""    key_mgmt=SAE
     sae_password="{scenario.station_secret}"

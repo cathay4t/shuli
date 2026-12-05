@@ -112,6 +112,13 @@ SCENARIOS = (
         pmf="required",
     ),
     WifiScenario(
+        "ft-psk",
+        "Shuli-Interop-FT-PSK",
+        security="ft-psk",
+        password="12345678",
+        pmf="optional",
+    ),
+    WifiScenario(
         "hidden-wpa2",
         "Shuli-Interop-Hidden-WPA2",
         security="wpa2-psk",

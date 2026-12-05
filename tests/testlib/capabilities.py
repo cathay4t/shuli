@@ -142,7 +142,7 @@ def require_userland_version(
 def require_interop_userland(*, module_level: bool = True) -> None:
     """Require the independent implementations and their feature baseline."""
     require_tools(
-        "hostapd", "wpa_supplicant", "wpa_cli",
+        "hostapd", "hostapd_cli", "wpa_supplicant", "wpa_cli",
         module_level=module_level,
     )
     # OWE needs 2.8; FT and 802.11k/v process coverage needs 2.10.

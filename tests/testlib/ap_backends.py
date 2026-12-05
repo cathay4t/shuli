@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .capabilities import require_scenario_capabilities
+from .cmdlib import exec_cmd
 from .hwsim import (
     AP_NIC,
     TEST_NET_NS,
@@ -36,6 +37,9 @@ class ApBackend:
 
     def start(self) -> None:
         require_scenario_capabilities(self.scenario, self.name)
+
+    def deauthenticate(self, mac: str) -> None:
+        raise NotImplementedError
 
     def stop(self) -> None:
         if self.proc is not None:
@@ -92,6 +96,26 @@ class ShuliApdBackend(ApBackend):
         )
         self.wait_ready()
 
+    def deauthenticate(self, mac: str) -> None:
+        rc, out, err = exec_cmd(
+            [
+                "ip",
+                "netns",
+                "exec",
+                TEST_NET_NS,
+                str(binary("shuli-apctl", "shuli-apd")),
+                "-p",
+                str(self.control_dir),
+                "disassociate",
+                mac,
+            ],
+            check=False,
+        )
+        if rc != 0:
+            raise RuntimeError(
+                f"shuli-apctl failed to deauthenticate {mac}: {out}{err}"
+            )
+
     def _security(self, out: Path) -> str:
         scenario = self.scenario
         if scenario.is_enterprise:
@@ -122,6 +146,15 @@ class ShuliApdBackend(ApBackend):
           sae_password: "{scenario.password}"
           pmf: required
           sae_pwe: {scenario.sae_pwe}
+"""
+        if scenario.security == "ft-psk":
+            return f"""
+        security:
+          mode: ft-psk
+          passphrase: "{scenario.password}"
+          pmf: {scenario.pmf}
+          ft:
+            mobility_domain: a1b2
 """
         if scenario.security == "owe":
             return """
@@ -157,6 +190,8 @@ class HostapdBackend(ApBackend):
         super().start()
         executable = shutil.which("hostapd")
         out = ensure_run_dir()
+        self.control_dir = out / f"{self.scenario.key}-hostapd-ctrl"
+        self.control_dir.mkdir(parents=True, exist_ok=True)
         self.config_path = out / f"{self.scenario.key}-hostapd.conf"
         self.log_path = out / f"{self.scenario.key}-hostapd.log"
         self.config_path.write_text(self._config(out))
@@ -177,6 +212,24 @@ class HostapdBackend(ApBackend):
             start_new_session=True,
         )
         self.wait_ready()
+
+    def deauthenticate(self, mac: str) -> None:
+        rc, out, err = exec_cmd(
+            [
+                "hostapd_cli",
+                "-p",
+                str(self.control_dir),
+                "-i",
+                AP_NIC,
+                "deauthenticate",
+                mac,
+            ],
+            check=False,
+        )
+        if rc != 0:
+            raise RuntimeError(
+                f"hostapd_cli failed to deauthenticate {mac}: {out}{err}"
+            )
 
     def _security(self, out: Path) -> str:
         scenario = self.scenario
@@ -200,6 +253,14 @@ rsn_pairwise=CCMP
 ieee80211w=2
 sae_pwe={scenario.hostapd_sae_pwe}
 sae_password={scenario.password}
+"""
+        if scenario.security == "ft-psk":
+            return f"""wpa=2
+wpa_key_mgmt=FT-PSK
+rsn_pairwise=CCMP
+wpa_passphrase={scenario.password}
+ieee80211w={ieee80211w}
+mobility_domain=a1b2
 """
         if scenario.security == "owe":
             return """wpa=2
@@ -236,6 +297,7 @@ macaddr_acl=0
     def _config(self, out: Path) -> str:
         base = f"""interface={AP_NIC}
 driver=nl80211
+ctrl_interface={self.control_dir}
 hw_mode={self.scenario.hw_mode}
 channel={self.scenario.channel}
 ssid={self.scenario.ssid}
