@@ -127,15 +127,24 @@ def main() -> int:
     for file_name in sorted(changed):
         lines = changed[file_name]
         file_coverage = coverage.get(file_name, {})
+        # lcov only contains executable lines. Comments, blank lines,
+        # attributes, and cfg-disabled declarations have no DA record
+        # and must not be scored as uncovered.
+        executable_lines = {line for line in lines if line in file_coverage}
         file_uncovered = sorted(
-            line for line in lines if file_coverage.get(line, 0) == 0
+            line
+            for line in executable_lines
+            if file_coverage.get(line, 0) == 0
         )
-        file_covered = len(lines) - len(file_uncovered)
-        total += len(lines)
+        file_covered = len(executable_lines) - len(file_uncovered)
+        total += len(executable_lines)
         covered += file_covered
-        percent = 100.0 * file_covered / len(lines)
+        if not executable_lines:
+            percent = 100.0
+        else:
+            percent = 100.0 * file_covered / len(executable_lines)
         report.append(
-            f"| `{file_name}` | {file_covered} | {len(lines)} | "
+            f"| `{file_name}` | {file_covered} | {len(executable_lines)} | "
             f"{percent:.1f}% | {line_ranges(file_uncovered)} |"
         )
 
