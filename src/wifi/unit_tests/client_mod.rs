@@ -203,3 +203,54 @@ fn closed_event_sender_reports_delivery_failure() {
     };
     assert!(!sender.eapol(frame));
 }
+
+#[test]
+fn stale_associate_and_connect_results_keep_the_old_generation() {
+    use genetlink::RawGenlMessage;
+    use netlink_packet_core::NetlinkMessage;
+    use netlink_packet_generic::GenlMessage;
+    use wl_nl80211::{Nl80211Command, Nl80211Event, Nl80211Message};
+
+    use super::{AttemptGeneration, WifiEvent, WifiEventSender};
+
+    fn message(
+        cmd: Nl80211Command,
+    ) -> netlink_packet_core::NetlinkMessage<RawGenlMessage> {
+        let genl = GenlMessage::from_payload(Nl80211Message {
+            cmd,
+            attributes: Vec::new(),
+        });
+        NetlinkMessage::new(
+            netlink_packet_core::NetlinkHeader::default(),
+            netlink_packet_core::NetlinkPayload::InnerMessage(
+                RawGenlMessage::from_genlmsg(genl).expect("serialize"),
+            ),
+        )
+    }
+
+    let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let attempt = AttemptGeneration::default();
+    let sender = WifiEventSender::new(tx, attempt.clone());
+    assert!(sender.kernel(message(Nl80211Command::Associate)));
+    assert!(sender.kernel(message(Nl80211Command::Connect)));
+
+    assert_eq!(attempt.bump(), 1);
+    for expected in ["associated", "connect"] {
+        let WifiEvent::Kernel {
+            message,
+            generation,
+        } = rx.try_recv().expect("queued event")
+        else {
+            panic!("expected kernel event");
+        };
+        assert_eq!(generation, 0);
+        assert_ne!(generation, attempt.current());
+        match (expected, Nl80211Event::parse(message).expect("parse")) {
+            ("associated", Nl80211Event::Associated(_))
+            | ("connect", Nl80211Event::ConnectResult(_)) => {}
+            (expected, other) => {
+                panic!("expected {expected}, got {other:?}")
+            }
+        }
+    }
+}
