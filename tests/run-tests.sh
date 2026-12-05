@@ -12,11 +12,11 @@
 #   - mac80211_hwsim, hostapd, wpa_supplicant, dnsmasq, iw, pytest
 #
 # PYTEST_TARGETS selects the default pytest targets.  Pass test paths as
-# arguments to override it; use PYTEST_TARGETS=tests to run legacy tests.
+# arguments to override it.
 
 EXEC_PATH=$(dirname "$(realpath "$0")")
 PROJECT_PATH="$(dirname "$EXEC_PATH")"
-PYTEST_TARGETS=${PYTEST_TARGETS:-tests/test_interop.py}
+PYTEST_TARGETS=${PYTEST_TARGETS:-tests}
 
 if [ $UID -ne 0 ]; then
     SUDO="sudo -E"

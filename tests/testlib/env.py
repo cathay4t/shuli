@@ -9,10 +9,15 @@ import tempfile
 from .cmdlib import exec_cmd
 
 # Every test run gets its own directory for configs, logs and pid files.
-# The directory is removed when the pytest process exits unless
-# SHULI_TEST_KEEP=1 is set for failure diagnosis.
-TEST_RUN_DIR = tempfile.mkdtemp(prefix=f"shuli-test-{os.getpid()}-")
-if os.environ.get("SHULI_TEST_KEEP") == "1":
+# CI sets SHULI_TEST_RUN_DIR so failure artifacts land in the uploaded tree.
+# Otherwise the directory is removed at exit unless SHULI_TEST_KEEP=1.
+_configured_run_dir = os.environ.get("SHULI_TEST_RUN_DIR")
+if _configured_run_dir:
+    TEST_RUN_DIR = os.path.abspath(_configured_run_dir)
+    os.makedirs(TEST_RUN_DIR, exist_ok=True)
+else:
+    TEST_RUN_DIR = tempfile.mkdtemp(prefix=f"shuli-test-{os.getpid()}-")
+if os.environ.get("SHULI_TEST_KEEP") == "1" or _configured_run_dir:
     print(f"preserving test artifacts in {TEST_RUN_DIR}")
 else:
     atexit.register(shutil.rmtree, TEST_RUN_DIR, ignore_errors=True)

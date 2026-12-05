@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from .testlib.env import run_path
+from .testlib.hwsim import binary
 from .testlib.retry import retry_till_true_or_timeout
 from .testlib.wifi import TEST_NIC
 from .testlib.wifi import TEST_WIFI_PSK
@@ -14,7 +15,6 @@ from .testlib.wifi import TEST_WIFI_SSID
 from .testlib.wifi import wifi_env  # noqa: F401
 
 project_dir = pathlib.Path(__file__).parent.parent.resolve()
-SHULI_BIN = f"{project_dir}/target/debug/shulid"
 SHULI_CONFIG = run_path("config.yml")
 SHULI_LOG = run_path("shulid.log")
 CONNECT_TIMEOUT = 15
@@ -27,8 +27,7 @@ def shulid_connection(wifi_env):
     The fixture waits for ``connection established`` in the shulid log and
     fails (with the log dumped) if the connection is not made in time.
     """
-    if not os.path.isfile(SHULI_BIN):
-        pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+    shuli_bin = str(binary("shulid", "shulid"))
 
     with open(SHULI_CONFIG, "w") as fd:
         fd.write(f"""---
@@ -41,7 +40,7 @@ wifis:
 
     log_f = open(SHULI_LOG, "w")
     daemon_proc = subprocess.Popen(
-        [SHULI_BIN, SHULI_CONFIG],
+        [shuli_bin, SHULI_CONFIG],
         stdout=log_f,
         stderr=subprocess.STDOUT,
         env={**os.environ, "RUST_LOG": "info"},
@@ -55,7 +54,7 @@ wifis:
         if daemon_proc.poll() is not None:
             print(f"shulid exited early with rc={daemon_proc.returncode}")
         raise
-    yield
+    yield daemon_proc
     daemon_proc.terminate()
     try:
         daemon_proc.wait(timeout=5)

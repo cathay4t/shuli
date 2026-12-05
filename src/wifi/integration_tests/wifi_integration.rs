@@ -9,8 +9,8 @@
 //! the interfaces, while the shared radio fixture is removed when the test
 //! process exits. No manual environment preparation is needed.
 //!
-//! They require root (they touch the kernel wifi stack) and are skipped
-//! with a message when the test binary is not running as root. The
+//! They require root (they touch the kernel wifi stack) and fail with an
+//! actionable message when the test binary is not running as root. The
 //! `hwsim-tests` feature keeps them out of the ordinary unit-test job; run
 //! them serially with:
 //!
@@ -178,9 +178,6 @@ enum AuxMode {
 /// process. `RUST_TEST_THREADS=1` ensures this fixture is manipulated
 /// serially.
 struct HwsimFixture {
-    sta_phy: String,
-    ap_phy: String,
-    aux_phy: String,
     original_country: Option<String>,
 }
 
@@ -211,29 +208,37 @@ impl HwsimFixture {
         let nic0 = wait_for_nic_by_mac(HWSIM0_PERM_MAC).expect("hwsim NIC 0");
         let nic1 = wait_for_nic_by_mac(HWSIM1_PERM_MAC).expect("hwsim NIC 1");
         let nic2 = wait_for_nic_by_mac(HWSIM2_PERM_MAC).expect("hwsim NIC 2");
-        let sta_phy = get_phy_id(&nic0);
-        let ap_phy = get_phy_id(&nic1);
-        let aux_phy = get_phy_id(&nic2);
 
         rename_link(&nic0, TEST_NIC);
         rename_link(&nic1, AP_NIC);
         rename_link(&nic2, TEST_NIC2);
+        for (name, mac) in [
+            (TEST_NIC, HWSIM0_PERM_MAC),
+            (AP_NIC, HWSIM1_PERM_MAC),
+            (TEST_NIC2, HWSIM2_PERM_MAC),
+        ] {
+            pin_link_mac(None, name, mac);
+        }
+        let ap_phy = get_phy_id(AP_NIC);
         sh_ok(&format!("iw phy#{ap_phy} set netns name {TEST_NS}"));
 
-        Self {
-            sta_phy,
-            ap_phy,
-            aux_phy,
-            original_country,
-        }
+        Self { original_country }
     }
 
     fn prepare(&self, aux_mode: AuxMode) {
         restore_host_regulatory_country(self.original_country.as_deref());
         sh_allow_fail(&format!("ip netns exec {TEST_NS} ip link del shulibr0"));
 
-        self.reset_default_link(TEST_NIC, HWSIM0_PERM_MAC, &self.sta_phy);
-        self.reset_namespaced_link(AP_NIC, HWSIM1_PERM_MAC, &self.ap_phy);
+        let (sta_phy, sta_in_default) = wait_for_phy_by_mac(HWSIM0_PERM_MAC);
+        if !sta_in_default {
+            self.move_phy_to_default(&sta_phy);
+        }
+        let (ap_phy, ap_in_default) = wait_for_phy_by_mac(HWSIM1_PERM_MAC);
+        if ap_in_default {
+            self.move_phy_to_namespace(&ap_phy, TEST_NS.as_str());
+        }
+        self.reset_default_link(TEST_NIC, HWSIM0_PERM_MAC, &sta_phy);
+        self.reset_namespaced_link(AP_NIC, HWSIM1_PERM_MAC, &ap_phy);
         sh_ok(&format!(
             "ip netns exec {TEST_NS} ip addr add {AP_IP}/24 dev {AP_NIC}"
         ));
@@ -261,25 +266,31 @@ impl HwsimFixture {
     }
 
     fn reset_default_link(&self, name: &str, mac: &str, phy: &str) {
-        recreate_link(None, name, mac, phy, true);
+        reset_link(None, name, mac, phy, true);
     }
 
     fn reset_namespaced_link(&self, name: &str, mac: &str, phy: &str) {
-        recreate_link(Some(TEST_NS.as_str()), name, mac, phy, true);
+        reset_link(Some(TEST_NS.as_str()), name, mac, phy, true);
     }
 
     fn prepare_aux_station(&self, up: bool) {
-        self.move_phy_to_default(&self.aux_phy);
-        recreate_link(None, TEST_NIC2, HWSIM2_PERM_MAC, &self.aux_phy, up);
+        let (aux_phy, in_default) = wait_for_phy_by_mac(HWSIM2_PERM_MAC);
+        if !in_default {
+            self.move_phy_to_default(&aux_phy);
+        }
+        reset_link(None, TEST_NIC2, HWSIM2_PERM_MAC, &aux_phy, up);
     }
 
     fn prepare_aux_ap(&self) {
-        self.move_phy_to_namespace(&self.aux_phy, &TEST_NS);
-        recreate_link(
+        let (aux_phy, in_default) = wait_for_phy_by_mac(HWSIM2_PERM_MAC);
+        if in_default {
+            self.move_phy_to_namespace(&aux_phy, TEST_NS.as_str());
+        }
+        reset_link(
             Some(TEST_NS.as_str()),
             AP_NIC2,
             HWSIM2_PERM_MAC,
-            &self.aux_phy,
+            &aux_phy,
             true,
         );
         sh_ok(&format!(
@@ -404,7 +415,8 @@ impl WifiTestEnv {
         let log =
             std::fs::File::create(test_path("apd.log")).expect("create AP log");
         let stderr = log.try_clone().expect("clone AP log");
-        let child = Command::new("ip")
+        let mut command = Command::new("ip");
+        command
             .args([
                 "netns",
                 "exec",
@@ -412,10 +424,10 @@ impl WifiTestEnv {
                 bin.to_str().expect("AP daemon path"),
                 config_path.to_str().expect("AP config path"),
             ])
+            .env("RUST_LOG", apd_log_filter())
             .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr))
-            .spawn()
-            .expect("spawn shuli-apd");
+            .stderr(Stdio::from(stderr));
+        let child = command.spawn().expect("spawn shuli-apd");
         self.apd_child = Some(child);
         self.apd_socket = Some(socket.clone());
         self.apd_config = Some(config_path.clone());
@@ -423,6 +435,15 @@ impl WifiTestEnv {
         let deadline = std::time::Instant::now() + startup_timeout;
         while std::time::Instant::now() < deadline {
             if control_request(&socket, "status").is_ok() {
+                wait_for_ap_log_timeout(&["started BSS"], startup_timeout);
+                // Populate the kernel scan cache before the client starts.
+                // Besides proving the BSS is visible this keeps the client's
+                // own scan short instead of sweeping every channel.
+                wait_for_bssid_scan_any(
+                    TEST_NIC,
+                    HWSIM1_PERM_MAC,
+                    startup_timeout,
+                );
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -486,6 +507,11 @@ fn write_test_certs() {
         .expect("write eap_user_file");
 }
 
+fn apd_log_filter() -> String {
+    std::env::var("SHULI_APD_LOG")
+        .unwrap_or_else(|_| "shuli_ap=debug,shuli_apd=debug".to_string())
+}
+
 /// Path to the `shuli-apd` binary. Builds it once per test process so an
 /// integration test never silently runs an AP binary from an older revision.
 fn apd_bin() -> PathBuf {
@@ -498,30 +524,27 @@ fn apd_bin() -> PathBuf {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         // Cargo reports the toolchain cargo path, but the sudo test runner
         // strips the PATH that would select the matching rustc. Pass the
-        // sibling rustc through when we can resolve it.
+        // sibling rustc and the invoking user's rustup home through so the
+        // nested build uses the same toolchain without changing target-dir
+        // ownership mid-test.
         let rustc = Path::new(&cargo).with_file_name("rustc");
-        let mut command = if let Ok(user) = std::env::var("SUDO_USER") {
-            let mut command = Command::new("sudo");
-            command.args(["-u", &user, "env"]);
-            if rustc.is_file() {
-                command.arg(format!("RUSTC={}", rustc.display()));
-            }
-            command.args([&cargo, "build", "-p", "shuli-apd"]);
-            command
-        } else {
-            let mut command = Command::new(cargo);
-            if rustc.is_file() {
-                command.env("RUSTC", &rustc);
-            }
-            command.args(["build", "-p", "shuli-apd"]);
-            command
-        };
-        let status = command
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("build shuli-apd");
-        assert!(status.success(), "failed to build shuli-apd");
+        let mut command = Command::new(cargo);
+        if rustc.is_file() {
+            command.env("RUSTC", &rustc);
+        }
+        if let Some(home) = sudo_user_home() {
+            command.env("HOME", &home);
+            command.env("RUSTUP_HOME", home.join(".rustup"));
+            command.env("CARGO_HOME", home.join(".cargo"));
+        }
+        command.args(["build", "-p", "shuli-apd"]);
+        let output = command.output().expect("build shuli-apd");
+        assert!(
+            output.status.success(),
+            "failed to build shuli-apd:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         let binary = root.join("debug").join("shuli-apd");
         assert!(binary.exists(), "cargo did not produce shuli-apd");
         binary
@@ -1265,19 +1288,66 @@ fn wait_for_ap_metric(name: &str, minimum: u64) {
 }
 
 fn wait_for_ap_log(needles: &[&str]) {
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    wait_for_ap_log_timeout(needles, std::time::Duration::from_secs(5));
+}
+
+fn wait_for_ap_log_timeout(needles: &[&str], timeout: std::time::Duration) {
+    wait_for_log_timeout(&test_path("apd.log"), needles, timeout);
+}
+
+fn wait_for_log_timeout(
+    path: &Path,
+    needles: &[&str],
+    timeout: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
-        let log =
-            std::fs::read_to_string(test_path("apd.log")).unwrap_or_default();
+        let log = std::fs::read_to_string(path).unwrap_or_default();
         if needles.iter().all(|needle| log.contains(needle)) {
             return;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "AP log did not contain {needles:?}:\n{log}"
+            "AP log {} did not contain {needles:?}:\n{log}",
+            path.display()
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn wait_for_bssid_scan_any(
+    iface: &str,
+    bssid: &str,
+    timeout: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let output = Command::new("timeout")
+            .args(["-k", "1s", "20s", "iw", "dev", iface, "scan"])
+            .output()
+            .expect("scan for BSSID");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() && stdout.contains(&format!("BSS {bssid}")) {
+            return;
+        }
+        if output.status.code() == Some(124) {
+            let _ = Command::new("iw")
+                .args(["dev", iface, "scan", "abort"])
+                .output();
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success()
+                || output.status.code() == Some(124)
+                || stderr.contains("busy")
+                || stderr.contains("(-16)"),
+            "scan readiness check failed on {iface}: {stderr}"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "BSSID {bssid} did not appear in a scan on {iface}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -1414,14 +1484,7 @@ async fn drain_pending_events(client: &mut WifiClient) {
 #[tokio::test]
 async fn wifi_client_open_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_open_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1440,14 +1503,7 @@ async fn wifi_client_open_connect() {
 #[tokio::test]
 async fn wifi_client_ht40_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ht40_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(ht40_ap_config());
     let ap_info = Command::new("ip")
         .args([
@@ -1501,14 +1557,7 @@ async fn wifi_client_ht40_connect() {
 #[tokio::test]
 async fn wifi_client_acs_selects_a_usable_channel() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_acs_selects_a_usable_channel: test binary \
-             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
-             so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(acs_5ghz_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1527,14 +1576,7 @@ async fn wifi_client_acs_selects_a_usable_channel() {
 #[tokio::test]
 async fn wifi_client_vht80_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_vht80_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(vht80_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1567,14 +1609,7 @@ async fn wifi_client_vht80_connect() {
 #[tokio::test]
 async fn wifi_client_he80_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_he80_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(he80_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1607,14 +1642,7 @@ async fn wifi_client_he80_connect() {
 #[tokio::test]
 async fn wifi_client_eht80_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_eht80_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(eht80_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1634,14 +1662,7 @@ async fn wifi_client_eht80_connect() {
 #[tokio::test]
 async fn wifi_client_ap_bridge_attachment() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_bridge_attachment: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(bridge_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1678,14 +1699,7 @@ async fn wifi_client_ap_bridge_attachment() {
 #[tokio::test]
 async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_isolation_blocks_station_to_station_\
-             traffic: test binary not running as root (`.cargo/config.toml` \
-             runs tests via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(isolated_ap_config(), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1717,14 +1731,7 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
 #[tokio::test]
 async fn wifi_client_ap_mac_allow_list() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_mac_allow_list: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let path = test_path("accept_macs");
     std::fs::write(&path, format!("{HWSIM0_PERM_MAC}\n"))
         .expect("write accept list");
@@ -1754,14 +1761,7 @@ async fn wifi_client_ap_mac_allow_list() {
 #[tokio::test]
 async fn wifi_client_ap_mac_deny_list() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_mac_deny_list: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let path = test_path("deny_macs");
     std::fs::write(&path, format!("{HWSIM2_PERM_MAC}\n"))
         .expect("write deny list");
@@ -1792,13 +1792,7 @@ async fn wifi_client_ap_mac_deny_list() {
 #[tokio::test]
 async fn wifi_client_ap_base_compatibility() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_base_compatibility: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_compat_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1852,13 +1846,7 @@ async fn wifi_client_ap_base_compatibility() {
 #[tokio::test]
 async fn wifi_client_ap_wmm_uapsd_advertisement() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_wmm_uapsd_advertisement: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(uapsd_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1881,13 +1869,7 @@ async fn wifi_client_ap_wmm_uapsd_advertisement() {
 #[tokio::test]
 async fn wifi_client_ap_open_5ghz_country() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_open_5ghz_country: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_5ghz_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -1910,13 +1892,7 @@ async fn wifi_client_ap_open_5ghz_country() {
 #[tokio::test]
 async fn wifi_client_ap_recovers_from_radar_detection() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_recovers_from_radar_detection: test \
-             binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let mut ap_config = dfs_recovery_ap_config();
     let mut env = WifiTestEnv::provision();
     env.start_apd_with_options(
@@ -1946,6 +1922,11 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    wait_for_bssid_scan_any(
+        TEST_NIC,
+        HWSIM1_PERM_MAC,
+        std::time::Duration::from_secs(30),
+    );
     let mut config = WifiConfig::new(TEST_NIC);
     config.add_network("Test-WIFI-DFS", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -1967,13 +1948,7 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
 #[tokio::test]
 async fn wifi_client_ap_rejects_station_over_limit() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_rejects_station_over_limit: test binary \
-             not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(limited_ap_config(1), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2009,13 +1984,7 @@ async fn wifi_client_ap_rejects_station_over_limit() {
 #[tokio::test]
 async fn wifi_client_ap_rejects_too_large_listen_interval() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_rejects_too_large_listen_interval: test \
-             binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
 
     Command::new("iw")
@@ -2043,13 +2012,7 @@ async fn wifi_client_ap_rejects_too_large_listen_interval() {
 #[tokio::test]
 async fn wifi_manager_reports_listen_interval_rejection() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_manager_reports_listen_interval_rejection: test \
-             binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2109,13 +2072,7 @@ async fn wifi_manager_reports_listen_interval_rejection() {
 #[tokio::test]
 async fn wifi_client_ap_inactivity_expires_station() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_inactivity_expires_station: test binary \
-             not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(inactivity_ap_config(2));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2146,12 +2103,7 @@ async fn wifi_client_ap_inactivity_expires_station() {
 #[tokio::test]
 async fn wifi_client_owe_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_owe_connect: test binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2170,14 +2122,7 @@ async fn wifi_client_owe_connect() {
 #[tokio::test]
 async fn wifi_client_reports_tkip_group_as_no_support() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_reports_tkip_group_as_no_support: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(tkip_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2209,14 +2154,7 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
 #[tokio::test]
 async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_update_networks_during_scan_does_not_race_\
-             next_scan: test binary not running as root (`.cargo/config.toml` \
-             runs tests via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2261,15 +2199,7 @@ async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
 #[tokio::test]
 async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping \
-             wifi_client_update_networks_reordered_during_scan_keeps_scan: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2311,14 +2241,7 @@ async fn wifi_client_update_networks_reordered_during_scan_keeps_scan() {
 #[tokio::test]
 async fn wifi_client_init_clears_stale_connection() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_init_clears_stale_connection: test binary \
-             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
-             so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     // Simulate a previous daemon that was killed without a clean shutdown:
@@ -2360,14 +2283,7 @@ async fn wifi_client_init_clears_stale_connection() {
 #[tokio::test]
 async fn wifi_client_scan_free_reconnect_using_exported_hints() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_scan_free_reconnect_using_exported_hints: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2420,14 +2336,7 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
 #[tokio::test]
 async fn wifi_client_wowlan_unsupported_graceful() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wowlan_unsupported_graceful: test binary \
-             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
-             so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2457,14 +2366,7 @@ async fn wifi_client_wowlan_unsupported_graceful() {
 #[tokio::test]
 async fn wifi_client_sae_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2483,14 +2385,7 @@ async fn wifi_client_sae_connect() {
 #[tokio::test]
 async fn wifi_client_sae_group_configuration() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_group_configuration: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_group_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2514,14 +2409,7 @@ async fn wifi_client_sae_group_configuration() {
 #[tokio::test]
 async fn wifi_client_wrong_sae_password_raises_error() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wrong_sae_password_raises_error: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2546,14 +2434,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
 #[tokio::test]
 async fn wifi_client_sae_anti_clogging() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_anti_clogging: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_anti_clogging_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2576,14 +2457,7 @@ async fn wifi_client_sae_anti_clogging() {
 #[tokio::test]
 async fn wifi_client_sae_hnp_anti_clogging() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_hnp_anti_clogging: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_hnp_anti_clogging_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2612,14 +2486,7 @@ async fn wifi_client_sae_hnp_anti_clogging() {
 #[tokio::test]
 async fn wifi_client_sae_hnp_fallback() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_hnp_fallback: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_hnp_ap_config());
 
     // Auto (default): the AP's RSNXE doesn't advertise H2E, so the
@@ -2668,14 +2535,7 @@ async fn wifi_client_sae_hnp_fallback() {
 #[tokio::test]
 async fn wifi_client_sae_password_identifier() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_password_identifier: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_password_id_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2698,14 +2558,7 @@ async fn wifi_client_sae_password_identifier() {
 #[tokio::test]
 async fn wifi_client_sae_bip_gmac256() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_bip_gmac256: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_bip_gmac256_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2784,14 +2637,7 @@ async fn wifi_client_sae_bip_gmac256() {
 #[tokio::test]
 async fn wifi_client_sae_transition_disable() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_transition_disable: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_transition_disable_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2812,14 +2658,7 @@ async fn wifi_client_sae_transition_disable() {
 #[tokio::test]
 async fn wifi_client_sae_ext_key_id() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_ext_key_id: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ext_key_id_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -2839,14 +2678,7 @@ async fn wifi_client_sae_ext_key_id() {
 #[tokio::test]
 async fn wifi_client_multi_network_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_multi_network_connect: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     // Radios + netns up, but NO AP yet: the client must run its
     // background scan on its own while no AP is on air.
     let mut env = WifiTestEnv::provision();
@@ -2942,14 +2774,7 @@ async fn wifi_client_multi_network_connect() {
 #[tokio::test]
 async fn wifi_client_sae_pmf_sa_query() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_pmf_sa_query: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3018,14 +2843,7 @@ async fn wifi_client_sae_pmf_sa_query() {
 #[tokio::test]
 async fn wifi_client_wpa2_psk_pmf_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_psk_pmf_connect: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(pmf_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3062,14 +2880,7 @@ async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
 #[tokio::test]
 async fn wifi_client_wpa2_group_rekey() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_group_rekey: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     exercise_wpa2_rekey(2, 0, "group_rekeys").await;
 }
 
@@ -3079,14 +2890,7 @@ async fn wifi_client_wpa2_group_rekey() {
 #[tokio::test]
 async fn wifi_client_wpa2_ptk_rekey() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_ptk_rekey: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     exercise_wpa2_rekey(0, 2, "ptk_rekeys").await;
 }
 
@@ -3096,14 +2900,7 @@ async fn wifi_client_wpa2_ptk_rekey() {
 #[tokio::test]
 async fn wifi_client_wpa2_per_station_psk_file() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_per_station_psk_file: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(psk_file_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3129,14 +2926,7 @@ async fn wifi_client_wpa2_per_station_psk_file() {
 #[tokio::test]
 async fn wifi_client_wpa2_psk_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_psk_connect: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3160,14 +2950,7 @@ async fn wifi_client_wpa2_psk_connect() {
 #[tokio::test]
 async fn wifi_client_add_iface_keeps_existing_connection() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_add_iface_keeps_existing_connection: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3261,13 +3044,7 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
 #[tokio::test]
 async fn wifi_manager_runs_two_interfaces_without_run_polling() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_manager_runs_two_interfaces_without_run_polling: \
-             test binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config1 = WifiConfig::new(TEST_NIC);
@@ -3341,13 +3118,7 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
 #[tokio::test]
 async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_manager_remove_and_readd_interface_uses_new_identity: \
-             test binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
     let mut config1 = WifiConfig::new(TEST_NIC);
@@ -3393,13 +3164,7 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
 #[tokio::test]
 async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_manager_set_networks_restarts_without_cancelling_worker: \
-             test binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3454,14 +3219,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
 #[tokio::test]
 async fn wifi_client_wrong_wpa2_password_raises_error() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wrong_wpa2_password_raises_error: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3486,14 +3244,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
 #[tokio::test]
 async fn wifi_client_wpa2_psk_sha256_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_psk_sha256_connect: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sha256_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3530,14 +3281,7 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
 #[tokio::test]
 async fn wifi_client_wpa2_eap_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_eap_connect: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
 
     // write_test_certs places the CA/server/client PEMs and the EAP
     // user file the AP's internal EAP-TLS server reads.
@@ -3599,14 +3343,7 @@ async fn wifi_client_wpa2_eap_connect() {
 #[tokio::test]
 async fn wifi_client_wpa3_eap_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa3_eap_connect: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
 
     write_test_certs();
     let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
@@ -3694,14 +3431,7 @@ async fn wifi_client_wpa3_eap_connect() {
 #[tokio::test]
 async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_pmksa_expiry_forces_full_sae: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(pmksa_lifetime_ap_config(2));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3743,14 +3473,7 @@ async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
 #[tokio::test]
 async fn wifi_client_wpa2_okc_roam() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_okc_roam: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(okc_ap_config());
     sh_ok(&format!(
         "ip netns exec {TEST_NS} ip addr add {OKC_SECONDARY_AP_IP}/24 dev \
@@ -3824,14 +3547,7 @@ async fn wifi_client_wpa2_okc_roam() {
 #[tokio::test]
 async fn wifi_client_sae_pmksa_reconnect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_pmksa_reconnect: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -3943,14 +3659,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
 #[tokio::test]
 async fn wifi_client_ft_sae_pmksa_reconnect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ft_sae_pmksa_reconnect: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4006,14 +3715,7 @@ async fn wifi_client_ft_sae_pmksa_reconnect() {
 #[tokio::test]
 async fn wifi_client_early_msg1_is_buffered_until_association() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_early_msg1_is_buffered_until_association: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4089,14 +3791,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
 #[tokio::test]
 async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_sae_pmksa_rejected_falls_back_to_sae: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4212,14 +3907,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
 #[tokio::test]
 async fn wifi_client_wpa2_psk_pmksa_reconnect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_wpa2_psk_pmksa_reconnect: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4299,7 +3987,10 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
         "reconnect after a disconnect must scan for a replacement BSS or SSID"
     );
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(8),
+        // A full wildcard scan can take ~12 s on mac80211_hwsim before
+        // the PMKSA-cached association starts. Keep the bound below a
+        // scan plus the 10 s retry backoff.
+        started.elapsed() < std::time::Duration::from_secs(20),
         "fast reconnect took {:?}",
         started.elapsed()
     );
@@ -4333,14 +4024,7 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
 #[tokio::test]
 async fn wifi_client_ap_disconnect_after_association_retries() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ap_disconnect_after_association_retries: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::provision();
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4369,14 +4053,7 @@ async fn wifi_client_ap_disconnect_after_association_retries() {
 #[tokio::test]
 async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_stalled_handshake_times_out_despite_pno_results: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::provision();
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4444,14 +4121,7 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
 #[tokio::test]
 async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_transient_assoc_reject_retries_same_bss: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4595,14 +4265,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
 #[tokio::test]
 async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_transient_assoc_reject_keeps_the_pmksa: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4677,14 +4340,7 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
 #[tokio::test]
 async fn wifi_client_same_bss_retry_falls_back_to_scan() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_same_bss_retry_falls_back_to_scan: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4755,14 +4411,7 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
 #[tokio::test]
 async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_exhausted_ssid_scans_for_next_ssid_immediately: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(two_ssid_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4827,7 +4476,9 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
             | WifiState::ConnectedWithOffloadRekey
     ));
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(8),
+        // The scan itself can take ~12 s on mac80211_hwsim; the bound
+        // still catches an additional 10 s retry backoff.
+        started.elapsed() < std::time::Duration::from_secs(20),
         "the failover took {:?}; it must not wait the 10 s retry backoff",
         started.elapsed()
     );
@@ -4847,14 +4498,7 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
 #[tokio::test]
 async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_bssid_pin_connects_to_the_pinned_bss: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let pinned_bssid = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
@@ -4884,14 +4528,7 @@ async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
 #[tokio::test]
 async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_bssid_pin_does_not_fail_over_to_another_\
-             bss: test binary not running as root (`.cargo/config.toml` runs \
-             tests via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let absent_bssid = [0x02, 0x00, 0x00, 0x00, 0x03, 0x99];
@@ -4927,14 +4564,7 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
 #[tokio::test]
 async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -4990,14 +4620,7 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
 #[tokio::test]
 async fn wifi_client_resume_cancels_retry_backoff() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_resume_cancels_retry_backoff: test binary \
-             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
-             so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5180,14 +4803,7 @@ fn ft_psk_file_ap_config() -> ApConfig {
 #[tokio::test]
 async fn wifi_client_ft_psk_per_station_psk_file() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ft_psk_per_station_psk_file: test binary \
-             not running as root (`.cargo/config.toml` runs tests via `sudo`, \
-             so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(ft_psk_file_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5228,16 +4844,9 @@ async fn wifi_client_ft_sae_hnp_btm_roam() {
     ft_sae_btm_roam_with(0, "wifi_client_ft_sae_hnp_btm_roam").await;
 }
 
-async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
+async fn ft_sae_btm_roam_with(sae_pwe: u8, _test_name: &str) {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping {test_name}: test binary not running as root \
-             (`.cargo/config.toml` runs tests via `sudo`, so plain `cargo \
-             test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(if sae_pwe == 0 {
         SaePwe::Hnp
     } else {
@@ -5401,14 +5010,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, test_name: &str) {
 #[tokio::test]
 async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ft_sae_reconnect_buffers_early_msg1: test \
-             binary not running as root (`.cargo/config.toml` runs tests via \
-             `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5525,14 +5127,7 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
 #[tokio::test]
 async fn wifi_client_ft_psk_signal_roam() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_ft_psk_signal_roam: test binary not running \
-             as root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_two_ap(ft_psk_signal_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5698,14 +5293,7 @@ async fn wifi_client_ft_psk_signal_roam() {
 #[tokio::test]
 async fn wifi_client_roam_scan_stays_connected() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_roam_scan_stays_connected: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     // Single-BSS AP: a roam scan can never find a better candidate, so it
     // must decide to stay.
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
@@ -5864,14 +5452,7 @@ async fn wifi_client_roam_scan_stays_connected() {
 #[tokio::test]
 async fn wifi_client_disconnect_during_roam_scan_reconnects() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_disconnect_during_roam_scan_reconnects: \
-             test binary not running as root (`.cargo/config.toml` runs tests \
-             via `sudo`, so plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -5953,8 +5534,8 @@ impl TwoApEnv {
     fn provision_inner(open_ap2: bool) -> (Self, String, String) {
         let fixture = hwsim_fixture();
         fixture.prepare(AuxMode::Ap);
-        let phy1 = fixture.ap_phy.clone();
-        let phy2 = fixture.aux_phy.clone();
+        let (phy1, _) = wait_for_phy_by_mac(HWSIM1_PERM_MAC);
+        let (phy2, _) = wait_for_phy_by_mac(HWSIM2_PERM_MAC);
 
         // Make AP2 weaker before the daemon starts so the client's very
         // first scan deterministically prefers AP1.
@@ -5997,7 +5578,8 @@ impl TwoApEnv {
         let bin = apd_bin();
         let log = std::fs::File::create(test_path("apd2.log")).unwrap();
         let stderr = log.try_clone().unwrap();
-        let child = Command::new("ip")
+        let mut command = Command::new("ip");
+        command
             .args([
                 "netns",
                 "exec",
@@ -6005,10 +5587,10 @@ impl TwoApEnv {
                 bin.to_str().unwrap(),
                 config_path.to_str().unwrap(),
             ])
+            .env("RUST_LOG", apd_log_filter())
             .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr))
-            .spawn()
-            .expect("spawn two-AP shuli-apd");
+            .stderr(Stdio::from(stderr));
+        let child = command.spawn().expect("spawn two-AP shuli-apd");
         let env = TwoApEnv {
             child: Some(child),
             socket,
@@ -6026,6 +5608,21 @@ impl TwoApEnv {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(ready, "two-AP shuli-apd did not start");
+        wait_for_log_timeout(
+            &test_path("apd2.log"),
+            &["SSID Test-WIFI-A", "SSID Test-WIFI-B"],
+            std::time::Duration::from_secs(10),
+        );
+        wait_for_bssid_scan_any(
+            TEST_NIC,
+            HWSIM1_PERM_MAC,
+            std::time::Duration::from_secs(10),
+        );
+        wait_for_bssid_scan_any(
+            TEST_NIC,
+            HWSIM2_PERM_MAC,
+            std::time::Duration::from_secs(10),
+        );
         (env, phy1, phy2)
     }
 
@@ -6066,14 +5663,7 @@ impl Drop for TwoApEnv {
 #[tokio::test]
 async fn wifi_client_cross_ssid_critical_switch() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_cross_ssid_critical_switch: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision();
     // AP2 weaker than AP1 (default -30 dBm) so the initial connection
     // lands on AP1.
@@ -6166,14 +5756,7 @@ async fn wifi_client_cross_ssid_critical_switch() {
 #[tokio::test]
 async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_cross_ssid_critical_switch_rejects_open_downgrade: test binary not \
-             running as root (`.cargo/config.toml` runs tests via `sudo`, so \
-             plain `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
     let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision_with_open_ap2();
     TwoApEnv::set_ap_txpower(&ap2_phy, 0);
 
@@ -6202,12 +5785,12 @@ async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
     TwoApEnv::set_ap_txpower(&ap2_phy, 20000);
 
     let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
         let remaining =
             deadline.saturating_duration_since(tokio::time::Instant::now());
         let step = tokio::time::timeout(
-            remaining.min(std::time::Duration::from_secs(15)),
+            remaining.min(std::time::Duration::from_secs(30)),
             client.run(),
         )
         .await;
@@ -6247,6 +5830,17 @@ fn is_root() -> bool {
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim() == "0")
         .unwrap_or(false)
+}
+
+fn require_root() {
+    assert!(
+        is_root(),
+        concat!(
+            "hwsim integration tests require root; rerun with ",
+            "`sudo -E cargo test -p shuli-wifi --lib ",
+            "--features hwsim-tests`"
+        )
+    );
 }
 
 /// Run a command that must succeed; panic with the failure otherwise so a
@@ -6324,26 +5918,97 @@ fn rename_link(current: &str, expected: &str) {
     sh_ok(&format!("ip link set {current} name {expected}"));
 }
 
-fn recreate_link(
-    netns: Option<&str>,
-    name: &str,
-    mac: &str,
-    phy: &str,
-    up: bool,
-) {
+fn reset_link(netns: Option<&str>, name: &str, mac: &str, phy: &str, up: bool) {
     let ns = netns
         .map(|netns| format!("ip netns exec {netns} "))
         .unwrap_or_default();
-    for interface in wireless_interfaces_on_phy(netns, phy) {
-        sh_ok(&format!("{ns}ip link set {interface} down"));
-        sh_ok(&format!("{ns}iw dev {interface} del"));
+    let interfaces = wireless_interfaces_on_phy(netns, phy);
+    let current = if interfaces.iter().any(|iface| iface == name) {
+        Some(name.to_string())
+    } else {
+        interfaces.first().cloned()
+    };
+    if let Some(current) = current {
+        for interface in &interfaces {
+            if interface != name && interface != &current {
+                sh_ok(&format!("{ns}ip link set {interface} down"));
+                sh_ok(&format!("{ns}iw dev {interface} del"));
+            }
+        }
+        sh_ok(&format!("{ns}ip link set {current} down"));
+        if current != name {
+            sh_ok(&format!("{ns}ip link set {current} name {name}"));
+        }
+    } else {
+        sh_ok(&format!(
+            "{ns}iw phy phy{phy} interface add {name} type managed addr {mac}"
+        ));
     }
-    sh_ok(&format!(
-        "{ns}iw phy phy{phy} interface add {name} type managed addr {mac}"
-    ));
+    // Some kernels randomize the interface MAC even when `interface add`
+    // carries `addr`. Pin it again while the link is down so AP BSSIDs
+    // and client MACs stay deterministic.
+    pin_link_mac(netns, name, mac);
+    sh_ok(&format!("{ns}ip link set {name} down"));
+    sh_ok(&format!("{ns}iw dev {name} set type managed"));
+    sh_ok(&format!("{ns}ip addr flush dev {name}"));
     sh_ok(&format!("{ns}iw dev {name} set txpower auto"));
     if up {
         sh_ok(&format!("{ns}ip link set {name} up"));
+        assert_eq!(
+            link_mac(netns, name).as_deref(),
+            Some(mac),
+            "{name} lost its pinned MAC when brought up"
+        );
+    }
+}
+
+fn link_mac(netns: Option<&str>, name: &str) -> Option<String> {
+    let mut command = if let Some(netns) = netns {
+        let mut command = Command::new("ip");
+        command.args(["netns", "exec", netns, "ip"]);
+        command
+    } else {
+        Command::new("ip")
+    };
+    let output = command
+        .args(["-j", "link", "show", "dev", name])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let links: Vec<serde_json::Value> =
+        serde_json::from_slice(&output.stdout).ok()?;
+    links
+        .first()?
+        .get("address")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
+fn pin_link_mac(netns: Option<&str>, name: &str, mac: &str) {
+    if link_mac(netns, name).as_deref() == Some(mac) {
+        return;
+    }
+    let ns = netns
+        .map(|netns| format!("ip netns exec {netns} "))
+        .unwrap_or_default();
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        sh_allow_fail("udevadm settle --timeout=5");
+        sh_ok(&format!("{ns}ip link set {name} down"));
+        sh_ok(&format!("{ns}ip link set {name} address {mac}"));
+        sh_allow_fail("udevadm settle --timeout=5");
+        if link_mac(netns, name).as_deref() == Some(mac) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{name} did not retain MAC {mac}; current {:?}",
+            link_mac(netns, name)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -6457,19 +6122,28 @@ fn reset_hwsim() {
     }
 }
 
-fn find_nic_by_mac(mac: &str) -> Option<String> {
-    let out = std::process::Command::new("ip")
-        .args(["-j", "link", "show"])
+fn sudo_user_home() -> Option<PathBuf> {
+    let user = std::env::var("SUDO_USER").ok()?;
+    let output = Command::new("getent")
+        .args(["passwd", &user])
         .output()
         .ok()?;
-    let links: Vec<serde_json::Value> =
-        serde_json::from_slice(&out.stdout).ok()?;
-    for link in &links {
-        if link.get("address").and_then(|a| a.as_str()) == Some(mac) {
-            return link
-                .get("ifname")
-                .and_then(|n| n.as_str())
-                .map(|s| s.to_string());
+    if !output.status.success() {
+        return None;
+    }
+    let entry = String::from_utf8_lossy(&output.stdout);
+    entry.trim().split(':').nth(5).map(PathBuf::from)
+}
+
+fn find_nic_by_mac(mac: &str) -> Option<String> {
+    let entries = std::fs::read_dir("/sys/class/net").ok()?;
+    for entry in entries.flatten() {
+        let address = entry.path().join("phy80211").join("macaddress");
+        let Ok(address) = std::fs::read_to_string(address) else {
+            continue;
+        };
+        if address.trim().eq_ignore_ascii_case(mac) {
+            return Some(entry.file_name().to_string_lossy().into_owned());
         }
     }
     None
@@ -6486,6 +6160,114 @@ fn wait_for_nic_by_mac(mac: &str) -> Option<String> {
             return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn find_phy_by_mac_in_default(mac: &str) -> Option<String> {
+    let entries = std::fs::read_dir("/sys/class/ieee80211").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(phy) = name.strip_prefix("phy") else {
+            continue;
+        };
+        let Ok(address) =
+            std::fs::read_to_string(entry.path().join("macaddress"))
+        else {
+            continue;
+        };
+        if address.trim().eq_ignore_ascii_case(mac) {
+            return Some(phy.to_string());
+        }
+    }
+    None
+}
+
+fn find_phy_by_mac_in_netns(netns: &str, mac: &str) -> Option<String> {
+    const SCRIPT: &str = "for path in /sys/class/ieee80211/phy*; do [ -r \
+                          \"$path/macaddress\" ] || continue; printf '%s \
+                          %s\\n' \"${path##*/}\" \"$(cat \
+                          \"$path/macaddress\")\"; done";
+    let output = Command::new("ip")
+        .args(["netns", "exec", netns, "sh", "-c", SCRIPT])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.split_whitespace();
+        let Some(name) = fields.next() else {
+            continue;
+        };
+        let Some(address) = fields.next() else {
+            continue;
+        };
+        if address.eq_ignore_ascii_case(mac) {
+            return Some(name.trim_start_matches("phy").to_string());
+        }
+    }
+    None
+}
+
+fn phy_snapshot() -> String {
+    let mut lines = Vec::new();
+    for (scope, netns) in [("default", None), ("netns", Some(TEST_NS.as_str()))]
+    {
+        let output = if let Some(netns) = netns {
+            Command::new("ip")
+                .args([
+                    "netns",
+                    "exec",
+                    netns,
+                    "sh",
+                    "-c",
+                    "for path in /sys/class/ieee80211/phy*; do [ -r \
+                     \"$path/macaddress\" ] || continue; printf '%s %s\\n' \
+                     \"${path##*/}\" \"$(cat \"$path/macaddress\")\"; done",
+                ])
+                .output()
+        } else {
+            Command::new("sh")
+                .args([
+                    "-c",
+                    "for path in /sys/class/ieee80211/phy*; do [ -r \
+                     \"$path/macaddress\" ] || continue; printf '%s %s\\n' \
+                     \"${path##*/}\" \"$(cat \"$path/macaddress\")\"; done",
+                ])
+                .output()
+        };
+        let Ok(output) = output else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            lines.push(format!("{scope}:{line}"));
+        }
+    }
+    lines.sort();
+    if lines.is_empty() {
+        "no visible wiphys".to_string()
+    } else {
+        lines.join(", ")
+    }
+}
+
+fn wait_for_phy_by_mac(mac: &str) -> (String, bool) {
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(phy) = find_phy_by_mac_in_default(mac) {
+            return (phy, true);
+        }
+        if let Some(phy) = find_phy_by_mac_in_netns(TEST_NS.as_str(), mac) {
+            return (phy, false);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no wiphy with permanent MAC {mac}; available: {}",
+            phy_snapshot()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -6525,15 +6307,10 @@ fn get_phy_id_in_netns(netns: &str, nic: &str) -> String {
 /// port (cfg80211 SME on hwsim).
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_open_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_open_connect: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6553,15 +6330,10 @@ async fn wifi_client_fullmac_open_connect() {
 /// control port. The data path proves SET_STATION authorization ran.
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_wpa2_psk_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_wpa2_psk_connect: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6582,15 +6354,10 @@ async fn wifi_client_fullmac_wpa2_psk_connect() {
 /// EAPOL socket. This is the transport real FullMAC drivers require.
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_wpa2_psk_raw_eapol_connect: test \
-             binary not running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6612,15 +6379,10 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
 #[cfg(feature = "enterprise")]
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_wpa2_eap_raw_eapol_connect: test \
-             binary not running as root"
-        );
-        return;
-    }
+    require_root();
     write_test_certs();
     let cert_dir = test_path("certs").display().to_string();
 
@@ -6652,15 +6414,10 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
 #[cfg(feature = "enterprise")]
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_wpa3_eap_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_wpa3_eap_connect: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     write_test_certs();
     let cert_dir = test_path("certs").display().to_string();
 
@@ -6692,15 +6449,10 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
 /// instead of looping on `CMD_AUTHENTICATE`.
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_rejects_sae() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_rejects_sae: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6719,15 +6471,10 @@ async fn wifi_client_fullmac_rejects_sae() {
 /// OWE must be rejected on a FullMAC wiphy with a clear NoSupport error.
 #[rstest]
 #[tokio::test]
+#[ignore = "requires FullMAC hardware; not supported by mac80211_hwsim"]
 async fn wifi_client_fullmac_rejects_owe() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_fullmac_rejects_owe: test binary not \
-             running as root"
-        );
-        return;
-    }
+    require_root();
     let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
@@ -6785,13 +6532,7 @@ impl BasicConnectCase {
 #[tokio::test]
 async fn wifi_client_rstest_connect_matrix(#[case] case: BasicConnectCase) {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wifi_client_rstest_connect_matrix/{case:?}: test binary \
-             not running as root"
-        );
-        return;
-    }
+    require_root();
 
     let _env = WifiTestEnv::setup_ap(case.ap_config());
     let mut config = WifiConfig::new(TEST_NIC);

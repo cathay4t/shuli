@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .capabilities import require_tools
 from .hwsim import (
     AP_NIC,
     TEST_NET_NS,
@@ -125,11 +126,8 @@ class HostapdBackend(ApBackend):
     name = "hostapd"
 
     def start(self) -> None:
+        require_tools("hostapd")
         executable = shutil.which("hostapd")
-        if not executable:
-            import pytest
-
-            pytest.skip("hostapd is not installed")
         out = ensure_run_dir()
         self.config_path = out / f"{self.scenario.key}-hostapd.conf"
         self.log_path = out / f"{self.scenario.key}-hostapd.log"

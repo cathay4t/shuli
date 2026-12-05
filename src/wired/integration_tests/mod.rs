@@ -48,6 +48,17 @@ fn is_root() -> bool {
         .unwrap_or(false)
 }
 
+fn require_root() {
+    assert!(
+        is_root(),
+        concat!(
+            "wired integration tests require root; rerun with ",
+            "`sudo -E cargo test -p shuli-wired --lib ",
+            "--features wired-integration-tests`"
+        )
+    );
+}
+
 fn sh_ok(cmd: &str) {
     let out = std::process::Command::new("bash")
         .arg("-c")
@@ -247,14 +258,7 @@ fn write_test_certs() {
 #[tokio::test]
 async fn wired_8021x_eap_tls_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wired_8021x_eap_tls_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
 
     write_test_certs();
     let _env = WiredVethEnv::setup();
@@ -307,14 +311,7 @@ async fn wired_8021x_eap_tls_connect() {
 #[tokio::test]
 async fn wired_macsec_mka_connect() {
     init_logger();
-    if !is_root() {
-        eprintln!(
-            "skipping wired_macsec_mka_connect: test binary not running as \
-             root (`.cargo/config.toml` runs tests via `sudo`, so plain \
-             `cargo test` is root)"
-        );
-        return;
-    }
+    require_root();
 
     let _env = WiredVethEnv::setup_named("mka0", "mka1");
     sh_allow_fail("ip link del macsec-a");

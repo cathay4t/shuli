@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import pathlib
+import shutil
 import subprocess
 
 import pytest
 
+from .testlib.capabilities import (
+    require_file,
+    require_hwsim,
+    require_tools,
+)
 from .testlib.cmdlib import exec_cmd
-from .testlib.env import has_kernel_module, run_path
+from .testlib.env import run_path
 from .testlib.retry import retry_till_true_or_timeout
+from .testlib.hwsim import binary
 from .testlib.wifi import (
     AP_IP,
     AP_NIC,
@@ -18,29 +24,22 @@ from .testlib.wifi import (
     TEST_NET_NS,
     TEST_NIC,
     TIMEOUT_SECS_SIM_WIFI_NICS,
-    get_nic_name_by_perm_mac,
+    prepare_hwsim_nic,
     get_wifi_phy_name,
     has_sim_wifi_nics,
     unload_wifi_sim_kernel_module,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.geteuid() != 0,
-    reason="root required (mac80211_hwsim, netns and hostapd)",
-)
 
 OWE_SSID = "Test-WIFI-OWE"
 STA_IP = f"{IPV4_BLOCK}.10"
 
-# The distro hostapd may lack OWE support; use a locally built one
-# if available (e.g. from /home/fge/Public_Sources/hostap).
-HOSTAPD_OWE_BIN = "/home/fge/Public_Sources/hostap/hostapd/hostapd"
 HOSTAPD_OWE_CONF_PATH = run_path("hostapd-owe.conf")
 HOSTAPD_OWE_PID_PATH = run_path("hostapd-owe.pid")
 
-SHULI_BIN = (
-    f"{pathlib.Path(__file__).parent.parent.resolve()}/target/debug/shulid"
-)
+require_hwsim()
+require_tools("hostapd")
+
 SHULI_OWE_CONFIG = run_path("owe-config.yml")
 SHULI_OWE_LOG = run_path("owe-shulid.log")
 CONNECT_TIMEOUT = 15
@@ -65,22 +64,18 @@ def hostapd_owe_is_up():
     return OWE_SSID in output
 
 
-def _find_hostapd_owe():
-    """Return the path to an OWE-capable hostapd, or None."""
-    if os.path.isfile(HOSTAPD_OWE_BIN):
-        return HOSTAPD_OWE_BIN
-    # Fall back to system hostapd (may not support OWE).
-    rc, _, _ = exec_cmd("which hostapd".split(), check=False)
-    if rc == 0:
-        return "hostapd"
-    return None
+def _hostapd_owe_bin():
+    """Return the configured or system hostapd binary."""
+    configured = os.environ.get("HOSTAPD_OWE_BIN")
+    if configured:
+        require_file(configured, f"HOSTAPD_OWE_BIN={configured} is missing")
+        return configured
+    return shutil.which("hostapd")
 
 
 @pytest.fixture(scope="module")
 def wifi_env_owe():
-    hostapd_bin = _find_hostapd_owe()
-    if not hostapd_bin:
-        pytest.skip("no OWE-capable hostapd found")
+    hostapd_bin = _hostapd_owe_bin()
 
     exec_cmd("modprobe -r mac80211_hwsim".split(), check=False)
     exec_cmd(f"ip netns del {TEST_NET_NS}".split(), check=False)
@@ -91,13 +86,8 @@ def wifi_env_owe():
         TIMEOUT_SECS_SIM_WIFI_NICS, has_sim_wifi_nics
     )
 
-    nic0 = get_nic_name_by_perm_mac(HWSIM0_PERM_MAC)
-    nic1 = get_nic_name_by_perm_mac(HWSIM1_PERM_MAC)
-    assert nic0 and nic1
-    if nic0 != TEST_NIC:
-        exec_cmd(f"ip link set {nic0} name {TEST_NIC}".split())
-    if nic1 != AP_NIC:
-        exec_cmd(f"ip link set {nic1} name {AP_NIC}".split())
+    prepare_hwsim_nic(HWSIM0_PERM_MAC, TEST_NIC)
+    prepare_hwsim_nic(HWSIM1_PERM_MAC, AP_NIC)
 
     phy_id = get_wifi_phy_name(AP_NIC)
     exec_cmd(f"iw phy#{phy_id} set netns name {TEST_NET_NS}".split())
@@ -134,8 +124,7 @@ def wifi_env_owe():
 
 @pytest.fixture(scope="module")
 def shulid_owe_connection(wifi_env_owe):
-    if not os.path.isfile(SHULI_BIN):
-        pytest.skip(f"{SHULI_BIN} not found, build it first (cargo build)")
+    shuli_bin = str(binary("shulid", "shulid"))
 
     with open(SHULI_OWE_CONFIG, "w") as fd:
         fd.write(f"""---
@@ -147,7 +136,7 @@ wifis:
 
     log_f = open(SHULI_OWE_LOG, "w")
     daemon_proc = subprocess.Popen(
-        [SHULI_BIN, SHULI_OWE_CONFIG],
+        [shuli_bin, SHULI_OWE_CONFIG],
         stdout=log_f,
         stderr=subprocess.STDOUT,
         env={**os.environ, "RUST_LOG": "info"},
@@ -161,7 +150,7 @@ wifis:
         if daemon_proc.poll() is not None:
             print(f"shulid exited early with rc={daemon_proc.returncode}")
         raise
-    yield
+    yield daemon_proc
     daemon_proc.terminate()
     try:
         daemon_proc.wait(timeout=5)
@@ -195,15 +184,12 @@ def _add_sta_ip():
         assert f"{STA_IP}/24" in out
 
 
-@pytest.mark.skipif(
-    not has_kernel_module("mac80211_hwsim"),
-    reason="Does not have 'mac80211_hwsim' kernel module",
-)
 class TestOweWifi:
     def test_shulid_establishes_owe_connection(
         self, shulid_owe_connection
     ):
-        pass
+        assert shulid_owe_connection.poll() is None
+        assert "connection established" in _read_log()
 
     def test_owe_data_path(self, shulid_owe_connection):
         exec_cmd(f"ip link set {TEST_NIC} up".split())
