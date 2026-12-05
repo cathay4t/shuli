@@ -94,6 +94,16 @@ pub(crate) struct PskAuth {
     pub(crate) rsne: Vec<u8>,
     pub(crate) rsnxe: Vec<u8>,
     pub(crate) ft_pmk_r1: Option<PmkR1>,
+    pub(crate) pairwise_key_len: u16,
+}
+
+fn cipher_key_len(cipher: Cipher) -> u16 {
+    match cipher {
+        Cipher::Ccmp128 => 16,
+        Cipher::Tkip => 32,
+        Cipher::BipCmac128 => 16,
+        Cipher::BipGmac256 => 32,
+    }
 }
 
 /// Derive the WPA2-PSK PMK from the configured passphrase, or decode
@@ -239,6 +249,7 @@ impl PskAuth {
             rsne: super::ies::rsne(bss).unwrap_or_default(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
+            pairwise_key_len: cipher_key_len(security.pairwise_cipher),
         })
     }
 
@@ -264,6 +275,7 @@ impl PskAuth {
             rsne: super::ies::rsne(bss).unwrap_or_default(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
+            pairwise_key_len: cipher_key_len(security.pairwise_cipher),
         }
     }
 
@@ -289,6 +301,7 @@ impl PskAuth {
             rsne: super::ies::rsne(bss).unwrap_or_default(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
+            pairwise_key_len: cipher_key_len(security.pairwise_cipher),
         })
     }
 
@@ -313,6 +326,7 @@ impl PskAuth {
             rsne: super::ies::rsne(bss).unwrap_or_default(),
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: Some(pmk_r1),
+            pairwise_key_len: cipher_key_len(security.pairwise_cipher),
         }
     }
 }
@@ -350,7 +364,7 @@ impl StaHandshake {
         getrandom::fill(&mut anonce).expect("RNG");
         let msg1 = Ieee80211EapolKeyFrame::build(
             KEY_INFO_PAIRWISE | KEY_INFO_ACK | auth.desc_version,
-            0,
+            auth.pairwise_key_len,
             replay,
             &anonce,
             &[0u8; 16],
@@ -483,6 +497,19 @@ fn transition_disable_kde(bitmap: u8) -> Vec<u8> {
     out
 }
 
+fn pad_key_data(mut plain: Vec<u8>) -> Vec<u8> {
+    if !plain.len().is_multiple_of(8) {
+        // IEEE 802.11-2020 hostapd-compatible padding: a single 0xdd
+        // end-of-IE marker followed by zero bytes.  Repeating 0xdd would
+        // be parsed as an element with length 0xdd by wpa_supplicant.
+        plain.push(0xdd);
+        while !plain.len().is_multiple_of(8) {
+            plain.push(0);
+        }
+    }
+    plain
+}
+
 fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
     let mut plain = auth.rsne.clone();
     plain.extend_from_slice(&auth.rsnxe);
@@ -499,10 +526,7 @@ fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
     if auth.extended_key_id {
         plain.extend_from_slice(&key_id_kde(0));
     }
-    while !plain.len().is_multiple_of(8) {
-        plain.push(0xdd);
-    }
-    plain
+    pad_key_data(plain)
 }
 
 fn group_key_data(auth: &PskAuth) -> Vec<u8> {
@@ -513,10 +537,7 @@ fn group_key_data(auth: &PskAuth) -> Vec<u8> {
             auth.group.igtk_index,
         ));
     }
-    while !plain.len().is_multiple_of(8) {
-        plain.push(0xdd);
-    }
-    plain
+    pad_key_data(plain)
 }
 
 fn ptk_parts(ptk: &[u8]) -> Result<([u8; KCK_LEN], [u8; KEK_LEN]), WifiError> {
@@ -682,7 +703,7 @@ pub(crate) fn process_msg2(
         | auth.desc_version;
     let mut msg3 = Ieee80211EapolKeyFrame::build(
         key_info,
-        0,
+        auth.pairwise_key_len,
         state.replay,
         &state.anonce,
         &[0u8; 16],

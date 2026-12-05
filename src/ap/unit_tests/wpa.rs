@@ -111,3 +111,67 @@ fn per_station_psk_file_rejects_attributes_and_duplicates() {
     assert!(PskFile::load(&path, "Test").is_err());
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn eapol_key_data_padding_matches_hostapd() {
+    let padded = pad_key_data(vec![0u8; 5]);
+    assert_eq!(padded.len(), 8);
+    assert_eq!(&padded[5..], &[0xdd, 0, 0]);
+
+    let exact = pad_key_data(vec![0u8; 8]);
+    assert_eq!(exact, vec![0u8; 8]);
+}
+
+#[test]
+fn pairwise_messages_advertise_the_ccmp_key_length() {
+    let mut bss = BssConfig::new("Test-Key-Length");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        ..Default::default()
+    };
+    let group = GroupKeys::new(&bss.security);
+    let auth = PskAuth::from_bss(&bss, group).unwrap();
+    assert_eq!(auth.pairwise_key_len, 16);
+
+    let mut state =
+        StaHandshake::new(&auth, [0x02, 0, 0, 0, 1, 0], [0x02, 0, 0, 0, 0, 0])
+            .unwrap();
+    assert_eq!(u16::from_be_bytes([state.msg1[7], state.msg1[8]]), 16);
+
+    let snonce = [0x55u8; 32];
+    let ptk = derive_ptk(
+        &auth.pmk,
+        None,
+        [0x02, 0, 0, 0, 1, 0],
+        [0x02, 0, 0, 0, 0, 0],
+        &state.anonce,
+        &snonce,
+        auth.mic_alg,
+    );
+    let mut msg2 = Ieee80211EapolKeyFrame::build_message_2(
+        &snonce,
+        state.replay,
+        &auth.rsne,
+        auth.desc_version,
+    );
+    let mut kck = [0u8; KCK_LEN];
+    kck.copy_from_slice(&ptk[..KCK_LEN]);
+    let mic = compute_mic(
+        auth.mic_alg,
+        &kck,
+        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&msg2),
+    )
+    .unwrap();
+    Ieee80211EapolKeyFrame::set_mic(&mut msg2, &mic);
+    let msg2 = Ieee80211EapolKeyFrame::parse(&msg2).unwrap();
+    let msg3 = process_msg2(
+        &auth,
+        &mut state,
+        [0x02, 0, 0, 0, 1, 0],
+        [0x02, 0, 0, 0, 0, 0],
+        &msg2,
+    )
+    .unwrap();
+    assert_eq!(u16::from_be_bytes([msg3[7], msg3[8]]), 16);
+}
