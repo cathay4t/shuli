@@ -710,6 +710,14 @@ fn ht40_ap_config() -> ApConfig {
     config
 }
 
+fn ht20_ap_config() -> ApConfig {
+    let mut config = ht40_ap_config();
+    config.radios[0].bss[0].ssid = "Test-WIFI-HT20".to_string();
+    config.radios[0].channel_width = ChannelWidth::Mhz20;
+    config.radios[0].secondary_channel = None;
+    config
+}
+
 fn vht80_ap_config() -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-VHT80");
     let radio = &mut config.radios[0];
@@ -732,6 +740,15 @@ fn he80_ap_config() -> ApConfig {
     config.radios[0].bss[0].ssid = "Test-WIFI-HE80".to_string();
     config.radios[0].ieee80211ax = true;
     config.radios[0].require_he = true;
+    config
+}
+
+fn he40_ap_config() -> ApConfig {
+    let mut config = he80_ap_config();
+    config.radios[0].bss[0].ssid = "Test-WIFI-HE40".to_string();
+    config.radios[0].channel_width = ChannelWidth::Mhz40;
+    config.radios[0].secondary_channel = Some(1);
+    config.radios[0].center_channel = None;
     config
 }
 
@@ -855,6 +872,36 @@ fn pmf_psk_ap_config() -> ApConfig {
     )
 }
 
+fn pmf_required_psk_ap_config() -> ApConfig {
+    psk_ap_config(
+        "Test-WIFI-PSK-PMF-REQUIRED",
+        "12345678",
+        SecurityMode::Wpa2Psk,
+        Pmf::Required,
+        false,
+        false,
+    )
+}
+
+fn hidden_psk_ap_config(mode: u8) -> ApConfig {
+    let ssid = format!("Test-WIFI-Hidden-{mode}");
+    let mut config = psk_ap_config(
+        &ssid,
+        "12345678",
+        SecurityMode::Wpa2Psk,
+        Pmf::Optional,
+        false,
+        false,
+    );
+    config.radios[0].bss[0].hidden = true;
+    config.radios[0].bss[0].ignore_broadcast_ssid = match mode {
+        1 => IgnoreBroadcastSsid::ZeroLength,
+        2 => IgnoreBroadcastSsid::ZeroContents,
+        _ => panic!("unsupported hidden SSID mode {mode}"),
+    };
+    config
+}
+
 fn sha256_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK-SHA256",
@@ -933,6 +980,12 @@ fn sae_security() -> SecurityConfig {
 
 fn sae_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI", sae_security())
+}
+
+fn sae_h2e_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.sae_pwe = SaePwe::H2e;
+    security_ap_config("Test-WIFI-SAE-H2E", security)
 }
 
 fn pmksa_lifetime_ap_config(lifetime: u32) -> ApConfig {
@@ -1501,6 +1554,47 @@ async fn wifi_client_open_connect() {
 
 #[rstest]
 #[tokio::test]
+async fn wifi_client_ht20_connect() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(ht20_ap_config());
+    let ap_info = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            TEST_NS.as_str(),
+            "iw",
+            "dev",
+            AP_NIC,
+            "info",
+        ])
+        .output()
+        .expect("iw AP info");
+    let ap_info = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ap_info.stdout),
+        String::from_utf8_lossy(&ap_info.stderr)
+    );
+    assert!(
+        ap_info.contains("width: 20 MHz"),
+        "the AP did not start on a 20 MHz channel:\n{ap_info}"
+    );
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-HT20", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    ping_ap_via(TEST_NIC);
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("connected BSS metadata");
+    assert!(info.ht, "the scan result did not advertise HT");
+    assert_eq!(info.channel_width_mhz, 20);
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[tokio::test]
 async fn wifi_client_ht40_connect() {
     init_logger();
     require_root();
@@ -1634,6 +1728,60 @@ async fn wifi_client_he80_connect() {
     assert!(
         output.contains("width: 80 MHz"),
         "the station did not negotiate HE80:\n{output}"
+    );
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn wifi_client_he40_connect() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(he40_ap_config());
+    let ap_info = Command::new("ip")
+        .args([
+            "netns",
+            "exec",
+            TEST_NS.as_str(),
+            "iw",
+            "dev",
+            AP_NIC,
+            "info",
+        ])
+        .output()
+        .expect("iw AP info");
+    let ap_info = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ap_info.stdout),
+        String::from_utf8_lossy(&ap_info.stderr)
+    );
+    assert!(
+        ap_info.contains("width: 40 MHz"),
+        "the AP did not start on a 40 MHz HE channel:\n{ap_info}"
+    );
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-HE40", None);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    run_until_connected(&mut client, 20).await.expect("connect");
+    ping_ap_via(TEST_NIC);
+    let info = client
+        .current_bss_info(TEST_NIC)
+        .expect("connected BSS metadata");
+    assert!(info.ht && info.vht && info.he);
+    assert_eq!(info.channel_width_mhz, 40);
+    let output = Command::new("iw")
+        .args(["dev", TEST_NIC, "info"])
+        .output()
+        .expect("iw dev info");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.contains("width: 40 MHz"),
+        "the station did not negotiate HE40:\n{output}"
     );
     shutdown_client(&mut client).await;
 }
@@ -1840,6 +1988,38 @@ async fn wifi_client_ap_base_compatibility() {
     assert_eq!(info.country_code, Some(*b"CN"));
     ping_ap_via(TEST_NIC);
     shutdown_client(&mut client).await;
+}
+
+async fn hidden_mode_connect(mode: u8) {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(hidden_psk_ap_config(mode));
+
+    let ssid = format!("Test-WIFI-Hidden-{mode}");
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network(&ssid, Some("12345678"));
+    config.networks[0].hidden = true;
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn wifi_client_hidden_ssid_mode1_connect() {
+    hidden_mode_connect(1).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn wifi_client_hidden_ssid_mode2_connect() {
+    hidden_mode_connect(2).await;
 }
 
 #[rstest]
@@ -2383,6 +2563,26 @@ async fn wifi_client_sae_connect() {
 
 #[rstest]
 #[tokio::test]
+async fn wifi_client_sae_h2e_connect() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(sae_h2e_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-SAE-H2E", Some("12345678"));
+    config.networks[0].sae_pwe = crate::SaePwe::H2E;
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[tokio::test]
 async fn wifi_client_sae_group_configuration() {
     init_logger();
     require_root();
@@ -2855,6 +3055,28 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
+    shutdown_client(&mut client).await;
+}
+
+/// WPA2-PSK with required PMF (MFPR). The connection must install the
+/// IGTK and only complete through `PORT_AUTHORIZED`.
+#[rstest]
+#[tokio::test]
+async fn wifi_client_wpa2_psk_pmf_required_connect() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(pmf_required_psk_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-PSK-PMF-REQUIRED", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
     shutdown_client(&mut client).await;
 }
 
