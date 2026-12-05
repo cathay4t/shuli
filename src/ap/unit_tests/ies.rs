@@ -404,3 +404,48 @@ fn association_response_puts_security_between_rm_and_extensions() {
         ]
     );
 }
+
+#[test]
+fn generated_rsne_builders_parse_for_every_security_mode() {
+    use wl_nl80211::Ieee80211ElementRsn;
+
+    use crate::config::SecurityConfig;
+
+    for mode in [
+        SecurityMode::Wpa2Psk,
+        SecurityMode::Wpa2PskSha256,
+        SecurityMode::Sae,
+        SecurityMode::Owe,
+        SecurityMode::Wpa2Eap,
+        SecurityMode::Wpa3Eap,
+        SecurityMode::FtPsk,
+        SecurityMode::FtSae,
+    ] {
+        for pmf in [Pmf::Disabled, Pmf::Optional, Pmf::Required] {
+            for group_mgmt_cipher in [Cipher::BipCmac128, Cipher::BipGmac256] {
+                let mut bss = BssConfig::new("generated-rsne");
+                bss.security = SecurityConfig {
+                    mode,
+                    pmf,
+                    group_mgmt_cipher,
+                    ..SecurityConfig::default()
+                };
+                let rsne = rsne(&bss).expect("secured mode builds an RSNE");
+                assert_eq!(rsne[0], EID_RSN);
+                assert_eq!(usize::from(rsne[1]) + 2, rsne.len());
+                let parsed = Ieee80211ElementRsn::parse(&rsne[2..])
+                    .expect("generated RSNE parses");
+                assert_eq!(parsed.version, 1);
+                assert!(!parsed.pairwise_ciphers.is_empty());
+                assert!(!parsed.akm_suites.is_empty());
+                let pmf_required = pmf != Pmf::Disabled
+                    || matches!(mode, SecurityMode::Sae | SecurityMode::Owe);
+                assert_eq!(
+                    parsed.group_mgmt_cipher.is_some(),
+                    pmf_required,
+                    "{mode:?} {pmf:?}"
+                );
+            }
+        }
+    }
+}

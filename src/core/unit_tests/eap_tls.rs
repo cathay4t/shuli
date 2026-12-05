@@ -548,3 +548,22 @@ fn test_large_tls_message_is_read_incrementally() {
     parse_tls_message(&response).expect("parse response");
     assert!(client.msk().is_some(), "handshake stays complete");
 }
+
+#[test]
+fn generated_tls_messages_preserve_the_full_payload() {
+    let mut state = 0x1234_5678_9abc_def0u64;
+    for length in 1..=512usize {
+        let data: Vec<u8> = (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+        let message = build_tls_message(&data);
+        let (flags, parsed) = parse_tls_message(&message).unwrap();
+        assert_ne!(flags & EAP_TLS_FLAG_L, 0);
+        assert_eq!(parsed, data, "length {length}");
+    }
+}

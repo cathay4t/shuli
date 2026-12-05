@@ -943,3 +943,95 @@ fn malformed_parameter_sets_are_rejected() {
     frame.extend_from_slice(&icv);
     assert!(MkaPdu::parse(&frame, &da, &sa, &ick).is_err());
 }
+
+fn generated_u64(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+fn generated_bytes(state: &mut u64, length: usize) -> Vec<u8> {
+    (0..length).map(|_| generated_u64(state) as u8).collect()
+}
+
+#[test]
+fn generated_mka_pdus_round_trip_through_eapol_icv() {
+    let ick = [0x5a; 16];
+    let mut state = 0xa11c_e5a5_1234_5678;
+    for _ in 0..256 {
+        let ckn_len = 1 + (generated_u64(&mut state) % 32) as usize;
+        let live_count = (generated_u64(&mut state) % 5) as usize;
+        let potential_count = (generated_u64(&mut state) % 4) as usize;
+        let live_peers = (0..live_count)
+            .map(|_| PeerId {
+                mi: generated_bytes(&mut state, MI_LEN).try_into().unwrap(),
+                mn: generated_u64(&mut state) as u32,
+            })
+            .collect();
+        let potential_peers = (0..potential_count)
+            .map(|_| PeerId {
+                mi: generated_bytes(&mut state, MI_LEN).try_into().unwrap(),
+                mn: generated_u64(&mut state) as u32,
+            })
+            .collect();
+        let sak_use = (generated_u64(&mut state) & 1 != 0).then(|| SakUse {
+            latest_an: (generated_u64(&mut state) % 4) as u8,
+            latest_tx: generated_u64(&mut state) & 1 != 0,
+            latest_rx: generated_u64(&mut state) & 1 != 0,
+            old_an: (generated_u64(&mut state) % 4) as u8,
+            old_tx: generated_u64(&mut state) & 1 != 0,
+            old_rx: generated_u64(&mut state) & 1 != 0,
+            plain_tx: generated_u64(&mut state) & 1 != 0,
+            plain_rx: generated_u64(&mut state) & 1 != 0,
+            delay_protect: generated_u64(&mut state) & 1 != 0,
+            latest_ki: KeyId {
+                mi: generated_bytes(&mut state, MI_LEN).try_into().unwrap(),
+                kn: generated_u64(&mut state) as u32,
+            },
+            latest_llpn: generated_u64(&mut state) as u32,
+            old_ki: KeyId {
+                mi: generated_bytes(&mut state, MI_LEN).try_into().unwrap(),
+                kn: generated_u64(&mut state) as u32,
+            },
+            old_llpn: generated_u64(&mut state) as u32,
+        });
+        let dist_sak = (generated_u64(&mut state) & 1 != 0).then(|| DistSak {
+            an: (generated_u64(&mut state) % 4) as u8,
+            confidentiality_offset: (generated_u64(&mut state) % 3) as u8,
+            kn: generated_u64(&mut state) as u32,
+            cipher_suite: None,
+            wrapped_sak: generated_bytes(&mut state, 16),
+        });
+        let pdu = MkaPdu {
+            basic: MkaBasic {
+                version: 3,
+                priority: generated_u64(&mut state) as u8,
+                key_server: generated_u64(&mut state) & 1 != 0,
+                macsec_desired: generated_u64(&mut state) & 1 != 0,
+                macsec_capability: (generated_u64(&mut state) % 3) as u8,
+                sci: generated_bytes(&mut state, 8).try_into().unwrap(),
+                mi: generated_bytes(&mut state, MI_LEN).try_into().unwrap(),
+                mn: generated_u64(&mut state) as u32,
+                algo_agility: ALGO_AGILITY,
+                ckn: generated_bytes(&mut state, ckn_len),
+            },
+            live_peers,
+            potential_peers,
+            sak_use,
+            dist_sak,
+        };
+        let eapol = pdu
+            .build_eapol(&PAE_GROUP_ADDR, &[0x02, 0, 0, 0, 0, 1], &ick)
+            .expect("build generated MKPDU");
+        let parsed = MkaPdu::parse(
+            &eapol,
+            &PAE_GROUP_ADDR,
+            &[0x02, 0, 0, 0, 0, 1],
+            &ick,
+        )
+        .expect("parse generated MKPDU")
+        .expect("MKA packet type");
+        assert_eq!(parsed, pdu);
+    }
+}
