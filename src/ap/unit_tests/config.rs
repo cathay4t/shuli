@@ -774,3 +774,28 @@ fn mac_acl_policy_and_files_deserialize() {
             .is_err()
     );
 }
+
+#[test]
+fn group_mgmt_cipher_defaults_to_bip_cmac_128() {
+    let security = SecurityConfig::default();
+    assert_eq!(security.group_mgmt_cipher, Cipher::BipCmac128);
+
+    let config: ApConfig = rmsd_yaml::from_str(
+        "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
+    )
+    .unwrap();
+    assert_eq!(
+        config.radios[0].bss[0].security.group_mgmt_cipher,
+        Cipher::BipCmac128
+    );
+}
+
+#[test]
+fn group_mgmt_cipher_rejects_non_bip_values() {
+    let mut config: ApConfig = rmsd_yaml::from_str(
+        "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
+    )
+    .unwrap();
+    config.radios[0].bss[0].security.group_mgmt_cipher = Cipher::Ccmp128;
+    assert!(config.validate().is_err());
+}

@@ -632,7 +632,7 @@ pub struct SecurityConfig {
     pub pairwise_cipher: Cipher,
     #[serde(default)]
     pub group_cipher: Cipher,
-    #[serde(default)]
+    #[serde(default = "default_group_mgmt_cipher")]
     pub group_mgmt_cipher: Cipher,
     /// Transition Disable KDE bitmap, e.g. `0x08`.
     #[serde(default)]
@@ -668,7 +668,7 @@ impl Default for SecurityConfig {
             pmf: Pmf::default(),
             pairwise_cipher: Cipher::default(),
             group_cipher: Cipher::default(),
-            group_mgmt_cipher: Cipher::default(),
+            group_mgmt_cipher: default_group_mgmt_cipher(),
             transition_disable: None,
             extended_key_id: false,
             anti_clogging_threshold: None,
@@ -1090,6 +1090,18 @@ impl ApConfig {
                         ),
                     ));
                 }
+                if !matches!(
+                    bss.security.group_mgmt_cipher,
+                    Cipher::BipCmac128 | Cipher::BipGmac256
+                ) {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} has invalid group_mgmt_cipher {:?}",
+                            bss.ssid, bss.security.group_mgmt_cipher
+                        ),
+                    ));
+                }
                 if bss.max_num_sta > 2007 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -1186,6 +1198,10 @@ fn default_wpa_group_rekey() -> u32 {
 
 fn default_sae_groups() -> Vec<u16> {
     SUPPORTED_SAE_GROUPS.to_vec()
+}
+
+fn default_group_mgmt_cipher() -> Cipher {
+    Cipher::BipCmac128
 }
 
 fn serialize_opt_mac<S>(

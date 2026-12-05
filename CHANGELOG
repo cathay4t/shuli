@@ -37,6 +37,10 @@
    SAE, OWE and FT remain SoftMAC-only.
 
 ### Bug fixes
+ - `shuli-ap` now emits the pairwise cipher key length in EAPOL-Key
+   messages 1 and 3, advertises BIP-CMAC-128 as the default management
+   group cipher, and uses hostapd-compatible EAPOL key-data padding.
+   These fix WPA2 and SAE interoperation with wpa_supplicant.
  - WiFi PMKSA cache entries are now bound to the AKM that derived them,
    keep their original expiry when reused, and are no longer offered
    for new associations once the 70% reauthentication threshold passed
