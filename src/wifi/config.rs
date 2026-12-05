@@ -96,7 +96,7 @@ impl KnownBss {
 /// selection prefer the strongest visible BSS the client already knows
 /// over a non-hinted BSS of the same SSID.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(default, rename_all = "kebab-case")]
 #[non_exhaustive]
 pub struct NetworkConfigHints {
     /// Frequencies (MHz) where the API user expects this network's APs.

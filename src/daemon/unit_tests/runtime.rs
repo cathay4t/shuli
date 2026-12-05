@@ -23,6 +23,7 @@ fn entry(ssid: &str) -> WifiEntry {
         ssid: ssid.to_string(),
         password: None,
         bssid: None,
+        hints: Default::default(),
         hidden: false,
         prefered: false,
         roaming: true,

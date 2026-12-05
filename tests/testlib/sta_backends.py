@@ -95,6 +95,12 @@ class ShulidBackend(StaBackend):
             else ""
         )
         eap = ""
+        hints = ""
+        if scenario.frequency_mhz is not None:
+            hints = (
+                "    hints:\n"
+                f"      frequencies-mhz: [{scenario.frequency_mhz}]\n"
+            )
         if scenario.is_enterprise:
             creds = eap_credentials()
             eap = f"""    eap:
@@ -109,7 +115,7 @@ version: 1
 wifis:
   - ssid: {scenario.ssid}
     interface: {TEST_NIC}
-{password}{hidden}{sae_pwe}{eap}"""
+{password}{hidden}{sae_pwe}{hints}{eap}"""
 
     def wait_connected(self, timeout: float = 20.0, *, since: int = 0) -> None:
         ok = wait_for(
@@ -227,12 +233,17 @@ class WpaSupplicantBackend(StaBackend):
             else ""
         )
         hidden = "    scan_ssid=1\n" if scenario.hidden else ""
+        scan_freq = (
+            f"    scan_freq={scenario.frequency_mhz}\n"
+            if scenario.frequency_mhz is not None
+            else ""
+        )
         return f"""ctrl_interface={self.control_dir}
 update_config=1
 {sae_pwe}
 network={{
     ssid="{scenario.ssid}"
-{hidden}{self._network_security()}}}
+{hidden}{scan_freq}{self._network_security()}}}
 """
 
     def _status(self) -> str:

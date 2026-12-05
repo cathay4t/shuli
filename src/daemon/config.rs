@@ -69,6 +69,10 @@ pub(crate) struct WifiEntry {
     /// default) allows any BSS of the SSID.
     #[serde(default, deserialize_with = "deserialize_bssid")]
     pub bssid: Option<[u8; 6]>,
+    /// Optional scan hints. For example, `frequencies-mhz` restricts the
+    /// first scan to the channels where this network is expected.
+    #[serde(default)]
+    pub hints: shuli_wifi::NetworkConfigHints,
     /// Hidden SSID: probe for this network with an SSID-specific probe
     /// request (wpa_supplicant's `scan_ssid=1`). Visible networks
     /// (default) are found by the wildcard probe every scan carries.
@@ -847,6 +851,7 @@ impl ShuliConfig {
                 network.set_password(password);
             }
             network.bssid = entry.bssid;
+            network.hints = entry.hints.clone();
             network.hidden = entry.hidden;
             network.prefered = entry.prefered;
             network.roaming = entry.roaming;

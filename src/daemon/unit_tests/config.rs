@@ -165,6 +165,22 @@ wifis:
 }
 
 #[test]
+fn scan_hints_parse_and_map_to_network() {
+    let config = parse(
+        "\
+---
+version: 1
+wifis:
+  - ssid: Home
+    hints:
+      frequencies-mhz: [2412, 5180]
+",
+    );
+    let wifi = ShuliConfig::wifi_config_for_entries("wlan0", &config.wifis);
+    assert_eq!(wifi.networks[0].hints.frequencies_mhz, vec![2412, 5180]);
+}
+
+#[test]
 fn absent_bssid_means_no_pin() {
     let config = parse(MINIMAL_YAML);
     assert_eq!(config.wifis[0].bssid, None);
