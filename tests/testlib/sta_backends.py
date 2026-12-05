@@ -215,6 +215,7 @@ class WpaSupplicantBackend(StaBackend):
     private_key="{creds["client_key"]}"
     domain_suffix_match="{creds["server_name"]}"
     ieee80211w={ieee80211w}
+    phase1="tls_disable_tlsv1_3=0"
 """
         return "    key_mgmt=NONE\n"
 
