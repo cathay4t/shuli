@@ -111,10 +111,36 @@ struct SaRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PolicyRecord {
+    /// Manager-local ownership token, not a kernel policy index.
+    id: u64,
     direction: u8,
     selector: netlink_packet_xfrm::Selector,
     if_id: u32,
+    mark: Option<u32>,
+    mark_mask: u32,
     message: netlink_packet_xfrm::policy::ModifyMessage,
+}
+
+impl PolicyRecord {
+    fn same_policy(&self, other: &Self) -> bool {
+        self.direction == other.direction
+            && self.selector == other.selector
+            && self.if_id == other.if_id
+            && self.mark == other.mark
+            && self.mark_mask == other.mark_mask
+    }
+}
+
+#[derive(Debug)]
+struct OwnedPolicy {
+    record: PolicyRecord,
+    users: usize,
+}
+
+#[derive(Debug, Clone)]
+struct OwnedInterface {
+    interface: XfrmInterface,
+    created: bool,
 }
 
 /// Async XFRM manager.
@@ -124,9 +150,10 @@ pub struct XfrmManager {
     rtnl: rtnetlink::Handle,
     _rtnl_task: JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
     monitor: Option<monitor::XfrmMonitor>,
-    interfaces: HashMap<String, XfrmInterface>,
+    interfaces: HashMap<String, OwnedInterface>,
     sas: HashMap<SaRecord, ()>,
-    policies: Vec<PolicyRecord>,
+    policies: Vec<OwnedPolicy>,
+    next_policy_id: u64,
 }
 
 impl XfrmManager {
@@ -153,6 +180,7 @@ impl XfrmManager {
             interfaces: HashMap::new(),
             sas: HashMap::new(),
             policies: Vec::new(),
+            next_policy_id: 1,
         })
     }
 
@@ -182,6 +210,17 @@ impl XfrmManager {
         };
         let name = spec.name.clone().unwrap_or_else(|| format!("xfrm{if_id}"));
 
+        if let Some(existing) = self.interfaces.get(&name) {
+            if existing.interface.if_id != if_id {
+                return Err(IpsecError::xfrm(format!(
+                    "interface {name} already exists with if_id {} (requested \
+                     {if_id})",
+                    existing.interface.if_id
+                )));
+            }
+            return Ok(existing.interface.clone());
+        }
+
         if let Some(existing) = interface::query(&self.rtnl, &name).await? {
             if existing.if_id != if_id {
                 return Err(IpsecError::xfrm(format!(
@@ -190,7 +229,13 @@ impl XfrmManager {
                     existing.if_id
                 )));
             }
-            self.interfaces.insert(name, existing.clone());
+            self.interfaces.insert(
+                name,
+                OwnedInterface {
+                    interface: existing.clone(),
+                    created: false,
+                },
+            );
             return Ok(existing);
         }
 
@@ -201,8 +246,13 @@ impl XfrmManager {
             spec.underlay_interface.as_deref(),
         )
         .await?;
-        self.interfaces
-            .insert(interface.name.clone(), interface.clone());
+        self.interfaces.insert(
+            interface.name.clone(),
+            OwnedInterface {
+                interface: interface.clone(),
+                created: true,
+            },
+        );
         Ok(interface)
     }
 
@@ -256,11 +306,15 @@ impl XfrmManager {
                 family: spec.direction_addr(),
             };
 
-            self.add_or_update_sa(outbound).await?;
-            if let Err(error) = self.add_or_update_sa(inbound).await {
+            self.add_or_update_sa(outbound, &outbound_id).await?;
+            self.sas.insert(outbound_id.clone(), ());
+            if let Err(error) =
+                self.add_or_update_sa(inbound, &inbound_id).await
+            {
                 let _ = self.delete_sa(&outbound_id).await;
                 return Err(error);
             }
+            self.sas.insert(inbound_id.clone(), ());
 
             let mut installed = InstalledChildSa {
                 if_id: spec.if_id,
@@ -282,16 +336,6 @@ impl XfrmManager {
                 return Err(error);
             }
 
-            self.sas.insert(inbound_id.clone(), ());
-            self.sas.insert(outbound_id, ());
-            for record in installed
-                .local_policies
-                .iter()
-                .chain(installed.remote_policies.iter())
-                .chain(installed.forward_policies.iter())
-            {
-                self.policies.push(record.clone());
-            }
             Ok(installed)
         })
     }
@@ -309,10 +353,8 @@ impl XfrmManager {
             .chain(installed.remote_policies.iter())
             .chain(installed.local_policies.iter())
         {
-            if let Err(error) = policy::delete(&self.handle, policy).await {
+            if let Err(error) = self.release_policy(policy).await {
                 first_error.get_or_insert(error);
-            } else {
-                self.policies.retain(|owned| owned != policy);
             }
         }
 
@@ -360,7 +402,11 @@ impl XfrmManager {
     pub async fn cleanup_owned(&mut self) -> Result<(), IpsecError> {
         let mut first_error = None;
 
-        let policies = self.policies.clone();
+        let policies: Vec<PolicyRecord> = self
+            .policies
+            .iter()
+            .map(|owned| owned.record.clone())
+            .collect();
         for policy in &policies {
             if let Err(error) = policy::delete(&self.handle, policy).await {
                 first_error.get_or_insert(error);
@@ -376,8 +422,12 @@ impl XfrmManager {
         }
         self.sas.clear();
 
-        let interfaces: Vec<XfrmInterface> =
-            self.interfaces.values().cloned().collect();
+        let interfaces: Vec<XfrmInterface> = self
+            .interfaces
+            .values()
+            .filter(|owned| owned.created)
+            .map(|owned| owned.interface.clone())
+            .collect();
         for interface in &interfaces {
             if let Err(error) = interface::delete(&self.rtnl, interface).await {
                 first_error.get_or_insert(error);
@@ -407,6 +457,7 @@ impl XfrmManager {
     async fn add_or_update_sa(
         &self,
         message: netlink_packet_xfrm::state::ModifyMessage,
+        id: &SaRecord,
     ) -> Result<(), IpsecError> {
         let mut request =
             NetlinkMessage::from(XfrmMessage::AddSa(message.clone()));
@@ -415,6 +466,11 @@ impl XfrmManager {
         match self.request(request).await {
             Ok(_) => Ok(()),
             Err(error) if is_exists(&error) => {
+                if !self.sas.contains_key(id) {
+                    return Err(IpsecError::xfrm(
+                        "XFRM state already exists outside this manager",
+                    ));
+                }
                 let mut update =
                     NetlinkMessage::from(XfrmMessage::UpdateSa(message));
                 update.header.flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE;
@@ -425,6 +481,9 @@ impl XfrmManager {
     }
 
     async fn delete_sa(&mut self, id: &SaRecord) -> Result<(), IpsecError> {
+        if !self.sas.contains_key(id) {
+            return Ok(());
+        }
         state::delete(
             &self.handle,
             id.source,
@@ -438,8 +497,54 @@ impl XfrmManager {
         Ok(())
     }
 
+    async fn acquire_policy(
+        &mut self,
+        mut record: PolicyRecord,
+    ) -> Result<PolicyRecord, IpsecError> {
+        if let Some(index) = self
+            .policies
+            .iter()
+            .position(|owned| owned.record.same_policy(&record))
+        {
+            record.id = self.policies[index].record.id;
+            policy::update(&self.handle, &record).await?;
+            self.policies[index].record = record.clone();
+            self.policies[index].users += 1;
+            return Ok(record);
+        }
+
+        record.id = self.next_policy_id;
+        self.next_policy_id = self.next_policy_id.wrapping_add(1).max(1);
+        policy::add(&self.handle, &record).await?;
+        self.policies.push(OwnedPolicy {
+            record: record.clone(),
+            users: 1,
+        });
+        Ok(record)
+    }
+
+    async fn release_policy(
+        &mut self,
+        record: &PolicyRecord,
+    ) -> Result<(), IpsecError> {
+        let Some(index) = self
+            .policies
+            .iter()
+            .position(|owned| owned.record.id == record.id)
+        else {
+            return Ok(());
+        };
+        if self.policies[index].users > 1 {
+            self.policies[index].users -= 1;
+            return Ok(());
+        }
+        policy::delete(&self.handle, record).await?;
+        self.policies.remove(index);
+        Ok(())
+    }
+
     fn install_policies<'a>(
-        &'a self,
+        &'a mut self,
         child: &'a ChildSaHandle,
         spec: &'a InstallSpec,
         installed: &'a mut InstalledChildSa,
@@ -470,16 +575,20 @@ impl XfrmManager {
                     spec,
                     child,
                 )?;
-                if let Err(error) = policy::add(&self.handle, &out).await {
-                    self.rollback_policies(installed).await;
-                    return Err(error);
+                match self.acquire_policy(out).await {
+                    Ok(record) => installed.local_policies.push(record),
+                    Err(error) => {
+                        self.rollback_policies(installed).await;
+                        return Err(error);
+                    }
                 }
-                installed.local_policies.push(out);
-                if let Err(error) = policy::add(&self.handle, &in_).await {
-                    self.rollback_policies(installed).await;
-                    return Err(error);
+                match self.acquire_policy(in_).await {
+                    Ok(record) => installed.remote_policies.push(record),
+                    Err(error) => {
+                        self.rollback_policies(installed).await;
+                        return Err(error);
+                    }
                 }
-                installed.remote_policies.push(in_);
 
                 if spec.forward && spec.mode == ChildMode::Tunnel {
                     // Forwarded traffic needs both directions: local->remote
@@ -502,13 +611,15 @@ impl XfrmManager {
                         )?,
                     ];
                     for forward in forwards {
-                        if let Err(error) =
-                            policy::add(&self.handle, &forward).await
-                        {
-                            self.rollback_policies(installed).await;
-                            return Err(error);
+                        match self.acquire_policy(forward).await {
+                            Ok(record) => {
+                                installed.forward_policies.push(record);
+                            }
+                            Err(error) => {
+                                self.rollback_policies(installed).await;
+                                return Err(error);
+                            }
                         }
-                        installed.forward_policies.push(forward);
                     }
                 }
             }
@@ -516,16 +627,16 @@ impl XfrmManager {
         })
     }
 
-    /// Delete every policy this install attempt added.
-    async fn rollback_policies(&self, installed: &mut InstalledChildSa) {
+    /// Release every policy reference this install attempt acquired.
+    async fn rollback_policies(&mut self, installed: &mut InstalledChildSa) {
         for record in &installed.local_policies {
-            let _ = policy::delete(&self.handle, record).await;
+            let _ = self.release_policy(record).await;
         }
         for record in &installed.remote_policies {
-            let _ = policy::delete(&self.handle, record).await;
+            let _ = self.release_policy(record).await;
         }
         for record in &installed.forward_policies {
-            let _ = policy::delete(&self.handle, record).await;
+            let _ = self.release_policy(record).await;
         }
         installed.local_policies.clear();
         installed.remote_policies.clear();

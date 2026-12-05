@@ -2,8 +2,10 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+#[cfg(feature = "xfrm-integration-tests")]
+use crate::ChildSaHandle;
 use crate::{
-    ChildSaHandle, Identity,
+    Identity,
     config::{
         AuthConfig, ChildConfig, DpdConfig, IkeConfig, IpsecConfig,
         LocalConfig, PeerConfig, RekeyConfig, RemoteConfig, Secret, Topology,
@@ -926,15 +928,10 @@ fn config_validation_rejects_bad_selectors() {
     assert!(config.validate().is_err());
 }
 
+#[cfg(feature = "xfrm-integration-tests")]
 #[tokio::test]
 async fn xfrm_install_and_remove_owned_state() {
-    let mut manager = match crate::XfrmManager::new().await {
-        Ok(manager) => manager,
-        Err(error) => {
-            eprintln!("skipping XFRM test: {error}");
-            return;
-        }
-    };
+    let mut manager = crate::XfrmManager::new().await.unwrap();
     let if_id = 20_000 + (std::process::id() % 10_000);
     let name = format!("shulitest{if_id}");
     let spec = crate::XfrmInterfaceSpec {
@@ -942,13 +939,7 @@ async fn xfrm_install_and_remove_owned_state() {
         if_id: Some(if_id),
         underlay_interface: Some("lo".to_string()),
     };
-    let interface = match manager.ensure_interface(&spec).await {
-        Ok(interface) => interface,
-        Err(error) => {
-            eprintln!("skipping XFRM test: {error}");
-            return;
-        }
-    };
+    let interface = manager.ensure_interface(&spec).await.unwrap();
 
     let key = vec![0x11u8; 32 + 4];
     let child = ChildSaHandle {
@@ -1415,4 +1406,111 @@ async fn psk_point_to_point_self_connection() {
     assert!(b_ready, "responder did not establish a Child SA");
     client_a.shutdown().await;
     client_b.shutdown().await;
+}
+
+#[test]
+fn delete_payload_preserves_full_64_bit_ike_spis() {
+    let payload = Payload::Delete {
+        protocol: crate::ikev2::codec::protocol_id::IKE,
+        spi_size: 8,
+        spis: vec![0xffee_ddcc_bbaa_9988, u64::MAX],
+    };
+    let message = codec::Message::new(
+        IkeHeader::new(1, 2, ExchangeType::Informational, 0x08, 3),
+        vec![payload.clone()],
+    )
+    .encode()
+    .unwrap();
+    assert_eq!(
+        codec::Message::decode(&message).unwrap().payloads,
+        vec![payload]
+    );
+}
+
+#[test]
+fn codec_rejects_truncated_notify_boundaries() {
+    for (spi_len, data_len, notify_type) in [
+        (0, 0, codec::notify_type::COOKIE),
+        (4, 2, codec::notify_type::INVALID_KE_PAYLOAD),
+        (0, 20, codec::notify_type::NAT_DETECTION_SOURCE_IP),
+        (4, 8, codec::notify_type::REKEY_SA),
+    ] {
+        let payload = Payload::Notify {
+            protocol: if spi_len == 4 {
+                codec::protocol_id::ESP
+            } else {
+                codec::protocol_id::IKE
+            },
+            spi: vec![0xaa; spi_len],
+            notify_type,
+            data: vec![0x55; data_len],
+        };
+        let message = codec::Message::new(
+            IkeHeader::new(1, 2, ExchangeType::Informational, 0x08, 1),
+            vec![payload],
+        )
+        .encode()
+        .unwrap();
+        for length in codec::IKE_HEADER_LEN..message.len() {
+            let mut truncated = message[..length].to_vec();
+            set_message_length(&mut truncated, length);
+            assert!(
+                codec::Message::decode(&truncated).is_err(),
+                "notify {notify_type} accepted truncation at {length}/{} bytes",
+                message.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn traffic_selector_intersection_is_symmetric_and_bounded() {
+    use crate::config::TrafficSelector;
+
+    let base = Ipv4Addr::new(10, 20, 0, 0);
+    let selectors = [
+        TrafficSelector::net(
+            crate::config::IpNet::new(IpAddr::V4(base), 16).unwrap(),
+        ),
+        TrafficSelector::net(
+            crate::config::IpNet::new(
+                IpAddr::V4(Ipv4Addr::new(10, 20, 5, 0)),
+                24,
+            )
+            .unwrap(),
+        ),
+        TrafficSelector {
+            protocol: 6,
+            start_port: 443,
+            end_port: 443,
+            ..TrafficSelector::net(
+                crate::config::IpNet::new(
+                    IpAddr::V4(Ipv4Addr::new(10, 20, 5, 0)),
+                    24,
+                )
+                .unwrap(),
+            )
+        },
+        TrafficSelector {
+            protocol: 17,
+            start_port: 1000,
+            end_port: 2000,
+            ..TrafficSelector::net(
+                crate::config::IpNet::new(
+                    IpAddr::V4(Ipv4Addr::new(10, 20, 0, 0)),
+                    12,
+                )
+                .unwrap(),
+            )
+        },
+    ];
+    for left in &selectors {
+        for right in &selectors {
+            assert_eq!(left.intersection(right), right.intersection(left));
+            if let Some(intersection) = left.intersection(right) {
+                assert!(intersection.is_subset_of(left));
+                assert!(intersection.is_subset_of(right));
+            }
+        }
+    }
 }

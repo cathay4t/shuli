@@ -87,6 +87,11 @@ jobs:
           cargo clippy -p shulid --all-targets
           --features daemon-integration-tests -- -D warnings
 
+      - name: Clippy with XFRM integration tests
+        run: >-
+          cargo clippy -p shuli-ipsec --all-targets
+          --features xfrm-integration-tests -- -D warnings
+
   unit:
     name: Unit tests
     needs:
@@ -195,6 +200,46 @@ jobs:
         with:
           name: wired-failure-artifacts
           path: artifacts/wired
+          if-no-files-found: error
+
+  ipsec_xfrm:
+    name: IPsec XFRM integration
+    needs:
+      - test_hygiene
+      - rustfmt_clippy
+      - msrv
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install XFRM test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2
+
+      - name: Record test environment
+        run: |
+          mkdir -p artifacts/ipsec-xfrm
+          ./scripts/record_test_environment.sh artifacts/ipsec-xfrm
+
+      - name: Run XFRM ownership tests
+        run: |
+          set -o pipefail
+          sudo -E cargo test -p shuli-ipsec --lib \
+            --features xfrm-integration-tests 2>&1 | \
+            tee artifacts/ipsec-xfrm/test.log
+
+      - name: Collect failure artifacts
+        if: failure()
+        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/ipsec-xfrm
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipsec-xfrm-failure-artifacts
+          path: artifacts/ipsec-xfrm
           if-no-files-found: error
 
   rust_hwsim:

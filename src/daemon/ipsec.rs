@@ -254,12 +254,7 @@ async fn remove_child(
         log::warn!("remove IPsec Child SA: {error}");
     }
     if let Some(interface) = &applied.interface {
-        let routes: Vec<(IpAddr, u8, u32)> = applied
-            .routes
-            .iter()
-            .filter(|route| !keep_routes.contains(route))
-            .copied()
-            .collect();
+        let routes = routes_to_remove(&applied.routes, keep_routes);
         remove_routes(interface.if_index, &routes).await;
     }
     if remove_interface
@@ -298,6 +293,17 @@ async fn apply_link_addresses(
     Ok(())
 }
 
+fn routes_to_remove(
+    routes: &[(IpAddr, u8, u32)],
+    keep_routes: &[(IpAddr, u8, u32)],
+) -> Vec<(IpAddr, u8, u32)> {
+    routes
+        .iter()
+        .filter(|route| !keep_routes.contains(route))
+        .copied()
+        .collect()
+}
+
 async fn add_route(
     if_index: u32,
     selector: &TrafficSelector,
@@ -328,7 +334,10 @@ async fn add_route(
     };
     if let Err(error) = handle.route().add(message).execute().await {
         if error.to_string().contains("File exists") {
-            return Ok(None);
+            // The replacement Child SA adopts the existing route so that
+            // removing the old Child SA keeps the live path.  The route
+            // belongs to this dedicated XFRM interface.
+            return Ok(Some((network.address, network.prefix_len, if_index)));
         }
         return Err(netlink_error(error));
     }

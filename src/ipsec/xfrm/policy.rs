@@ -117,9 +117,12 @@ pub(crate) fn build(
     }
 
     Ok(PolicyRecord {
+        id: 0,
         direction: direction.value(),
         selector,
         if_id,
+        mark: spec.mark,
+        mark_mask: spec.mark_mask,
         message: ModifyMessage {
             user_policy_info: info,
             nlas,
@@ -137,17 +140,21 @@ pub(crate) fn add<'a>(
         ));
         request.header.flags =
             NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
-        match super::request(handle, request).await {
-            Ok(_) => Ok(()),
-            Err(error) if super::is_exists(&error) => {
-                let mut update = NetlinkMessage::from(
-                    XfrmMessage::UpdatePolicy(record.message.clone()),
-                );
-                update.header.flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE;
-                super::request(handle, update).await.map(|_| ())
-            }
-            Err(error) => Err(error),
-        }
+        super::request(handle, request).await.map(|_| ())
+    })
+}
+
+/// Replace a policy previously owned by this manager.
+pub(crate) fn update<'a>(
+    handle: &'a netlink_proto::ConnectionHandle<XfrmMessage>,
+    record: &'a PolicyRecord,
+) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
+    Box::pin(async move {
+        let mut request = NetlinkMessage::from(XfrmMessage::UpdatePolicy(
+            record.message.clone(),
+        ));
+        request.header.flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE;
+        super::request(handle, request).await.map(|_| ())
     })
 }
 
@@ -164,6 +171,12 @@ pub(crate) fn delete<'a>(
         let mut nlas = Vec::new();
         if record.if_id != 0 {
             nlas.push(XfrmAttrs::IfId(record.if_id));
+        }
+        if let Some(mark) = record.mark {
+            nlas.push(XfrmAttrs::Mark(Mark {
+                value: mark,
+                mask: record.mark_mask,
+            }));
         }
         let message = DelGetMessage {
             user_policy_id: id,
