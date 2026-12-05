@@ -1520,6 +1520,122 @@ fn traffic_selector_intersection_is_symmetric_and_bounded() {
     }
 }
 
+fn generated_u64(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn generated_traffic_selectors_preserve_intersection_invariants() {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use crate::config::{IpNet, TrafficSelector};
+
+    fn selector(state: &mut u64) -> TrafficSelector {
+        if generated_u64(state) & 1 == 0 {
+            let address = Ipv4Addr::from(generated_u64(state) as u32);
+            let prefix = (generated_u64(state) % 33) as u8;
+            let network = IpNet::new(IpAddr::V4(address), prefix).unwrap();
+            let mut selector = TrafficSelector::net(network);
+            selector.protocol = (generated_u64(state) % 3) as u8 * 17;
+            let start = (generated_u64(state) % 65_536) as u16;
+            let end =
+                start.saturating_add((generated_u64(state) % 65_536) as u16);
+            selector.start_port = start;
+            selector.end_port = end;
+            selector
+        } else {
+            let address = Ipv6Addr::from(generated_u64(state) as u128);
+            let mut high = generated_u64(state) as u128;
+            high <<= 64;
+            let address = Ipv6Addr::from(high | u128::from(address));
+            let prefix = (generated_u64(state) % 129) as u8;
+            let network = IpNet::new(IpAddr::V6(address), prefix).unwrap();
+            TrafficSelector::net(network)
+        }
+    }
+
+    let mut state = 0x5a17_c0de_1234_5678;
+    for _ in 0..512 {
+        let left = selector(&mut state);
+        let right = selector(&mut state);
+        assert_eq!(
+            left.intersection(&right),
+            right.intersection(&left),
+            "intersection must be symmetric"
+        );
+        if let Some(intersection) = left.intersection(&right) {
+            assert!(intersection.is_subset_of(&left));
+            assert!(intersection.is_subset_of(&right));
+        }
+    }
+}
+
+#[test]
+fn generated_prefixes_are_closed_between_first_and_last_address() {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use crate::config::IpNet;
+
+    let mut state = 0x0ddc_0ffe_e15e_beef;
+    for _ in 0..512 {
+        let (network, address) = if generated_u64(&mut state) & 1 == 0 {
+            let network_address =
+                Ipv4Addr::from(generated_u64(&mut state) as u32);
+            let prefix = (generated_u64(&mut state) % 33) as u8;
+            let address = Ipv4Addr::from(generated_u64(&mut state) as u32);
+            (
+                IpNet::new(IpAddr::V4(network_address), prefix).unwrap(),
+                IpAddr::V4(address),
+            )
+        } else {
+            let high = (generated_u64(&mut state) as u128) << 64;
+            let low = generated_u64(&mut state) as u128;
+            let network_address = Ipv6Addr::from(high | low);
+            let prefix = (generated_u64(&mut state) % 129) as u8;
+            let high = (generated_u64(&mut state) as u128) << 64;
+            let low = generated_u64(&mut state) as u128;
+            (
+                IpNet::new(IpAddr::V6(network_address), prefix).unwrap(),
+                IpAddr::V6(Ipv6Addr::from(high | low)),
+            )
+        };
+        let first = network.first();
+        let last = network.last();
+        assert!(
+            ip_addr_value(first) <= ip_addr_value(last),
+            "{network} has an inverted range"
+        );
+        let inside = ip_addr_value(address) >= ip_addr_value(first)
+            && ip_addr_value(address) <= ip_addr_value(last);
+        let prefix_matches = ip_addr_value(address)
+            & prefix_mask(address, network.prefix_len)
+            == ip_addr_value(first);
+        assert_eq!(
+            inside, prefix_matches,
+            "{address} containment mismatch for {network}"
+        );
+    }
+}
+
+fn ip_addr_value(address: IpAddr) -> u128 {
+    match address {
+        IpAddr::V4(address) => u128::from(u32::from(address)),
+        IpAddr::V6(address) => u128::from(address),
+    }
+}
+
+fn prefix_mask(address: IpAddr, prefix_len: u8) -> u128 {
+    let width = if address.is_ipv4() { 32 } else { 128 };
+    if prefix_len == 0 {
+        0
+    } else {
+        (!0u128) << (width - u32::from(prefix_len))
+    }
+}
+
 #[test]
 fn ecdh_wire_public_values_use_rfc5903_encoding() {
     for (group, length) in [

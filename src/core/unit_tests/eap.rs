@@ -292,3 +292,53 @@ fn test_success_with_trailing_data_is_malformed() {
     // code, identifier, length=5, one extra octet
     assert!(EapPacket::parse(&[CODE_SUCCESS, 1, 0, 5, 0]).is_none());
 }
+
+fn next_u64(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn generated_eap_and_eapol_frames_round_trip() {
+    let mut state = 0x5eed_1234_abcd_ef01;
+    for _ in 0..512 {
+        let length = (next_u64(&mut state) % 513) as usize;
+        let body: Vec<u8> =
+            (0..length).map(|_| next_u64(&mut state) as u8).collect();
+        let identifier = next_u64(&mut state) as u8;
+        let code = match next_u64(&mut state) & 1 {
+            0 => CODE_REQUEST,
+            _ => CODE_RESPONSE,
+        };
+        let type_ = next_u64(&mut state) as u8;
+        let packet = EapPacket::build(code, identifier, Some(type_), &body);
+        let parsed = EapPacket::parse(&packet).expect("generated EAP packet");
+        assert_eq!(parsed.code, code);
+        assert_eq!(parsed.identifier, identifier);
+        assert_eq!(parsed.type_, Some(type_));
+        assert_eq!(parsed.body, body);
+
+        let frame = EapolEapFrame::build(&packet);
+        let parsed = EapolEapFrame::parse(&frame).expect("generated EAPOL");
+        assert_eq!(parsed.payload, packet);
+    }
+}
+
+#[test]
+fn generated_eap_success_and_failure_frames_round_trip() {
+    let mut state = 0x0bad_f00d_dead_beef;
+    for _ in 0..256 {
+        let identifier = next_u64(&mut state) as u8;
+        for code in [CODE_SUCCESS, CODE_FAILURE] {
+            let packet = EapPacket::build(code, identifier, None, &[]);
+            let parsed =
+                EapPacket::parse(&packet).expect("generated terminal EAP");
+            assert_eq!(parsed.code, code);
+            assert_eq!(parsed.identifier, identifier);
+            assert_eq!(parsed.type_, None);
+            assert!(parsed.body.is_empty());
+        }
+    }
+}

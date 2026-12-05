@@ -75,3 +75,67 @@ fn route_eexist_is_not_fatal() {
         "route add: Network is unreachable"
     )));
 }
+
+fn generated_u64(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn generated_default_route_tables_keep_the_new_route_less_preferred() {
+    let gateway = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let mut state = 0x1234_abcd_5eed_f00d;
+    for _ in 0..2048 {
+        let count = (generated_u64(&mut state) % 16) as usize;
+        let existing: Vec<(IpAddr, Option<u32>, u32)> = (0..count)
+            .map(|_| {
+                let address = IpAddr::V4(Ipv4Addr::from(generated_u64(
+                    &mut state,
+                )
+                    as u32));
+                let metric = (generated_u64(&mut state) & 1 != 0)
+                    .then(|| generated_u64(&mut state) as u32);
+                let if_index = (generated_u64(&mut state) % 8) as u32;
+                (address, metric, if_index)
+            })
+            .collect();
+        let if_index = (generated_u64(&mut state) % 8) as u32;
+        match default_route_plan(&existing, gateway, if_index) {
+            DefaultRoutePlan::AlreadyInstalled => {
+                assert!(
+                    existing
+                        .iter()
+                        .any(|(address, _, oif)| *address == gateway
+                            && *oif == if_index)
+                );
+            }
+            DefaultRoutePlan::Add { metric } => {
+                assert!(
+                    !existing
+                        .iter()
+                        .any(|(address, _, oif)| *address == gateway
+                            && *oif == if_index)
+                );
+                if existing.is_empty() {
+                    assert_eq!(metric, None);
+                } else {
+                    let expected = existing
+                        .iter()
+                        .filter_map(|(_, metric, _)| *metric)
+                        .max()
+                        .map_or(500, |value| value.saturating_add(1));
+                    assert_eq!(metric, Some(expected));
+                    if let Some(metric) = metric {
+                        for (_, existing_metric, _) in &existing {
+                            if let Some(existing_metric) = existing_metric {
+                                assert!(metric > *existing_metric);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

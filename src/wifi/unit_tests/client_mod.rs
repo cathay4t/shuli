@@ -254,3 +254,32 @@ fn stale_associate_and_connect_results_keep_the_old_generation() {
         }
     }
 }
+
+#[test]
+fn generated_attempts_stamp_events_with_the_generation_at_send_time() {
+    use super::{
+        AttemptGeneration, WifiEvent, WifiEventSender,
+        control_port::RawEapolFrame,
+    };
+
+    let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let attempt = AttemptGeneration::default();
+    let sender = WifiEventSender::new(tx, attempt.clone());
+    let frame = RawEapolFrame {
+        src: [0x02, 0x00, 0x00, 0x00, 0x01, 0x00],
+        payload: vec![2, 0, 0, 0],
+    };
+
+    for expected in 0..1024u64 {
+        assert_eq!(attempt.current(), expected);
+        assert!(sender.eapol(frame.clone()));
+        let WifiEvent::Eapol { generation, .. } =
+            rx.try_recv().expect("generated event")
+        else {
+            panic!("expected EAPOL event");
+        };
+        assert_eq!(generation, expected);
+        assert_eq!(attempt.bump(), expected.wrapping_add(1));
+        assert_ne!(generation, attempt.current());
+    }
+}
