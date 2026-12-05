@@ -2050,18 +2050,26 @@ pub(crate) fn fatal_disconnect_error(
     }
 }
 
-/// Whether an AP-initiated disconnect reason means a fatal
-/// credential/PMKSA problem (retry with the long authentication
-/// backoff) instead of a transient failure (short backoff). `None`
-/// (no reason was available) is transient.
-pub(crate) fn is_fatal_disconnect_reason(
+/// Whether an AP-initiated disconnect is a fatal credential problem
+/// (retry with the long authentication backoff) instead of a transient
+/// link loss (short backoff).
+///
+/// Reason 2 (`PrevAuthNotValid`) is only fatal during a WPA2-PSK/FT-PSK
+/// 4-way handshake, where it can mean the passphrase is wrong. Once the
+/// link is established the same reason is how an AP reports an explicit
+/// deauthentication or a restart, and the client must reconnect.
+pub(crate) fn is_fatal_ap_disconnect(
+    state: WifiState,
     reason: Option<Ieee80211ReasonCode>,
+    psk_4way_in_progress: bool,
 ) -> bool {
-    matches!(
-        reason,
-        Some(Ieee80211ReasonCode::PrevAuthNotValid)
-            | Some(Ieee80211ReasonCode::Ieee8021xFailed)
-    )
+    match reason {
+        Some(Ieee80211ReasonCode::Ieee8021xFailed) => true,
+        Some(Ieee80211ReasonCode::PrevAuthNotValid) => {
+            state == WifiState::Authenticating && psk_4way_in_progress
+        }
+        _ => false,
+    }
 }
 
 /// human-readable names for the Transition Disable KDE
