@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use futures_util::future::{BoxFuture, ready};
+
 use super::{
     BssInfo, MAX_SCAN_SSIDS, SecurityType, best_hinted_candidate_filtered,
     best_prefered_candidate_filtered, best_retry_candidate,
     best_scan_candidate, configured_hint_frequencies, extract_phy_metadata,
-    extract_rates, next_scan_ssids,
+    extract_rates, next_scan_ssids, retry_scan_request,
+    scan_trigger_is_retryable,
 };
-use crate::{KnownBss, NetworkConfig};
+use crate::{ErrorKind, KnownBss, NetworkConfig, WifiError};
 
 fn ssids(names: &[&str]) -> Vec<String> {
     names.iter().map(|s| s.to_string()).collect()
@@ -507,4 +510,64 @@ fn retry_candidate_returns_none_when_all_bsses_tried() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn scan_retry_classifier_accepts_only_transient_nl80211_errors() {
+    assert!(scan_trigger_is_retryable(&WifiError::new(
+        ErrorKind::Nl80211,
+        "Received a netlink error message Device or resource busy (os error \
+         16)",
+    )));
+    assert!(scan_trigger_is_retryable(&WifiError::new(
+        ErrorKind::Nl80211,
+        "device is busy",
+    )));
+    assert!(scan_trigger_is_retryable(&WifiError::new(
+        ErrorKind::Nl80211,
+        "Network is down (os error 100)",
+    )));
+    assert!(!scan_trigger_is_retryable(&WifiError::new(
+        ErrorKind::ScanFailed,
+        "device is busy",
+    )));
+    assert!(!scan_trigger_is_retryable(&WifiError::new(
+        ErrorKind::Nl80211,
+        "permission denied",
+    )));
+}
+
+struct BusyThenReady {
+    attempts: usize,
+    calls: usize,
+}
+
+impl super::ScanTrigger for BusyThenReady {
+    fn trigger<'a>(
+        &'a mut self,
+        _ssids: &'a [String],
+        _freqs: Option<&'a [u32]>,
+    ) -> BoxFuture<'a, Result<(), WifiError>> {
+        self.calls += 1;
+        if self.calls < self.attempts {
+            Box::pin(ready(Err(WifiError::new(
+                ErrorKind::Nl80211,
+                "device busy (os error 16)",
+            ))))
+        } else {
+            Box::pin(ready(Ok(())))
+        }
+    }
+}
+
+#[tokio::test]
+async fn retry_scan_request_retries_transient_nl80211_errors() {
+    let mut trigger = BusyThenReady {
+        attempts: 3,
+        calls: 0,
+    };
+    retry_scan_request(&mut trigger, &[], None)
+        .await
+        .expect("scripted busy errors should be retried");
+    assert_eq!(trigger.calls, 3);
 }

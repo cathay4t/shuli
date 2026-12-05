@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::BoxFuture};
 use serde::{Deserialize, Serialize};
 use wl_nl80211::{
     ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT, Ieee80211AkmSuite,
@@ -39,6 +39,70 @@ const MAX_SCAN_SSIDS: usize = 16;
 /// completion signal (a busy environment can keep a scan running for
 /// several seconds), the timeout only guards against a missed event.
 const SCAN_COMPLETE_TIMEOUT_SECS: u64 = 15;
+/// `NL80211_CMD_TRIGGER_SCAN` can return `EBUSY` while a background or
+/// just-finished scan still owns the interface, or `ENETDOWN` while a
+/// recreated interface is still settling (for example right after a DFS
+/// channel switch). Retry those transient failures briefly instead of
+/// failing the connection attempt.
+const SCAN_RETRY_ATTEMPTS: usize = 50;
+const SCAN_RETRY_DELAY_MS: u64 = 300;
+
+fn scan_trigger_is_retryable(error: &WifiError) -> bool {
+    if error.kind != ErrorKind::Nl80211 {
+        return false;
+    }
+    let message = error.msg.to_ascii_lowercase();
+    error.msg.contains("os error 16")
+        || error.msg.contains("os error 100")
+        || message.contains("busy")
+        || message.contains("network is down")
+}
+
+trait ScanTrigger {
+    fn trigger<'a>(
+        &'a mut self,
+        ssids: &'a [String],
+        freqs: Option<&'a [u32]>,
+    ) -> BoxFuture<'a, Result<(), WifiError>>;
+}
+
+impl ScanTrigger for ShuliNl80211Connection {
+    fn trigger<'a>(
+        &'a mut self,
+        ssids: &'a [String],
+        freqs: Option<&'a [u32]>,
+    ) -> BoxFuture<'a, Result<(), WifiError>> {
+        Box::pin(async move { self.trigger_scan(Some(ssids), freqs).await })
+    }
+}
+
+async fn retry_scan_request<T: ScanTrigger + ?Sized>(
+    trigger: &mut T,
+    ssids: &[String],
+    freqs: Option<&[u32]>,
+) -> Result<(), WifiError> {
+    for attempt in 1..=SCAN_RETRY_ATTEMPTS {
+        match trigger.trigger(ssids, freqs).await {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if attempt < SCAN_RETRY_ATTEMPTS
+                    && scan_trigger_is_retryable(&error) =>
+            {
+                log::debug!(
+                    "scan trigger transient error (attempt {attempt}/{}): \
+                     {error}; retrying",
+                    SCAN_RETRY_ATTEMPTS
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    SCAN_RETRY_DELAY_MS,
+                ))
+                .await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("scan trigger retry loop always returns")
+}
 
 /// Security type detected from the BSS's RSNE in scan results.
 #[derive(
@@ -526,10 +590,7 @@ impl WifiIface {
                 log::info!("scanning for SSIDs [{}]", format_ssids(&ssids))
             }
         }
-        self.core
-            .nl
-            .trigger_scan(Some(&ssids), freqs.as_deref())
-            .await
+        retry_scan_request(&mut self.core.nl, &ssids, freqs.as_deref()).await
     }
 
     // Wait for the kernel's `NL80211_CMD_NEW_SCAN_RESULTS` multicast event
