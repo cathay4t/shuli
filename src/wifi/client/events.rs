@@ -24,7 +24,7 @@ use super::{
     control_port::{
         ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
     },
-    fatal_disconnect_error, fmt_transition_disable, is_fatal_disconnect_reason,
+    fatal_disconnect_error, fmt_transition_disable, is_fatal_ap_disconnect,
     owe,
     request::sae_auth_attrs,
     wowlan_wakeup_requires_reconnect,
@@ -1249,13 +1249,13 @@ impl WifiIface {
     /// during a connection attempt or while connected: clean up the
     /// kernel connection state and schedule a reconnect.
     ///
-    /// Reason codes 2 (`PrevAuthNotValid`) and 23 (`Ieee8021xFailed`)
-    /// mean the AP no longer accepts the current credentials/PMKSA -
-    /// retrying soon is futile, so the client backs off for the long
-    /// authentication-retry interval (`FailedAuthentication`). Every
-    /// other reason is transient (`Failed`, short backoff). `None`
-    /// means no reason was available (missing frame); treat it as
-    /// transient.
+    /// Reason 2 (`PrevAuthNotValid`) is fatal only during a WPA2-PSK /
+    /// FT-PSK 4-way handshake, where it can mean the passphrase is
+    /// wrong. Reason 23 (`Ieee8021xFailed`) means the AP rejected the
+    /// current EAP credentials. Both use the long authentication-retry
+    /// interval (`FailedAuthentication`). Every other reason is
+    /// transient (`Failed`, short backoff). `None` means no reason was
+    /// available (missing frame); treat it as transient.
     /// A transient disconnect of an established link arms the one-shot
     /// fast recovery: mirroring wpa_supplicant, an AP-generated
     /// recoverable reason (4/6/7) re-authenticates to the same BSS
@@ -1285,7 +1285,11 @@ impl WifiIface {
             WifiState::ConnectedWithoutOffloadRekey
                 | WifiState::ConnectedWithOffloadRekey
         ) {
-            let fatal = is_fatal_disconnect_reason(reason);
+            let fatal = is_fatal_ap_disconnect(
+                self.state,
+                reason,
+                self.is_psk_4way_in_progress(),
+            );
             let backoff = if fatal {
                 " with long authentication backoff"
             } else {

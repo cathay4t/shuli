@@ -234,7 +234,7 @@ pub(crate) use wifi_client::{
 #[cfg(test)]
 pub(crate) use wifi_iface::desired_wowlan_triggers;
 pub(crate) use wifi_iface::{
-    fatal_disconnect_error, fmt_transition_disable, is_fatal_disconnect_reason,
+    fatal_disconnect_error, fmt_transition_disable, is_fatal_ap_disconnect,
     wowlan_wakeup_requires_reconnect,
 };
 pub(crate) use wiphy::{

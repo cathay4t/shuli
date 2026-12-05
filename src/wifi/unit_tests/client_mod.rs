@@ -5,23 +5,41 @@ use wl_nl80211::{
 };
 
 use super::{
-    MAX_SCHED_SCAN_SSIDS, desired_wowlan_triggers, fatal_disconnect_error,
-    fmt_transition_disable, is_fatal_disconnect_reason, next_sched_scan_ssids,
-    wowlan_wakeup_requires_reconnect,
+    MAX_SCHED_SCAN_SSIDS, WifiState, desired_wowlan_triggers,
+    fatal_disconnect_error, fmt_transition_disable, is_fatal_ap_disconnect,
+    next_sched_scan_ssids, wowlan_wakeup_requires_reconnect,
 };
 
-/// reasons 2 (PREV_AUTH_NOT_VALID) and 23
-/// (IEEE_802_1X_AUTH_FAILED) mean a fatal credential/PMKSA problem
-/// and must use the long authentication backoff; every other
-/// reason (and a missing one) is transient.
+/// Reason 2 is fatal only while a PSK 4-way handshake can still reveal
+/// a wrong passphrase. On an established link it is a normal AP
+/// deauthentication and must reconnect. Reason 23 is always fatal.
 #[test]
-fn fatal_disconnect_reasons_are_2_and_23() {
-    assert!(is_fatal_disconnect_reason(Some(
-        Ieee80211ReasonCode::PrevAuthNotValid
-    )));
-    assert!(is_fatal_disconnect_reason(Some(
-        Ieee80211ReasonCode::Ieee8021xFailed
-    )));
+fn prev_auth_deauth_is_fatal_only_during_psk_4way() {
+    assert!(is_fatal_ap_disconnect(
+        WifiState::Authenticating,
+        Some(Ieee80211ReasonCode::PrevAuthNotValid),
+        true,
+    ));
+    assert!(!is_fatal_ap_disconnect(
+        WifiState::Authenticating,
+        Some(Ieee80211ReasonCode::PrevAuthNotValid),
+        false,
+    ));
+    assert!(!is_fatal_ap_disconnect(
+        WifiState::ConnectedWithoutOffloadRekey,
+        Some(Ieee80211ReasonCode::PrevAuthNotValid),
+        false,
+    ));
+    assert!(is_fatal_ap_disconnect(
+        WifiState::ConnectedWithoutOffloadRekey,
+        Some(Ieee80211ReasonCode::Ieee8021xFailed),
+        false,
+    ));
+    assert!(is_fatal_ap_disconnect(
+        WifiState::Authenticating,
+        Some(Ieee80211ReasonCode::Ieee8021xFailed),
+        false,
+    ));
 }
 
 #[test]
@@ -49,12 +67,20 @@ fn transient_disconnect_reasons() {
         Ieee80211ReasonCode::GroupKeyHandshakeTimeout,
     ] {
         assert!(
-            !is_fatal_disconnect_reason(Some(reason)),
+            !is_fatal_ap_disconnect(
+                WifiState::ConnectedWithoutOffloadRekey,
+                Some(reason),
+                false,
+            ),
             "{reason:?} must be transient"
         );
     }
     // A disconnect without a parseable reason is transient.
-    assert!(!is_fatal_disconnect_reason(None));
+    assert!(!is_fatal_ap_disconnect(
+        WifiState::ConnectedWithoutOffloadRekey,
+        None,
+        false,
+    ));
 }
 
 /// only triggers the wiphy actually advertises are armed, and
