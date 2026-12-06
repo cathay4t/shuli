@@ -24,6 +24,8 @@ const CHARON_CANDIDATES: &[&str] = &[
     "/usr/lib/strongswan/charon",
     "/usr/lib/ipsec/charon",
     "/usr/libexec/strongswan/charon",
+    // Ubuntu 26.04's strongswan package installs the systemd flavor.
+    "/usr/sbin/charon-systemd",
 ];
 const SWANCTL_CANDIDATES: &[&str] = &["/usr/sbin/swanctl", "/usr/bin/swanctl"];
 const PSK: &str = "correct horse battery staple";
@@ -175,6 +177,7 @@ fn executable(candidates: &[&str], name: &str) -> String {
 struct StrongSwan {
     child: Option<Child>,
     dir: PathBuf,
+    config: PathBuf,
     connection: String,
 }
 
@@ -199,6 +202,7 @@ impl Drop for StrongSwan {
             }
             let _ = child.wait();
         }
+        let _ = fs::remove_file(&self.config);
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -210,9 +214,16 @@ impl StrongSwan {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let connection = format!("shuli-{}", std::process::id());
+        // Ubuntu's swanctl AppArmor profile only permits reads below
+        // /etc/swanctl, so the generated config cannot live in /tmp.
+        let config_dir = Path::new("/etc/swanctl/conf.d");
+        fs::create_dir_all(config_dir).unwrap();
+        let config = config_dir.join(format!("{connection}.conf"));
+        let _ = fs::remove_file(&config);
         let mut swan = Self {
             child: None,
             dir,
+            config,
             connection,
         };
         let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
@@ -263,6 +274,11 @@ impl StrongSwan {
         swan.write_config();
         swan.swanctl(&["--load-creds", "--file"]);
         swan.swanctl(&["--load-conns", "--file"]);
+        let configs = swan.loaded_connections();
+        assert!(
+            configs.contains(&swan.connection),
+            "strongSwan did not load the test connection:\n{configs}"
+        );
         swan
     }
 
@@ -304,7 +320,7 @@ secrets {{
             name = self.connection,
             child = child,
         );
-        fs::write(self.dir.join("swanctl.conf"), config).unwrap();
+        fs::write(&self.config, config).unwrap();
     }
 
     fn log(&self) -> String {
@@ -312,11 +328,10 @@ secrets {{
     }
 
     fn swanctl(&self, args: &[&str]) {
-        let path = self.dir.join("swanctl.conf");
         let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
         let output = Command::new(swanctl)
             .args(args)
-            .arg(&path)
+            .arg(&self.config)
             .output()
             .unwrap();
         assert!(
@@ -325,6 +340,19 @@ secrets {{
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    fn loaded_connections(&self) -> String {
+        let swanctl = executable(SWANCTL_CANDIDATES, "swanctl");
+        let output =
+            Command::new(swanctl).arg("--list-conns").output().unwrap();
+        assert!(
+            output.status.success(),
+            "swanctl --list-conns failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 }
 
