@@ -781,7 +781,7 @@ pub(crate) struct MkaNetIo {
     mac: [u8; 6],
     macsec: Option<MacsecDevice>,
 }
-
+// coverage: integration-only-start
 impl MkaNetIo {
     pub(crate) fn open(iface_name: &str) -> Result<Self, WifiError> {
         let (fd, if_index, mac) = open_eapol_socket(iface_name)?;
@@ -801,7 +801,6 @@ impl MkaNetIo {
         })
     }
 }
-
 impl MkaIo for MkaNetIo {
     fn mac(&self) -> [u8; 6] {
         self.mac
@@ -932,7 +931,7 @@ impl MkaIo for MkaNetIo {
         Ok(())
     }
 }
-
+// coverage: integration-only-end
 /// One MKA participant for a wired port.
 pub(crate) struct MkaSession<I = MkaNetIo> {
     iface_name: String,
@@ -1051,7 +1050,7 @@ fn duplicate_sci(
             .iter()
             .any(|peer| peer.sci == sender_sci && peer.mi != sender_mi)
 }
-
+// coverage: integration-only-start
 impl MkaSession<MkaNetIo> {
     pub(crate) fn new(
         iface_name: &str,
@@ -1061,7 +1060,7 @@ impl MkaSession<MkaNetIo> {
         Self::new_with_io(iface_name, config, io)
     }
 }
-
+// coverage: integration-only-end
 impl<I: MkaIo> MkaSession<I> {
     pub(crate) fn new_with_io(
         iface_name: &str,

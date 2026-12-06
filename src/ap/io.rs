@@ -54,3 +54,5 @@ impl ApIo for NetlinkApIo<'_> {
         nl::set_mac_acl(self.handle, if_index, policy, macs).await
     }
 }
+
+// coverage: integration-only

@@ -130,15 +130,18 @@ def require_first_wifi_interface(
     expected = get_nic_name_by_perm_mac(mac)
     if expected is None:
         pytest.skip(f"no hwsim interface with MAC {mac}")
-    result = exec_cmd(["iw", "dev"], check=False)
+    result = exec_cmd(["ip", "-o", "link", "show"], check=False)
     if result[0] != 0:
         pytest.skip("failed to enumerate WiFi interfaces")
-    first = None
+    interfaces = []
     for line in result[1].splitlines():
-        line = line.strip()
-        if line.startswith("Interface "):
-            first = line.split(None, 1)[1]
-            break
+        match = re.match(r"^(\d+):\s+([^:@]+)(?:@[^:]+)?:", line)
+        if match is None:
+            continue
+        name = match.group(2)
+        if os.path.isdir(f"/sys/class/net/{name}/phy80211"):
+            interfaces.append((int(match.group(1)), name))
+    first = min(interfaces, default=(0, None))[1]
     if first != expected:
         pytest.skip(
             f"first WiFi interface is {first}, expected hwsim {expected}"

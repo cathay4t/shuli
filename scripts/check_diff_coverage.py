@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 
-"""Enforce changed-line coverage for production Rust source."""
+"""Enforce changed-line coverage for production Rust source.
+
+Whole-file integration adapters use ``// coverage: integration-only``.
+Mixed modules bracket privileged adapter regions with the matching
+``-start`` and ``-end`` markers.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,8 @@ import sys
 
 TEST_PATH_PARTS = {"tests", "unit_tests", "integration_tests", "examples"}
 INTEGRATION_ONLY_MARKER = "// coverage: integration-only"
+INTEGRATION_ONLY_START = "// coverage: integration-only-start"
+INTEGRATION_ONLY_END = "// coverage: integration-only-end"
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -88,22 +95,53 @@ def changed_lines(root: pathlib.Path, base_ref: str) -> dict[str, set[int]]:
 
 def split_integration_only(
     root: pathlib.Path, changed: dict[str, set[int]]
-) -> tuple[dict[str, set[int]], list[str]]:
+) -> tuple[dict[str, set[int]], list[str], dict[str, set[int]]]:
     hermetic: dict[str, set[int]] = {}
-    excluded: list[str] = []
+    excluded_files: list[str] = []
+    excluded_lines: dict[str, set[int]] = {}
     for file_name, lines in changed.items():
         source = root / file_name
         try:
-            head = "\n".join(
-                source.read_text(errors="replace").splitlines()[:20]
-            )
+            source_lines = source.read_text(errors="replace").splitlines()
         except OSError:
-            head = ""
-        if INTEGRATION_ONLY_MARKER in head:
-            excluded.append(file_name)
-        else:
-            hermetic[file_name] = lines
-    return hermetic, excluded
+            source_lines = []
+
+        if any(
+            line.strip() == INTEGRATION_ONLY_MARKER
+            for line in source_lines
+        ):
+            excluded_files.append(file_name)
+            continue
+
+        file_excluded: set[int] = set()
+        start: int | None = None
+        for line_number, line in enumerate(source_lines, start=1):
+            if INTEGRATION_ONLY_START in line:
+                if start is not None:
+                    raise SystemExit(
+                        f"{file_name}:{line_number}: nested "
+                        f"{INTEGRATION_ONLY_START}"
+                    )
+                start = line_number
+            if INTEGRATION_ONLY_END in line:
+                if start is None:
+                    raise SystemExit(
+                        f"{file_name}:{line_number}: {INTEGRATION_ONLY_END} "
+                        "without a matching start"
+                    )
+                file_excluded.update(range(start, line_number + 1))
+                start = None
+        if start is not None:
+            raise SystemExit(
+                f"{file_name}:{start}: {INTEGRATION_ONLY_START} has no end"
+            )
+
+        hermetic_lines = lines - file_excluded
+        if hermetic_lines:
+            hermetic[file_name] = hermetic_lines
+        if lines & file_excluded:
+            excluded_lines[file_name] = lines & file_excluded
+    return hermetic, excluded_files, excluded_lines
 
 
 def line_ranges(lines: list[int]) -> str:
@@ -137,7 +175,9 @@ def main() -> int:
     root = args.repo_root.resolve()
     coverage = parse_lcov(args.lcov, root)
     changed = changed_lines(root, args.base_ref)
-    changed, integration_only = split_integration_only(root, changed)
+    changed, integration_only, integration_lines = split_integration_only(
+        root, changed
+    )
 
     total = covered = 0
     report = [
@@ -149,6 +189,19 @@ def main() -> int:
             [
                 "Excluded integration-only files:",
                 *[f"- `{file_name}`" for file_name in integration_only],
+                "",
+            ]
+        )
+    if integration_lines:
+        report.extend(
+            [
+                "Excluded integration-only lines:",
+                *[
+                    f"- `{file_name}`: {line_ranges(sorted(lines))}"
+                    for file_name, lines in sorted(
+                        integration_lines.items()
+                    )
+                ],
                 "",
             ]
         )

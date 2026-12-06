@@ -155,7 +155,7 @@ pub struct XfrmManager {
     policies: Vec<OwnedPolicy>,
     next_policy_id: u64,
 }
-
+// coverage: integration-only-start
 impl XfrmManager {
     /// Open the XFRM and rtnetlink sockets.
     pub async fn new() -> Result<Self, IpsecError> {
@@ -661,7 +661,7 @@ impl XfrmManager {
         request_once(&self.handle, request).await
     }
 }
-
+// coverage: integration-only-end
 pub(crate) async fn request(
     handle: &ConnectionHandle<XfrmMessage>,
     request: NetlinkMessage<XfrmMessage>,

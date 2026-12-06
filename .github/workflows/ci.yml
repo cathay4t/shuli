@@ -187,20 +187,34 @@ jobs:
       - name: Run wired veth and MKA tests
         run: |
           set -o pipefail
-          sudo -E cargo test -p shuli-wired --lib \
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "RUST_TEST_THREADS=${RUST_TEST_THREADS:-1}" \
+            "RUST_LOG=${RUST_LOG:-}" "RUST_BACKTRACE=${RUST_BACKTRACE:-1}" \
+            "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}" \
+            cargo test -p shuli-wired --lib \
             --features wired-integration-tests 2>&1 | \
             tee artifacts/wired/test.log
 
       - name: Run daemon veth and DHCP tests
         run: |
           set -o pipefail
-          sudo -E cargo test -p shulid --features \
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "RUST_TEST_THREADS=${RUST_TEST_THREADS:-1}" \
+            "RUST_LOG=${RUST_LOG:-}" "RUST_BACKTRACE=${RUST_BACKTRACE:-1}" \
+            "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}" \
+            cargo test -p shulid --features \
             daemon-integration-tests 2>&1 | \
             tee -a artifacts/wired/test.log
 
       - name: Collect failure artifacts
         if: failure()
-        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/wired
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            ./scripts/collect_test_artifacts.sh artifacts/wired
 
       - name: Upload failure artifacts
         if: failure()
@@ -236,13 +250,21 @@ jobs:
       - name: Run XFRM ownership tests
         run: |
           set -o pipefail
-          sudo -E cargo test -p shuli-ipsec --lib \
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "RUST_TEST_THREADS=${RUST_TEST_THREADS:-1}" \
+            "RUST_LOG=${RUST_LOG:-}" "RUST_BACKTRACE=${RUST_BACKTRACE:-1}" \
+            "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}" \
+            cargo test -p shuli-ipsec --lib \
             --features xfrm-integration-tests,strongswan-interop-tests \
             2>&1 | tee artifacts/ipsec-xfrm/test.log
 
       - name: Collect failure artifacts
         if: failure()
-        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/ipsec-xfrm
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            ./scripts/collect_test_artifacts.sh artifacts/ipsec-xfrm
 
       - name: Upload failure artifacts
         if: failure()
@@ -287,13 +309,21 @@ jobs:
       - name: Run shuli-wifi against shuli-ap
         run: |
           set -o pipefail
-          sudo -E cargo test -p shuli-wifi --lib \
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "RUST_TEST_THREADS=${RUST_TEST_THREADS:-1}" \
+            "RUST_LOG=${RUST_LOG:-}" "RUST_BACKTRACE=${RUST_BACKTRACE:-1}" \
+            "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}" \
+            cargo test -p shuli-wifi --lib \
             --features hwsim-tests 2>&1 | \
             tee artifacts/rust-hwsim/test.log
 
       - name: Collect failure artifacts
         if: failure()
-        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/rust-hwsim
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            ./scripts/collect_test_artifacts.sh artifacts/rust-hwsim
 
       - name: Upload failure artifacts
         if: failure()
@@ -322,7 +352,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             dnsmasq hostapd iproute2 iputils-ping kmod iw \
-            python3-pytest wireless-regdb wpa_supplicant
+            python3-pytest wireless-regdb wpasupplicant
 
       - name: Prepare WiFi test environment
         run: |
@@ -342,11 +372,16 @@ jobs:
       - name: Run daemon and legacy interoperability matrix
         run: |
           set -o pipefail
-          sudo -E pytest -q tests 2>&1 | tee artifacts/pytest/test.log
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "SHULI_TEST_KEEP=$SHULI_TEST_KEEP" \
+            "SHULI_TEST_RUN_DIR=$SHULI_TEST_RUN_DIR" \
+            pytest -q tests 2>&1 | tee artifacts/pytest/test.log
 
       - name: Collect failure artifacts
         if: failure()
-        run: sudo -E ./scripts/collect_test_artifacts.sh artifacts/pytest
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            ./scripts/collect_test_artifacts.sh artifacts/pytest
 
       - name: Upload failure artifacts
         if: failure()

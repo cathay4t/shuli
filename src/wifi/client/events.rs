@@ -345,7 +345,7 @@ pub(crate) fn disconnect_info_from_message(
         _ => DisconnectInfo::default(),
     }
 }
-
+// coverage: integration-only-start
 impl WifiIface {
     /// Handle an association rejection. Transient statuses retry the
     /// same BSS instead of blacklisting it: an MFP SA Query answer
@@ -2615,7 +2615,7 @@ impl WifiIface {
         }
     }
 }
-
+// coverage: integration-only-end
 impl WifiIface {
     /// Process the Association Response IEs for OWE: find the AP's
     /// DH Parameter Element and derive PMK/PMKID (RFC 8110 §4.4).

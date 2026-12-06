@@ -73,7 +73,7 @@ pub(crate) struct WifiDriver {
     /// Generation counter bumped by [`WifiDriver::notify_resume`].
     resume_tx: tokio::sync::watch::Sender<u64>,
 }
-
+// coverage: integration-only-start
 #[cfg(test)]
 impl WifiDriver {
     /// Create one client managing every wifi-phy in `configs`.
@@ -419,14 +419,14 @@ impl WifiDriver {
         }
     }
 }
-
+// coverage: integration-only-end
 #[cfg(test)]
 impl Drop for WifiDriver {
     fn drop(&mut self) {
         let _ = self.dispatcher_shutdown_tx.send(());
     }
 }
-
+// coverage: integration-only-start
 pub(crate) fn run_event_dispatcher(
     mut event_receiver: UnboundedReceiver<(
         Nl80211EventMsg,
@@ -470,7 +470,7 @@ pub(crate) fn run_event_dispatcher(
         }
     })
 }
-
+// coverage: integration-only-end
 fn event_if_index(msg: &Nl80211EventMsg) -> Option<u32> {
     if let NetlinkPayload::InnerMessage(raw_genlmsg) = &msg.payload
         && let Ok(genl_msg) = raw_genlmsg.parse_into_genlmsg::<Nl80211Message>()

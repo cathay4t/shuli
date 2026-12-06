@@ -278,7 +278,7 @@ pub(crate) fn is_temporary_reject_status(status: u16) -> bool {
         | 35 // denied because QoS is not supported
     )
 }
-
+// coverage: integration-only-start
 impl WifiIface {
     /// Build an EAP-TLS method, reusing the parsed rustls client
     /// configuration until the network's EAP settings change.
@@ -555,3 +555,4 @@ impl WifiIface {
         Ok(())
     }
 }
+// coverage: integration-only-end

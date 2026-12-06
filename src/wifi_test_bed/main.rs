@@ -79,11 +79,14 @@ fn elevate(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let error = Command::new("sudo")
-        .arg("-E")
-        .arg(executable)
-        .args(&args[1..])
-        .exec();
+    let mut command = Command::new("sudo");
+    command.arg("env");
+    for name in ["PATH", "HOME", "RUST_LOG", "RUST_BACKTRACE"] {
+        if let Ok(value) = env::var(name) {
+            command.arg(format!("{name}={value}"));
+        }
+    }
+    let error = command.arg(executable).args(&args[1..]).exec();
     eprintln!(
         "wifi_test_bed: root privileges are required and `sudo` failed: \
          {error}"

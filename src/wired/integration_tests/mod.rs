@@ -55,7 +55,8 @@ fn require_root() {
         is_root(),
         concat!(
             "wired integration tests require root; rerun with ",
-            "`sudo -E cargo test -p shuli-wired --lib ",
+            "`sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test ",
+            "-p shuli-wired --lib ",
             "--features wired-integration-tests`"
         )
     );

@@ -344,7 +344,7 @@ Common:
   --list                    list cases
   -h, --help                show this help
 
-The command elevates itself through `sudo -E` when not already root.
+The command elevates itself through `sudo env` when not already root.
 "#
 }
 

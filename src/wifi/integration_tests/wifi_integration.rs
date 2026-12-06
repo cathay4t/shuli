@@ -15,7 +15,8 @@
 //! them serially with:
 //!
 //! ```text
-//! sudo -E cargo test -p shuli-wifi --lib --features hwsim-tests
+//! sudo env "PATH=$PATH" "HOME=$HOME" cargo test \
+//!   -p shuli-wifi --lib --features hwsim-tests
 //! ```
 //!
 //! The radios themselves are created exactly once per test process.
@@ -6066,7 +6067,8 @@ fn require_root() {
         is_root(),
         concat!(
             "hwsim integration tests require root; rerun with ",
-            "`sudo -E cargo test -p shuli-wifi --lib ",
+            "`sudo env \"PATH=$PATH\" \"HOME=$HOME\" cargo test ",
+            "-p shuli-wifi --lib ",
             "--features hwsim-tests`"
         )
     );

@@ -22,8 +22,9 @@ fn require_root() {
     assert_eq!(
         String::from_utf8_lossy(&uid).trim(),
         "0",
-        "daemon integration tests require root; rerun with `sudo -E cargo \
-         test -p shulid --bin shulid --features daemon-integration-tests`"
+        "daemon integration tests require root; rerun with `sudo env \
+         \"PATH=$PATH\" \"HOME=$HOME\" cargo test -p shulid --bin shulid \
+         --features daemon-integration-tests`"
     );
 }
 

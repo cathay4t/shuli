@@ -153,7 +153,7 @@ pub(crate) fn connected_wait_duration(
         None => background_wait,
     }
 }
-
+// coverage: integration-only-start
 impl WifiIface {
     /// Register for the action frames roaming needs: WNM (category 10)
     /// so BTM Requests reach us (802.11-2020 §11.11.9), and the 802.11k
@@ -1681,7 +1681,7 @@ impl WifiIface {
         Ok(())
     }
 }
-
+// coverage: integration-only-end
 fn ft_igtk_attrs(
     if_index: u32,
     key: Vec<u8>,

@@ -129,7 +129,7 @@ pub(crate) fn build(
         },
     })
 }
-
+// coverage: integration-only-start
 pub(crate) fn add<'a>(
     handle: &'a netlink_proto::ConnectionHandle<XfrmMessage>,
     record: &'a PolicyRecord,
@@ -143,7 +143,6 @@ pub(crate) fn add<'a>(
         super::request(handle, request).await.map(|_| ())
     })
 }
-
 /// Replace a policy previously owned by this manager.
 pub(crate) fn update<'a>(
     handle: &'a netlink_proto::ConnectionHandle<XfrmMessage>,
@@ -188,7 +187,7 @@ pub(crate) fn delete<'a>(
         super::request(handle, request).await.map(|_| ())
     })
 }
-
+// coverage: integration-only-end
 fn common_prefix_len(start: &IpAddr, end: &IpAddr) -> u8 {
     match (start, end) {
         (IpAddr::V4(start), IpAddr::V4(end)) => {

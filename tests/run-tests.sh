@@ -19,9 +19,13 @@ PROJECT_PATH="$(dirname "$EXEC_PATH")"
 PYTEST_TARGETS=${PYTEST_TARGETS:-tests}
 
 if [ $UID -ne 0 ]; then
-    SUDO="sudo -E"
+    SUDO=(
+        sudo env "PATH=$PATH" "HOME=$HOME"
+        "SHULI_TEST_KEEP=${SHULI_TEST_KEEP:-}"
+        "SHULI_TEST_RUN_DIR=${SHULI_TEST_RUN_DIR:-}"
+    )
 else
-    SUDO=""
+    SUDO=()
 fi
 
 # Build the shulid binary if it is missing.
@@ -33,4 +37,4 @@ cd "$EXEC_PATH"
 if [ $# -eq 0 ]; then
     set -- "$PYTEST_TARGETS"
 fi
-$SUDO pytest --verbose --verbose --durations=5 "$@"
+"${SUDO[@]}" pytest --verbose --verbose --durations=5 "$@"
