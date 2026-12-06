@@ -552,6 +552,21 @@ fn dh_groups_agree() {
 }
 
 #[test]
+fn modp_public_values_are_fixed_width_and_reject_invalid_peers() {
+    let pair =
+        crypto::DhKeyPair::generate(crate::config::DhGroup::Modp2048).unwrap();
+    assert_eq!(pair.public().len(), 256);
+
+    for peer_public in [vec![0u8; 256], vec![0u8; 257]] {
+        let pair =
+            crypto::DhKeyPair::generate(crate::config::DhGroup::Modp2048)
+                .unwrap();
+        let error = pair.agree(&peer_public).unwrap_err();
+        assert_eq!(error.kind, crate::IpsecErrorKind::Ike);
+    }
+}
+
+#[test]
 fn ipnet_handles_default_prefix() {
     let network =
         crate::config::IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)), 0)

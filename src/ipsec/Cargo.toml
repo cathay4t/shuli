@@ -22,6 +22,7 @@ cbc.workspace = true
 aes.workspace = true
 subtle.workspace = true
 getrandom.workspace = true
+crypto-bigint.workspace = true
 tokio.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true
@@ -35,7 +36,6 @@ rtnetlink.workspace = true
 rustls.workspace = true
 rustls-webpki = "0.103"
 zeroize = { version = "1", features = ["derive"] }
-num-bigint = "0.4"
 
 [features]
 default = []

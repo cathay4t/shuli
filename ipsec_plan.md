@@ -889,8 +889,9 @@ The feasibility decisions are now recorded here:
 - **X.509** parsing and path validation use `rustls-webpki`
   (Apache-2.0-compatible); signatures, ECDH, AEAD, and HMAC use `ring`;
   AES-CBC and the AES key-wrap/CMAC helpers use RustCrypto.
-- **MODP-2048** is implemented with `num-bigint` constant-length modular
-  exponentiation; ECP-256, ECP-384, and X25519 use `ring`.
+- **MODP-2048** is implemented with fixed-width `crypto-bigint::U2048`
+  constant-time modular exponentiation; ECP-256, ECP-384, and X25519 use
+  `ring`.
 - The XFRM layer talks to the kernel through `netlink-packet-xfrm` and
   `netlink-proto` directly; no `xfrmnetlink` high-level dependency is
   used.

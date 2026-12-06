@@ -9,7 +9,7 @@ use aes::{Aes128, Aes192, Aes256};
 use cbc::cipher::{
     BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::NoPadding,
 };
-use num_bigint::BigUint;
+use crypto_bigint::{U2048, modular::ConstMontyForm};
 use ring::{
     aead,
     agreement::{self, EphemeralPrivateKey, UnparsedPublicKey},
@@ -309,7 +309,7 @@ pub struct DhKeyPair {
 
 enum DhPrivate {
     Ephemeral(EphemeralPrivateKey),
-    Modp(Zeroizing<Vec<u8>>),
+    Modp(Zeroizing<U2048>),
 }
 
 impl DhKeyPair {
@@ -348,17 +348,16 @@ impl DhKeyPair {
             }
             DhPrivate::Modp(private) => {
                 let prime = modp_prime();
-                let peer = BigUint::from_bytes_be(peer_public);
-                if peer <= BigUint::from(1u8)
-                    || peer >= &prime - BigUint::from(1u8)
+                let peer = modp_peer_public(peer_public)?;
+                if peer <= U2048::ONE || peer >= prime.wrapping_sub(&U2048::ONE)
                 {
                     return Err(IpsecError::ike(
                         "peer MODP public value is out of range",
                     ));
                 }
-                let exponent = BigUint::from_bytes_be(&private);
-                let shared = peer.modpow(&exponent, &prime);
-                Ok(Zeroizing::new(pad_left(&shared.to_bytes_be(), 256)))
+                let shared =
+                    Modp2048Element::new(&peer).pow(&private).retrieve();
+                Ok(Zeroizing::new(shared.to_be_bytes().as_slice().to_vec()))
             }
         }
     }
@@ -398,18 +397,21 @@ impl DhKeyPair {
             }
             DhGroup::Modp2048 => {
                 let prime = modp_prime();
-                let mut exponent = Zeroizing::new(vec![0u8; 256]);
-                random_bytes(&mut exponent)?;
-                let exponent = BigUint::from_bytes_be(&exponent)
-                    % (&prime - BigUint::from(2u8))
-                    + BigUint::from(2u8);
-                let public = BigUint::from(2u8).modpow(&exponent, &prime);
-                let public = pad_left(&public.to_bytes_be(), 256);
-                let exponent = Zeroizing::new(exponent.to_bytes_be());
+                let mut random = Zeroizing::new([0u8; MODP2048_BYTES]);
+                random_bytes(&mut *random)?;
+                let exponent = U2048::from_be_slice(&*random)
+                    % prime.wrapping_sub(&U2048::from_u8(2))
+                    + U2048::from_u8(2);
+                let public = Modp2048Element::new(&U2048::from_u8(2))
+                    .pow(&exponent)
+                    .retrieve()
+                    .to_be_bytes()
+                    .as_slice()
+                    .to_vec();
                 Ok(Self {
                     group,
                     public,
-                    private: DhPrivate::Modp(exponent),
+                    private: DhPrivate::Modp(Zeroizing::new(exponent)),
                 })
             }
             DhGroup::None => Err(IpsecError::ike(
@@ -433,19 +435,12 @@ fn agreement_algorithm(
     }
 }
 
-fn pad_left(value: &[u8], length: usize) -> Vec<u8> {
-    if value.len() >= length {
-        value[value.len() - length..].to_vec()
-    } else {
-        let mut padded = vec![0u8; length - value.len()];
-        padded.extend_from_slice(value);
-        padded
-    }
-}
+const MODP2048_BYTES: usize = 256;
 
-/// RFC 3526 group 14 (2048-bit MODP) prime.
-fn modp_prime() -> BigUint {
-    const PRIME_HEX: &str = concat!(
+crypto_bigint::const_monty_params!(
+    Modp2048,
+    U2048,
+    concat!(
         "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1",
         "29024E088A67CC74020BBEA63B139B22514A08798E3404DD",
         "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245",
@@ -457,8 +452,26 @@ fn modp_prime() -> BigUint {
         "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9",
         "DE2BCBF6955817183995497CEA956AE515D2261898FA0510",
         "15728E5A8AACAA68FFFFFFFFFFFFFFFF"
-    );
-    BigUint::parse_bytes(PRIME_HEX.as_bytes(), 16).expect("valid MODP prime")
+    ),
+    "RFC 3526 group 14 (2048-bit MODP) modulus"
+);
+
+type Modp2048Element = ConstMontyForm<Modp2048, { U2048::LIMBS }>;
+
+/// RFC 3526 group 14 (2048-bit MODP) prime.
+fn modp_prime() -> U2048 {
+    Modp2048Element::MODULUS.get_copy()
+}
+
+fn modp_peer_public(peer_public: &[u8]) -> Result<U2048, IpsecError> {
+    if peer_public.len() > MODP2048_BYTES {
+        return Err(IpsecError::ike(
+            "peer MODP public value is longer than the group modulus",
+        ));
+    }
+    let mut padded = [0u8; MODP2048_BYTES];
+    padded[MODP2048_BYTES - peer_public.len()..].copy_from_slice(peer_public);
+    Ok(U2048::from_be_slice(&padded))
 }
 
 /// RFC 7383 fragment payload body.
