@@ -242,6 +242,47 @@ tools/run_physical_test_bed.sh
 CASES=open,he40 tools/run_physical_test_bed.sh
 ```
 
+## Performance benchmark
+
+`benchmark/` compares the shuli daemons against the reference WiFi stack on
+the physical MT7921U test bed.  It exercises all four AP/STA pairings, so
+`shuli-apd` is measured with both `wpa_supplicant` and `shulid`, and `shulid`
+is measured with both `hostapd` and `shuli-apd`.  The test uses WPA2-PSK,
+2.4 GHz HT20, three runs per pairing, six seconds of idle sampling, and ten
+seconds of iperf3 TCP traffic in each direction.
+
+```sh
+./run_benchmark.sh <AP_NODE_IP> <STA_NODE_IP>
+```
+
+The harness records process CPU from per-thread scheduler runtime, RSS from
+`/proc/<pid>/status`, and receiver TCP throughput from iperf3.  See
+[`benchmark/README.md`](benchmark/README.md) for prerequisites, options, and
+the measurement details.
+
+![Benchmark chart](benchmark/results/benchmark.png)
+
+| Process | Role | Idle CPU (median) | TCP-load CPU (median) | RSS (median) |
+| --- | --- | ---: | ---: | ---: |
+| hostapd | AP | 0.0000% | 0.0002% | 10.20 MiB |
+| shuli-apd | AP | 0.0000% | 0.0000% | 7.50 MiB |
+| wpa_supplicant | STA | 0.0012% | 0.0004% | 10.90 MiB |
+| shulid | STA | 0.0000% | 0.0000% | 10.22 MiB |
+
+All daemons stayed well below 0.1% of one CPU core.  After changing the AP
+housekeeping from fixed polling to deadline-based timers, `shuli-apd` no
+longer shows measurable CPU in the ten-second traffic windows.  The CPU dots
+in the chart expose individual runs; one idle sample includes a transient
+re-association and is not a steady-state timer cost.
+`shuli-apd` used about 26% less RSS than `hostapd`, and `shulid` used about
+6% less RSS than `wpa_supplicant`.  TCP throughput stayed in the same
+25-39 Mbit/s range for every pairing.  CCMP frame forwarding is entirely in
+the kernel, so the userspace shuli control path does not add a WiFi data
+path penalty.  The downlink and uplink medians are 32.3 and 37.9 Mbit/s for
+the native shuli pair, versus 29.3 and 35.5 Mbit/s for the reference pair;
+the direction-to-direction spread is 2.4 GHz RF and rate-adaptation noise,
+not a consistent shuli penalty.
+
 ## Installing and running shulid
 
 Build and install the daemons, the systemd units, and the default config:
