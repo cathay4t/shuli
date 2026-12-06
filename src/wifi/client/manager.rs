@@ -234,6 +234,7 @@ pub struct WifiInterface {
 
 struct WifiService {
     handle: Nl80211Handle,
+    connection_task: Mutex<Option<JoinHandle<()>>>,
     iface_tx_by_if_index: Arc<RwLock<HashMap<u32, WifiEventSender>>>,
     dispatcher_shutdown_tx: mpsc::UnboundedSender<()>,
     resume_tx: watch::Sender<u64>,
@@ -300,7 +301,9 @@ impl WifiClient {
                 Nl80211MulticastGroup::Config,
             ])
             .map_err(|e| WifiError::new(ErrorKind::Config, e.to_string()))?;
-        tokio::spawn(conn);
+        let connection_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
 
         let iface_tx_by_if_index =
             Arc::new(RwLock::new(HashMap::<u32, WifiEventSender>::new()));
@@ -318,6 +321,7 @@ impl WifiClient {
         Ok(Self {
             service: Arc::new(WifiService {
                 handle,
+                connection_task: Mutex::new(Some(connection_task)),
                 iface_tx_by_if_index,
                 dispatcher_shutdown_tx,
                 resume_tx,
@@ -637,6 +641,15 @@ impl WifiClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn nl80211_connection_stopped(&self) -> bool {
+        self.service
+            .connection_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    }
+
     /// Dump the kernel's current scan cache for an interface.
     pub async fn get_scan_result(
         iface_name: &str,
@@ -683,6 +696,14 @@ impl WifiClient {
 // coverage: integration-only-start
 impl Drop for WifiService {
     fn drop(&mut self) {
+        if let Some(task) = self
+            .connection_task
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            task.abort();
+        }
         let _ = self.dispatcher_shutdown_tx.send(());
         self.iface_tx_by_if_index
             .write()
@@ -721,7 +742,6 @@ async fn perform_shutdown(service: &WifiService) {
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    let _ = service.dispatcher_shutdown_tx.send(());
 
     let mut shutdowns = Vec::with_capacity(workers.len());
     for (id, worker) in workers {
@@ -736,6 +756,25 @@ async fn perform_shutdown(service: &WifiService) {
             WifiSubscriptionEvent::InterfaceRemoved { interface: id },
         ));
     }
+
+    // The worker shutdown above disconnects every interface, which makes
+    // cfg80211 emit DEL_STATION / DEAUTHENTICATE / DISCONNECT multicast
+    // events. Keep the event dispatcher and its receiver alive until those
+    // events have been drained. Then stop the connection before dropping
+    // the receiver: netlink-proto otherwise keeps the multicast socket
+    // subscribed without an event consumer and logs every remaining event
+    // as unsolicited.
+    let connection_task = service
+        .connection_task
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(task) = connection_task {
+        task.abort();
+        let _ = task.await;
+    }
+    let _ = service.dispatcher_shutdown_tx.send(());
+
     let _ = service
         .events_tx
         .send(Arc::new(WifiSubscriptionEvent::ClientShutdown));

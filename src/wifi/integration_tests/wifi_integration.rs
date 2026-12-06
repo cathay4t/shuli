@@ -1172,10 +1172,14 @@ async fn shutdown_client(client: &mut WifiClient) {
         .expect("client shutdown timed out");
 }
 
-async fn shutdown_manager(manager: WifiManager) {
+async fn shutdown_manager(manager: &WifiManager) {
     tokio::time::timeout(std::time::Duration::from_secs(5), manager.shutdown())
         .await
         .expect("manager shutdown timed out");
+    assert!(
+        manager.nl80211_connection_stopped(),
+        "manager shutdown left the nl80211 event socket alive"
+    );
 }
 
 async fn run_bounded(
@@ -2246,7 +2250,7 @@ async fn wifi_manager_reports_listen_interval_rejection() {
         error.msg.contains("assoc_denied_listen_interval_too_large"),
         "{error}"
     );
-    shutdown_manager(manager).await;
+    shutdown_manager(&manager).await;
 }
 
 #[rstest]
@@ -3310,7 +3314,7 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
         Some("Test-WIFI-PSK")
     );
 
-    shutdown_manager(manager).await;
+    shutdown_manager(&manager).await;
     let mut saw_shutdown = false;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while let Some(event) = subscription.recv().await {
@@ -3377,7 +3381,7 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
         .await;
     assert_eq!(first.current_state().link, LinkStatus::Connected);
 
-    shutdown_manager(manager).await;
+    shutdown_manager(&manager).await;
 }
 
 /// Control commands travel through the same safe event path as kernel
@@ -3432,7 +3436,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
     assert_eq!(revision, 2);
     wait_manager_connected(&iface, std::time::Duration::from_secs(30)).await;
 
-    shutdown_manager(manager).await;
+    shutdown_manager(&manager).await;
 }
 
 /// A wrong WPA2-PSK passphrase must surface as an explicit
