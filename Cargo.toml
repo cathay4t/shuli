@@ -30,7 +30,7 @@ shuli-ap = { path = "src/ap" }
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
-rmsd_yaml = "0.2.0"
+rmsd_yaml = "0.3.0"
 serde_json = "1"
 rstest = "0.26"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
