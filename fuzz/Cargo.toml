@@ -70,3 +70,10 @@ path = "fuzz_targets/route_attrs.rs"
 test = false
 doc = false
 bench = false
+
+# Keep the excluded fuzz workspace on the same unreleased `wl-nl80211`
+# station-get API as the main workspace. Patches do not cross workspace
+# boundaries, so the revision must be repeated here.
+[patch.crates-io.wl-nl80211]
+git = "https://github.com/rust-netlink/wl-nl80211.git"
+rev = "a4cbc7c384622e9168b8929d1f7e6424f0b9d041"

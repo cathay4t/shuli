@@ -1193,6 +1193,7 @@ impl WifiIface {
                     std::time::Instant::now(),
                     ap_roams,
                     self.roam.cqm.is_armed(),
+                    self.roam.signal_poll_interval,
                     self.roam.post_connect_scan_at,
                 );
                 let mut resumed = false;

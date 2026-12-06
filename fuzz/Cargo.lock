@@ -622,25 +622,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
-name = "num-integer"
-version = "0.1.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -787,9 +768,9 @@ dependencies = [
 
 [[package]]
 name = "rmsd_yaml"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7e751a2c09a598b0116bcc79dd3f86c4f980edc7eb551d774e5179c91169061"
+checksum = "586dbd6a753099afb97856bc8c3138fd9c0ec003e48159597d6867a7eff2c641"
 dependencies = [
  "indexmap",
  "log",
@@ -993,6 +974,7 @@ version = "0.3.0"
 dependencies = [
  "aes",
  "cbc",
+ "crypto-bigint",
  "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
@@ -1002,7 +984,6 @@ dependencies = [
  "netlink-packet-xfrm",
  "netlink-proto",
  "netlink-sys",
- "num-bigint",
  "ring",
  "rtnetlink",
  "rustls",
@@ -1276,8 +1257,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "wl-nl80211"
 version = "1.0.0-rc1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08ff9a4aa5f4122170decb5c4948fa7a18f1c825774590c98bddc433a82f3b13"
+source = "git+https://github.com/rust-netlink/wl-nl80211.git?rev=a4cbc7c384622e9168b8929d1f7e6424f0b9d041#a4cbc7c384622e9168b8929d1f7e6424f0b9d041"
 dependencies = [
  "futures-channel",
  "futures-core",

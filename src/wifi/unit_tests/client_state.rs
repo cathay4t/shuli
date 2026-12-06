@@ -2,9 +2,9 @@
 
 use super::{
     BssidIgnoreList, CqmState, Link, NetworkUpdate, ResumeAction, RoamEngine,
-    WaitDeadline, WifiState, bssid_ignore_timeout_secs, connection_is_live,
-    failure_retry_delay, network_update_action, next_scan_retry_interval,
-    pmksa_stale_ssids, resume_action,
+    SignalPollInterval, WaitDeadline, WifiState, bssid_ignore_timeout_secs,
+    connection_is_live, failure_retry_delay, network_update_action,
+    next_scan_retry_interval, pmksa_stale_ssids, resume_action,
 };
 #[cfg(feature = "enterprise")]
 use crate::EapConfig;
@@ -120,12 +120,16 @@ fn connection_is_live_covers_the_roam_scan_window() {
 fn roam_reset_clears_runtime_cqm_and_post_connect_flags() {
     let mut roam = RoamEngine {
         cqm: CqmState::Armed,
+        signal_poll_interval: SignalPollInterval::Idle,
+        last_roam_attempt: Some(std::time::Instant::now()),
         post_connect_scan: true,
         post_connect_scan_at: Some(std::time::Instant::now()),
         ..RoamEngine::default()
     };
     roam.reset();
     assert_eq!(roam.cqm, CqmState::Untried);
+    assert_eq!(roam.signal_poll_interval, SignalPollInterval::NearEdge);
+    assert!(roam.last_roam_attempt.is_none());
     assert!(!roam.post_connect_scan);
 }
 

@@ -36,7 +36,10 @@ use wl_nl80211::{
 
 use crate::{
     ETH_ALEN, ErrorKind, NetworkConfig, WifiError, WifiIface,
-    client::{CqmState, MlmeMode, WifiEvent, WifiState},
+    client::{
+        CqmState, MlmeMode, ROAM_RETRY_SEC, ROAM_SIGNAL_NEAR_EDGE_DB,
+        SignalPollInterval, WifiEvent, WifiState, is_enoent,
+    },
     config::SaePwe,
     crypto::{
         ft::{
@@ -50,6 +53,11 @@ use crate::{
 
 /// Pause signal-triggered roaming for this long after a completed roam.
 const ROAM_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Delay before retrying a signal-triggered roam scan that found no
+/// candidate. Matches iwd's `roam_retry_interval`.
+const ROAM_RETRY_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(ROAM_RETRY_SEC);
 
 /// Hysteresis (dBm) for the kernel connection quality monitor (CQM):
 /// after a LOW RSSI event the kernel only re-arms the HIGH event once
@@ -128,19 +136,21 @@ fn ft_reassoc_uses_rsnxe(
 /// event, or `None` for an unbounded (event-driven) wait.
 ///
 /// The base wait is the CQM/background-scan cadence when the AP supports
-/// managed roaming; an armed one-shot post-connect scan bounds the wait
-/// so it fires on time.
+/// managed roaming, or the adaptive signal-poll cadence when CQM is not
+/// armed; an armed one-shot post-connect scan bounds the wait so it
+/// fires on time.
 pub(crate) fn connected_wait_duration(
     now: std::time::Instant,
     ap_supports_roam: bool,
     cqm_armed: bool,
+    signal_poll_interval: SignalPollInterval,
     post_connect_deadline: Option<std::time::Instant>,
 ) -> Option<std::time::Duration> {
     let background_wait = if ap_supports_roam {
         Some(std::time::Duration::from_secs(if cqm_armed {
             BACKGROUND_SCAN_SECS
         } else {
-            crate::client::ROAM_SIGNAL_CHECK_SECS
+            signal_poll_interval.secs()
         }))
     } else {
         None
@@ -153,6 +163,16 @@ pub(crate) fn connected_wait_duration(
         None => background_wait,
     }
 }
+
+/// Pick the fallback signal-poll cadence from the current signal.
+fn signal_poll_interval(threshold: i32, signal: i32) -> SignalPollInterval {
+    if signal < threshold + ROAM_SIGNAL_NEAR_EDGE_DB {
+        SignalPollInterval::NearEdge
+    } else {
+        SignalPollInterval::Idle
+    }
+}
+
 // coverage: integration-only-start
 impl WifiIface {
     /// Register for the action frames roaming needs: WNM (category 10)
@@ -307,7 +327,9 @@ impl WifiIface {
     /// Connected-state tick: poll the current AP's signal level and
     /// start a roam scan when it drops below the threshold. This is the
     /// fallback used when the driver has no kernel connection quality
-    /// monitor (see [`Self::arm_cqm`]).
+    /// monitor (see [`Self::arm_cqm`]). The sample also selects the next
+    /// poll cadence: short near the threshold, long when the signal is
+    /// comfortably above it.
     pub(crate) async fn check_roam_conditions(&mut self) {
         let Some(threshold) = self.roam_threshold() else {
             return;
@@ -318,13 +340,6 @@ impl WifiIface {
         if self.roam.ft_roam.is_some() || self.roam.roam_scan {
             return;
         }
-        // Cooldown after the previous roam: with equal-signal BSSes the
-        // threshold check alone would ping-pong the client forever.
-        if let Some(last) = self.roam.last_roam
-            && last.elapsed() < ROAM_COOLDOWN
-        {
-            return;
-        }
         let signal = match self.current_signal_dbm().await {
             Ok(Some(signal)) => signal,
             Ok(None) => return,
@@ -333,13 +348,37 @@ impl WifiIface {
                 return;
             }
         };
+        self.roam.signal_poll_interval =
+            signal_poll_interval(threshold, signal);
+        if signal >= threshold + CQM_RSSI_HYST_DBM as i32 {
+            // The low-signal episode is over: the next drop starts a
+            // fresh quick-scan-first episode, and a failed-scan retry
+            // backoff no longer applies.
+            self.roam.roam_scan_full = false;
+            self.roam.last_roam_attempt = None;
+            return;
+        }
         if signal >= threshold {
+            return;
+        }
+        // Cooldown after the previous roam: with equal-signal BSSes the
+        // threshold check alone would ping-pong the client forever.
+        if let Some(last) = self.roam.last_roam
+            && last.elapsed() < ROAM_COOLDOWN
+        {
+            return;
+        }
+        // A scan that found no candidate is not repeated on every poll.
+        if let Some(last) = self.roam.last_roam_attempt
+            && last.elapsed() < ROAM_RETRY_INTERVAL
+        {
             return;
         }
         log::trace!(
             "signal {signal} dBm below roam threshold {threshold} dBm; \
              scanning for roam candidates"
         );
+        self.roam.last_roam_attempt = Some(std::time::Instant::now());
         self.roam.background_scan = false;
         self.trigger_roam_scan(false).await;
     }
@@ -480,18 +519,26 @@ impl WifiIface {
                 {
                     return;
                 }
+                if let Some(last) = self.roam.last_roam_attempt
+                    && last.elapsed() < ROAM_RETRY_INTERVAL
+                {
+                    return;
+                }
                 log::trace!(
                     "kernel CQM: signal {rssi} dBm below the roam threshold; \
                      scanning for roam candidates"
                 );
+                self.roam.last_roam_attempt = Some(std::time::Instant::now());
                 self.roam.background_scan = false;
                 self.trigger_roam_scan(false).await;
             }
             Nl80211CqmRssiThresholdEvent::High => {
                 log::debug!("kernel CQM: signal {rssi} dBm recovered");
                 // The low-signal episode is over: the next LOW starts a
-                // fresh quick scan again.
+                // fresh quick scan again and a failed-scan backoff no
+                // longer applies.
                 self.roam.roam_scan_full = false;
+                self.roam.last_roam_attempt = None;
                 // The signal recovered above the roam threshold while a
                 // roam scan started by the earlier LOW crossing is still
                 // in flight: the current BSS is healthy again, so cancel
@@ -613,44 +660,44 @@ impl WifiIface {
     }
 
     /// Signal level (dBm) of the station entry for the current BSSID via
-    /// `NL80211_CMD_GET_STATION`.
+    /// a targeted `NL80211_CMD_GET_STATION`, without a station dump.
     pub(crate) async fn current_signal_dbm(
         &mut self,
     ) -> Result<Option<i32>, WifiError> {
         use futures_util::TryStreamExt;
-        use wl_nl80211::{
-            Nl80211Attr, Nl80211StationHandle, Nl80211StationInfo,
-        };
+        use wl_nl80211::{Nl80211Attr, Nl80211StationInfo};
 
-        let station_handle =
-            Nl80211StationHandle::new(self.core.nl.handle.clone());
-        let mut stream =
-            station_handle.dump(self.core.nl.if_index).execute().await;
-        while let Some(msg) = stream
-            .try_next()
-            .await
-            .map_err(|e| WifiError::new(ErrorKind::Nl80211, e.to_string()))?
-        {
-            let mut mac = None;
-            let mut signal = None;
+        let mut stream = self
+            .core
+            .nl
+            .handle
+            .station()
+            .get(self.core.nl.if_index, self.link.bss_info.bssid)
+            .execute()
+            .await;
+        loop {
+            let msg = match stream.try_next().await {
+                Ok(Some(msg)) => msg,
+                Ok(None) => return Ok(None),
+                Err(e) if is_enoent(&e) => return Ok(None),
+                Err(e) => {
+                    return Err(WifiError::new(
+                        ErrorKind::Nl80211,
+                        e.to_string(),
+                    ));
+                }
+            };
             for attr in &msg.payload.attributes {
-                match attr {
-                    Nl80211Attr::Mac(m) => mac = Some(*m),
-                    Nl80211Attr::StationInfo(infos) => {
-                        for info in infos {
-                            if let Nl80211StationInfo::Signal(dbm) = info {
-                                signal = Some(*dbm as i32);
-                            }
-                        }
+                let Nl80211Attr::StationInfo(infos) = attr else {
+                    continue;
+                };
+                for info in infos {
+                    if let Nl80211StationInfo::Signal(dbm) = info {
+                        return Ok(Some(*dbm as i32));
                     }
-                    _ => {}
                 }
             }
-            if mac == Some(self.link.bss_info.bssid) && signal.is_some() {
-                return Ok(signal);
-            }
         }
-        Ok(None)
     }
 
     /// Handle a received WNM action frame (registered via

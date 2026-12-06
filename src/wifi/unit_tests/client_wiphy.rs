@@ -70,3 +70,20 @@ fn control_port_uses_nl80211_only_when_advertised() {
         ControlPortMode::RawEapol
     );
 }
+
+fn netlink_error(code: i32) -> wl_nl80211::Nl80211Error {
+    use std::num::NonZeroI32;
+
+    let mut error = netlink_packet_core::ErrorMessage::default();
+    error.code = NonZeroI32::new(code);
+    wl_nl80211::Nl80211Error::NetlinkError(error)
+}
+
+#[test]
+fn enoent_classifier_matches_only_vanished_station_errors() {
+    assert!(is_enoent(&netlink_error(-2)));
+    assert!(!is_enoent(&netlink_error(-95)));
+    assert!(!is_enoent(&wl_nl80211::Nl80211Error::Bug(
+        "test".to_string()
+    )));
+}

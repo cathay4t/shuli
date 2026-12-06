@@ -125,6 +125,16 @@ pub(crate) fn is_eopnotsupp(e: &wl_nl80211::Nl80211Error) -> bool {
     )
 }
 
+/// Whether the netlink error is `-ENOENT`, e.g. the station vanished
+/// between the poll decision and the targeted `GET_STATION` request.
+pub(crate) fn is_enoent(e: &wl_nl80211::Nl80211Error) -> bool {
+    matches!(
+        e,
+        wl_nl80211::Nl80211Error::NetlinkError(err)
+            if err.code == std::num::NonZeroI32::new(-2)
+    )
+}
+
 /// Build one PNO chunk the way wpa_supplicant does: reserve one slot
 /// for the wildcard probe when visible networks are configured, then
 /// take a contiguous slice of the rotating hidden SSID list within

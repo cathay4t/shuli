@@ -7,8 +7,9 @@ use super::EapPeer;
 use super::{
     AttemptGeneration, AuthMethod, ControlPort, FAST_RECONNECT_DELAY_MS,
     FourWayState, OweAuth, PmksaCache, PmksaEntry, RETRY_AUTH_SEC,
-    RETRY_BACKOFF_MAX_SEC, SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS,
-    STARTUP_RETRY_SEC, WifiEventReceiver, WifiEventSender,
+    RETRY_BACKOFF_MAX_SEC, ROAM_SIGNAL_CHECK_SECS, ROAM_SIGNAL_IDLE_CHECK_SECS,
+    SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS, STARTUP_RETRY_SEC,
+    WifiEventReceiver, WifiEventSender,
 };
 use crate::{
     BssInfo, ETH_ALEN, NetworkConfig, ShuliNl80211Connection, WifiConfig,
@@ -560,6 +561,27 @@ impl CqmState {
     }
 }
 
+/// Cadence of the fallback signal poll while the driver has no kernel
+/// connection quality monitor (CQM).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SignalPollInterval {
+    /// The signal is close to the roam threshold: poll frequently so a
+    /// downgrade is noticed before the link becomes unusable.
+    #[default]
+    NearEdge,
+    /// The signal is comfortably above the roam threshold: poll slowly.
+    Idle,
+}
+
+impl SignalPollInterval {
+    pub(crate) fn secs(self) -> u64 {
+        match self {
+            Self::NearEdge => ROAM_SIGNAL_CHECK_SECS,
+            Self::Idle => ROAM_SIGNAL_IDLE_CHECK_SECS,
+        }
+    }
+}
+
 /// Roaming state: in-flight FT roams, roam scans, BTM/RRM bookkeeping
 /// and the CQM/background-scan triggers.
 #[derive(Default)]
@@ -601,10 +623,18 @@ pub(crate) struct RoamEngine {
     /// `ROAM_COOLDOWN_SECS` afterwards so equal-signal BSSes do not
     /// ping-pong the client.
     pub(crate) last_roam: Option<std::time::Instant>,
+    /// When the last signal-triggered roam scan was started. A failed
+    /// scan (no candidate found) must not be repeated on every poll, so
+    /// the next attempt waits `ROAM_RETRY_SEC` (iwd's
+    /// `roam_retry_interval`).
+    pub(crate) last_roam_attempt: Option<std::time::Instant>,
     /// Setup state of the kernel connection quality monitor (CQM) for
     /// this association. Only `Armed` waits for
     /// `NL80211_CMD_NOTIFY_CQM`; the other states poll the signal.
     pub(crate) cqm: CqmState,
+    /// Current cadence of the fallback signal poll while CQM is
+    /// unavailable.
+    pub(crate) signal_poll_interval: SignalPollInterval,
     /// Whether the scan in flight was started by the low-frequency
     /// proactive background scan: only a strictly stronger BSS qualifies
     /// for a same-ESS roam (an equal-signal one would ping-pong on every
@@ -681,9 +711,12 @@ impl AuthSession {
 
 impl RoamEngine {
     /// CQM is scoped to one association. Every new authentication
-    /// attempt and every lost link starts from an untried monitor.
+    /// attempt and every lost link starts from an untried monitor and
+    /// the short signal-poll cadence.
     pub(crate) fn reset_cqm(&mut self) {
         self.cqm = CqmState::Untried;
+        self.signal_poll_interval = SignalPollInterval::default();
+        self.last_roam_attempt = None;
     }
 
     /// Drop the per-attempt roam, BTM/RRM and cooldown bookkeeping that
@@ -700,6 +733,7 @@ impl RoamEngine {
         self.pending_nr_dialog = None;
         self.neighbor_report_responses = 0;
         self.last_roam = None;
+        self.last_roam_attempt = None;
         self.reset_cqm();
         self.post_connect_scan = false;
     }

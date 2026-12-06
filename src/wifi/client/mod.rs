@@ -185,9 +185,20 @@ pub(crate) const ASSOC_COMEBACK_FALLBACK_MS: u64 = 1200;
 /// rejection before falling back to the normal BSS ignore/scan path.
 pub(crate) const ASSOC_COMEBACK_MAX_RETRIES: u8 = 3;
 /// Interval (seconds) at which the connected state polls the AP's signal
-/// when the driver has no kernel connection quality monitor (CQM) support:
-/// the fallback to the CQM event-driven roam trigger.
+/// when the driver has no kernel connection quality monitor (CQM) support
+/// and the signal is near the roam threshold: the fallback to the CQM
+/// event-driven roam trigger.
 pub(crate) const ROAM_SIGNAL_CHECK_SECS: u64 = 5;
+/// Interval (seconds) between fallback signal polls while the signal is
+/// comfortably above the roam threshold, so a healthy link does not wake
+/// the daemon every few seconds.
+pub(crate) const ROAM_SIGNAL_IDLE_CHECK_SECS: u64 = 30;
+/// Distance (dBm) above the roam threshold within which the fallback
+/// signal poll uses the short interval.
+pub(crate) const ROAM_SIGNAL_NEAR_EDGE_DB: i32 = 10;
+/// Interval (seconds) before retrying a signal-triggered roam scan that
+/// found no candidate. Matches iwd's `roam_retry_interval`.
+pub(crate) const ROAM_RETRY_SEC: u64 = 60;
 /// SAE retransmission period (seconds): 802.11-2020 §12.4.8.6.2 sets
 /// the t0 (retransmission) timer to `dot11RSNASAERetransPeriod`, whose
 /// MIB default is 2000 ms (iwd uses the same 2 s). While an SAE commit
@@ -220,10 +231,10 @@ pub use manager::{
 pub(crate) use state::{
     AuthSession, BssidIgnoreList, ControlPortMode, CqmState, FastReconnect,
     FourWayCompletion, IfaceCore, Link, MlmeMode, NetworkUpdate, ResumeAction,
-    RoamEngine, ScanEngine, WifiIface, WifiState, WiphyCaps, WowlanState,
-    association_result_applies, connection_is_live, failure_retry_delay,
-    network_update_action, next_scan_retry_interval, pmksa_stale_ssids,
-    resume_action,
+    RoamEngine, ScanEngine, SignalPollInterval, WifiIface, WifiState,
+    WiphyCaps, WowlanState, association_result_applies, connection_is_live,
+    failure_retry_delay, network_update_action, next_scan_retry_interval,
+    pmksa_stale_ssids, resume_action,
 };
 pub use wifi_client::StationBssParameters;
 #[cfg(test)]
@@ -238,7 +249,7 @@ pub(crate) use wifi_iface::{
     wowlan_wakeup_requires_reconnect,
 };
 pub(crate) use wiphy::{
-    is_eopnotsupp, next_sched_scan_ssids, wiphy_mlme_caps,
+    is_enoent, is_eopnotsupp, next_sched_scan_ssids, wiphy_mlme_caps,
     wiphy_sched_scan_caps, wiphy_wowlan_support,
 };
 

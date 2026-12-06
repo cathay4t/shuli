@@ -291,12 +291,13 @@ pub(crate) struct TestModeOverride {
 /// policy to the implementation. The threshold is deliberately
 /// band-agnostic: per-band thresholds are added only if users ask for
 /// them. The signal is tracked by the kernel's connection quality
-/// monitor (`NL80211_CMD_SET_CQM`, beacon-based and power-save stable),
-/// polling every few seconds only on drivers without CQM support, and
-/// a roam scan is only started against an AP that advertises a
-/// managed-roaming capability (802.11v BSS Transition or 802.11k
-/// Neighbor Report). BTM (802.11v) Requests are honoured regardless of
-/// `roaming`.
+/// monitor (`NL80211_CMD_SET_CQM`, beacon-based and power-save stable).
+/// Drivers without CQM support fall back to polling: every few seconds
+/// near the roam threshold and every 30 seconds while the signal is
+/// comfortably above it. A roam scan is only started against an AP that
+/// advertises a managed-roaming capability (802.11v BSS Transition or
+/// 802.11k Neighbor Report). BTM (802.11v) Requests are honoured
+/// regardless of `roaming`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct NetworkConfig {

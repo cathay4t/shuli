@@ -13,16 +13,23 @@ fn connected_wait_is_bounded_by_the_post_connect_deadline() {
     // A post-connect deadline sooner than the background cadence
     // bounds the wait.
     assert_eq!(
-        connected_wait_duration(now, true, true, Some(now + delay)),
+        connected_wait_duration(
+            now,
+            true,
+            true,
+            SignalPollInterval::Idle,
+            Some(now + delay)
+        ),
         Some(delay)
     );
     // The signal poll (no CQM) is shorter than the deadline: the
-    // poll still wins.
+    // poll still wins. The near-edge cadence is the short one.
     assert_eq!(
         connected_wait_duration(
             now,
             true,
             false,
+            SignalPollInterval::NearEdge,
             Some(now + std::time::Duration::from_secs(60))
         ),
         Some(std::time::Duration::from_secs(
@@ -35,12 +42,53 @@ fn connected_wait_is_bounded_by_the_post_connect_deadline() {
             now,
             true,
             true,
+            SignalPollInterval::NearEdge,
             Some(now - std::time::Duration::from_secs(1))
         ),
         Some(std::time::Duration::ZERO)
     );
     // No post-connect scan and no managed roaming: event-driven.
-    assert_eq!(connected_wait_duration(now, false, false, None), None);
+    assert_eq!(
+        connected_wait_duration(
+            now,
+            false,
+            false,
+            SignalPollInterval::NearEdge,
+            None
+        ),
+        None
+    );
+}
+
+#[test]
+fn signal_poll_interval_switches_at_the_near_edge_boundary() {
+    let threshold = -70;
+    let boundary = threshold + crate::client::ROAM_SIGNAL_NEAR_EDGE_DB;
+
+    assert_eq!(
+        signal_poll_interval(threshold, boundary - 1),
+        SignalPollInterval::NearEdge
+    );
+    assert_eq!(
+        signal_poll_interval(threshold, boundary),
+        SignalPollInterval::Idle
+    );
+    assert_eq!(
+        signal_poll_interval(threshold, threshold - 5),
+        SignalPollInterval::NearEdge
+    );
+    assert_eq!(
+        signal_poll_interval(threshold, threshold + 20),
+        SignalPollInterval::Idle
+    );
+    assert_eq!(
+        SignalPollInterval::NearEdge.secs(),
+        crate::client::ROAM_SIGNAL_CHECK_SECS
+    );
+    assert_eq!(
+        SignalPollInterval::Idle.secs(),
+        crate::client::ROAM_SIGNAL_IDLE_CHECK_SECS
+    );
 }
 
 #[test]
