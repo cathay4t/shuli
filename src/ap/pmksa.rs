@@ -161,6 +161,10 @@ impl PmkCache {
         Some(PmkCacheHit::Okc(entry))
     }
 
+    pub(crate) fn next_expiry(&self) -> Option<Instant> {
+        self.entries.iter().map(|entry| entry.expires).min()
+    }
+
     pub(crate) fn remove_expired(&mut self) {
         let now = Instant::now();
         self.entries.retain(|entry| entry.expires > now);

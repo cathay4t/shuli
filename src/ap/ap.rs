@@ -182,6 +182,9 @@ struct BssRuntime {
     rates: Vec<u8>,
     basic_rates: Vec<u8>,
     inactivity_timer_supported: bool,
+    /// Next userspace inactivity check. Only used when the wiphy does not
+    /// provide the kernel inactivity timer.
+    inactivity_check_at: Option<tokio::time::Instant>,
     legacy_band: ies::LegacyBand,
     country_ie: Option<Vec<u8>>,
     phy_ies: PhyIes,
@@ -215,6 +218,18 @@ struct BssRuntime {
     eapol: Option<RawEapol>,
 }
 
+fn earliest_deadline(
+    current: Option<tokio::time::Instant>,
+    candidate: Option<tokio::time::Instant>,
+) -> Option<tokio::time::Instant> {
+    match (current, candidate) {
+        (Some(current), Some(candidate)) => Some(current.min(candidate)),
+        (Some(current), None) => Some(current),
+        (None, Some(candidate)) => Some(candidate),
+        (None, None) => None,
+    }
+}
+
 impl BssRuntime {
     fn aid(&mut self) -> u16 {
         let mut next_aid = self.next_aid;
@@ -234,7 +249,55 @@ impl BssRuntime {
     fn remove_station(&mut self, mac: [u8; 6]) -> bool {
         self.sae_sessions.remove(&mac);
         self.sa_queries.remove(mac);
-        self.stations.remove(&mac).is_some()
+        let removed = self.stations.remove(&mac).is_some();
+        if self.stations.is_empty() {
+            self.inactivity_check_at = None;
+        }
+        removed
+    }
+
+    fn schedule_inactivity_check(&mut self) {
+        if self.inactivity_timer_supported || self.config.ap_max_inactivity == 0
+        {
+            self.inactivity_check_at = None;
+            return;
+        }
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(
+                self.config.ap_max_inactivity.into(),
+            );
+        self.inactivity_check_at = Some(
+            self.inactivity_check_at
+                .map_or(deadline, |current| current.min(deadline)),
+        );
+    }
+
+    fn next_deadline(&self) -> Option<tokio::time::Instant> {
+        if !self.running {
+            return None;
+        }
+        let mut next = None;
+        if !self.inactivity_timer_supported
+            && self.config.ap_max_inactivity > 0
+            && !self.stations.is_empty()
+        {
+            next = earliest_deadline(next, self.inactivity_check_at);
+        }
+        if !self.stations.values().any(station_blocks_group_rekey) {
+            next = earliest_deadline(next, self.group_rekey_at);
+        }
+        next = earliest_deadline(next, self.sa_queries.next_deadline());
+        for station in self.stations.values() {
+            if let Some(pending) = &station.ptk_rekey
+                && !pending.awaiting_msg4
+            {
+                next = earliest_deadline(next, Some(pending.deadline));
+            }
+            if let Some(pending) = &station.group_rekey {
+                next = earliest_deadline(next, Some(pending.deadline));
+            }
+        }
+        next
     }
 }
 
@@ -1022,15 +1085,38 @@ impl ApDaemon {
         })
     }
 
+    fn next_timer_deadline(&self) -> Option<tokio::time::Instant> {
+        let mut next =
+            self.pmksa.next_expiry().map(tokio::time::Instant::from_std);
+        for bss in &self.bss {
+            next = earliest_deadline(next, bss.next_deadline());
+        }
+        next
+    }
+
+    async fn run_timer_tasks(&mut self) {
+        self.expire_sa_queries().await;
+        self.run_rekey_timers().await;
+        self.expire_inactive_stations().await;
+    }
+
     /// Run until `stop`, a shutdown signal, or an unrecoverable error.
     pub async fn run(&mut self) -> Result<(), WifiError> {
         let mut sigterm = shutdown_signal(SignalKind::terminate(), "SIGTERM");
         let mut sigint = shutdown_signal(SignalKind::interrupt(), "SIGINT");
-        let mut sa_tick =
-            tokio::time::interval(std::time::Duration::from_millis(500));
-        let mut inactivity_tick =
-            tokio::time::interval(std::time::Duration::from_secs(1));
+        // This timer is reset to the next actionable deadline on every loop.
+        // A far-future initial value keeps the select branch disabled while
+        // there are no pending timers, so an idle AP stays asleep in epoll.
+        let timer = tokio::time::sleep_until(
+            tokio::time::Instant::now()
+                + std::time::Duration::from_secs(24 * 60 * 60),
+        );
+        tokio::pin!(timer);
         loop {
+            let timer_deadline = self.next_timer_deadline();
+            if let Some(deadline) = timer_deadline {
+                timer.as_mut().reset(deadline);
+            }
             tokio::select! {
                 event = self.event_rx.next() => {
                     let Some((msg, _addr)) = event else {
@@ -1071,12 +1157,8 @@ impl ApDaemon {
                         log::warn!("failed to handle EAPOL frame: {e}");
                     }
                 }
-                _ = sa_tick.tick() => {
-                    self.expire_sa_queries().await;
-                    self.run_rekey_timers().await;
-                }
-                _ = inactivity_tick.tick() => {
-                    self.expire_inactive_stations().await;
+                _ = &mut timer, if timer_deadline.is_some() => {
+                    self.run_timer_tasks().await;
                 }
                 _ = recv_signal(&mut sigterm) => {
                     log::info!("received SIGTERM, shutting down");
@@ -2492,6 +2574,7 @@ impl ApDaemon {
         {
             socket.send(sta, &EapolEapFrame::build(&identity))?;
         }
+        self.bss[index].schedule_inactivity_check();
         log::info!(
             "{}: station {} associated (AID {})",
             self.bss[index].iface,
@@ -2725,6 +2808,7 @@ impl ApDaemon {
             },
         );
         self.schedule_ptk_rekey(index, sta);
+        self.bss[index].schedule_inactivity_check();
         log::info!(
             "{}: station {} FT-reassociated (AID {})",
             self.bss[index].iface,
@@ -3494,6 +3578,7 @@ impl ApDaemon {
     }
 
     async fn expire_inactive_stations(&mut self) {
+        let now = tokio::time::Instant::now();
         let targets: Vec<(usize, u16)> = self
             .bss
             .iter()
@@ -3501,8 +3586,12 @@ impl ApDaemon {
             .filter_map(|(index, bss)| {
                 (bss.running
                     && !bss.inactivity_timer_supported
-                    && bss.config.ap_max_inactivity > 0)
-                    .then_some((index, bss.config.ap_max_inactivity))
+                    && bss.config.ap_max_inactivity > 0
+                    && !bss.stations.is_empty()
+                    && bss
+                        .inactivity_check_at
+                        .is_some_and(|deadline| deadline <= now))
+                .then_some((index, bss.config.ap_max_inactivity))
             })
             .collect();
         for (index, timeout_secs) in targets {
@@ -3512,7 +3601,9 @@ impl ApDaemon {
             let mut kernel = HashSet::new();
             let mut dump = self.handle.station().dump(if_index).execute().await;
             let mut expired: Vec<[u8; 6]> = Vec::new();
+            let mut next_check: Option<tokio::time::Instant> = None;
             let mut dump_complete = true;
+            let timeout_ms = u32::from(timeout_secs).saturating_mul(1000);
             loop {
                 match dump.try_next().await {
                     Ok(Some(msg)) => {
@@ -3522,12 +3613,38 @@ impl ApDaemon {
                         kernel.insert(mac);
                         if let Some((_, inactive_ms)) =
                             station_inactive_time(&msg.payload)
-                            && mlme::inactivity_expired(
+                        {
+                            if mlme::inactivity_expired(
                                 inactive_ms,
                                 timeout_secs,
-                            )
-                        {
-                            expired.push(mac);
+                            ) {
+                                expired.push(mac);
+                            } else {
+                                // The kernel clock is already past some of
+                                // the inactivity interval. Recheck only when
+                                // the remaining time has elapsed instead of
+                                // polling the station dump every second.
+                                let remaining_ms = timeout_ms
+                                    .saturating_sub(inactive_ms)
+                                    .max(1000);
+                                let deadline = now
+                                    + std::time::Duration::from_millis(
+                                        remaining_ms.into(),
+                                    );
+                                next_check = earliest_deadline(
+                                    next_check,
+                                    Some(deadline),
+                                );
+                            }
+                        } else {
+                            // Some drivers omit the inactive-time attribute.
+                            // Fall back to the configured deadline.
+                            let deadline = now
+                                + std::time::Duration::from_secs(
+                                    timeout_secs.into(),
+                                );
+                            next_check =
+                                earliest_deadline(next_check, Some(deadline));
                         }
                     }
                     Ok(None) => break,
@@ -3566,6 +3683,20 @@ impl ApDaemon {
                     self.bss[index].remove_station(*mac);
                 }
             }
+            let bss = &mut self.bss[index];
+            bss.inactivity_check_at = if bss.stations.is_empty() {
+                None
+            } else if dump_complete {
+                next_check.or_else(|| {
+                    Some(
+                        now + std::time::Duration::from_secs(
+                            timeout_secs.into(),
+                        ),
+                    )
+                })
+            } else {
+                Some(now + std::time::Duration::from_secs(5))
+            };
         }
     }
 
@@ -4089,6 +4220,7 @@ async fn prepare_bsses(
             rates: rt.rates.clone(),
             basic_rates: rt.basic_rates.clone(),
             inactivity_timer_supported: rt.inactivity_timer_supported,
+            inactivity_check_at: None,
             legacy_band: rt.legacy_band,
             country_ie: rt.country_ie.clone(),
             phy_ies: rt.phy_ies.clone(),
@@ -4464,6 +4596,7 @@ async fn stop_bss(
     io.stop_ap(bss.if_index).await?;
     bss.running = false;
     bss.group_rekey_at = None;
+    bss.inactivity_check_at = None;
     bss.next_aid = 1;
     bss.stations.clear();
     bss.sa_queries.clear();

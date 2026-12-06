@@ -326,6 +326,47 @@ fn zero_inactivity_timeout_disables_the_kernel_timer() {
 }
 
 #[test]
+fn userspace_inactivity_timer_is_only_scheduled_with_stations() {
+    let mut bss = test_bss("inactivity", "wlan-inactivity", 31);
+    bss.running = true;
+    bss.inactivity_timer_supported = false;
+    bss.config.ap_max_inactivity = 5;
+    assert_eq!(bss.next_deadline(), None);
+
+    bss.stations.insert([0x02, 0, 0, 0, 0, 1], test_station(1));
+    bss.schedule_inactivity_check();
+    let deadline = bss.next_deadline().expect("inactivity deadline");
+    assert!(bss.remove_station([0x02, 0, 0, 0, 0, 1]));
+    assert_eq!(bss.inactivity_check_at, None);
+    assert!(deadline > tokio::time::Instant::now());
+
+    bss.inactivity_timer_supported = true;
+    bss.stations.insert([0x02, 0, 0, 0, 0, 2], test_station(2));
+    bss.schedule_inactivity_check();
+    assert_eq!(bss.inactivity_check_at, None);
+    assert_eq!(bss.next_deadline(), None);
+}
+
+#[test]
+fn bss_next_deadline_prefers_actionable_pending_timers() {
+    let mut bss = test_bss("deadline", "wlan-deadline", 32);
+    bss.running = true;
+    let now = tokio::time::Instant::now();
+    bss.sa_queries.start([0x02, 0, 0, 0, 0, 3], 1, now);
+    let sa_deadline = bss.next_deadline().expect("SA query deadline");
+    assert!(sa_deadline > now);
+
+    bss.group_rekey_at = Some(now + std::time::Duration::from_secs(20));
+    assert_eq!(bss.next_deadline(), Some(sa_deadline));
+
+    bss.sa_queries.clear();
+    assert_eq!(
+        bss.next_deadline(),
+        Some(now + std::time::Duration::from_secs(20))
+    );
+}
+
+#[test]
 fn kernel_station_delete_reports_ifindex_and_mac() {
     let mac = [0x02, 0, 0, 0, 0, 9];
     let message = wl_nl80211::Nl80211Message {
@@ -600,6 +641,7 @@ fn test_bss(ssid: &str, iface: &str, if_index: u32) -> BssRuntime {
         rates: vec![0x82],
         basic_rates: vec![0x82],
         inactivity_timer_supported: true,
+        inactivity_check_at: None,
         legacy_band: ies::LegacyBand::from_hw_mode("g"),
         country_ie: None,
         phy_ies: Default::default(),

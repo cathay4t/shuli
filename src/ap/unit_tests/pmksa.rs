@@ -188,3 +188,18 @@ fn okc_entries_respect_the_cache_bound() {
     );
     assert_eq!(cache.entries.len(), MAX_ENTRIES);
 }
+
+#[test]
+fn next_expiry_tracks_the_earliest_cache_entry() {
+    let mut cache = PmkCache::default();
+    assert_eq!(cache.next_expiry(), None);
+    let mut first = psk_entry();
+    first.expires = Instant::now() + Duration::from_secs(30);
+    let mut second = psk_entry();
+    second.station = [0x02, 0, 0, 0, 0, 10];
+    second.expires = Instant::now() + Duration::from_secs(10);
+    cache.insert(first);
+    let expected = second.expires;
+    cache.insert(second);
+    assert_eq!(cache.next_expiry(), Some(expected));
+}

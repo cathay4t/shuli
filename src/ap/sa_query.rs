@@ -52,6 +52,11 @@ impl SaQueryTracker {
         true
     }
 
+    /// Earliest deadline among all outstanding queries.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        self.entries.values().map(|entry| entry.deadline).min()
+    }
+
     /// Queries whose retry deadline has elapsed.
     pub(crate) fn due(&self, now: Instant) -> Vec<SaQueryDue> {
         self.entries

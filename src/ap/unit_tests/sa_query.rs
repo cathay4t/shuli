@@ -56,3 +56,23 @@ fn restart_and_clear_replace_all_pending_ids() {
     tracker.clear();
     assert!(!tracker.answered(MAC, 3));
 }
+
+#[test]
+fn next_deadline_tracks_the_earliest_outstanding_query() {
+    let mut tracker = SaQueryTracker::default();
+    let now = Instant::now();
+    assert_eq!(tracker.next_deadline(), None);
+    tracker.start(MAC, 1, now);
+    let first = tracker.next_deadline().expect("first deadline");
+    assert_eq!(first, now + SA_QUERY_RETRY_INTERVAL);
+
+    let other = [0x02, 0, 0, 0, 0, 2];
+    tracker.start(other, 1, now + Duration::from_millis(500));
+    assert_eq!(tracker.next_deadline(), Some(first));
+
+    tracker.answered(MAC, 1);
+    assert_eq!(
+        tracker.next_deadline(),
+        Some(now + Duration::from_millis(500) + SA_QUERY_RETRY_INTERVAL)
+    );
+}
