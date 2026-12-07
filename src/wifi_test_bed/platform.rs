@@ -78,6 +78,50 @@ pub(crate) fn phy_name(interface: &str) -> Result<String, String> {
         })
 }
 
+/// Maximum number of AP interfaces the wiphy advertises in any valid
+/// interface combination. `None` means the driver did not report a
+/// combination containing AP mode.
+pub(crate) fn max_ap_interfaces(phy: &str) -> Result<Option<usize>, String> {
+    let output = Command::new("iw")
+        .args(["phy", phy, "info"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("failed to run iw: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "iw phy {phy} info failed with {}:\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(ap_interface_limit(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn ap_interface_limit(info: &str) -> Option<usize> {
+    let section = info
+        .split_once("valid interface combinations:")
+        .map(|(_, section)| section)?;
+    let mut limit = None;
+    for group in section.split("#{").skip(1) {
+        let (types, rest) = group.split_once('}')?;
+        if !types.split(',').any(|kind| kind.trim() == "AP") {
+            continue;
+        }
+        let count = rest
+            .trim_start()
+            .strip_prefix("<=")?
+            .trim_start()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse::<usize>()
+            .ok()?;
+        limit = Some(limit.map_or(count, |current: usize| current.max(count)));
+    }
+    limit
+}
+
 pub(crate) fn mac_address(interface: &str) -> Result<[u8; 6], String> {
     let text =
         std::fs::read_to_string(format!("/sys/class/net/{interface}/address"))
@@ -236,5 +280,30 @@ fn run_optional(program: &str, args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{program} {} did not run", args.join(" ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ap_interface_limit;
+
+    #[test]
+    fn ap_interface_limit_uses_the_largest_advertised_combination() {
+        let info = r#"
+	valid interface combinations:
+		 * #{ managed, P2P-client } <= 2, #{ AP } <= 1,
+		   total <= 3, #channels <= 2
+		 * #{ AP } <= 2, #{ P2P-device } <= 1,
+		   total <= 3, #channels <= 1
+	HT Capability overrides:
+        "#;
+        assert_eq!(ap_interface_limit(info), Some(2));
+    }
+
+    #[test]
+    fn ap_interface_limit_is_unknown_without_ap_combinations() {
+        let info = "valid interface combinations:\n * #{ managed } <= 2\n";
+        assert_eq!(ap_interface_limit(info), None);
+        assert_eq!(ap_interface_limit("no combinations"), None);
     }
 }

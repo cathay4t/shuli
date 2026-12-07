@@ -47,6 +47,7 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     platform::reset_driver(&interface)?;
     let phy = platform::phy_name(&interface)?;
     let primary_bssid = platform::mac_address(&interface)?;
+    let ap_interface_limit = platform::max_ap_interfaces(&phy)?;
     let all_cases = cases::selected(&options.cases)?;
     let eap = cases::eap_paths(&repo);
     std::fs::write(
@@ -104,6 +105,23 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
 
     let mut results = Vec::new();
     for case in all_cases {
+        if let Some(limit) = ap_interface_limit
+            && case.bsses.len() > limit
+        {
+            println!("\n[{}] {}", case.name, case.description);
+            let detail = format!(
+                "needs {} AP interfaces, but {phy} supports at most {limit}",
+                case.bsses.len()
+            );
+            println!("  SKIP {detail}");
+            results.push(json!({
+                "case": case.name,
+                "result": "skip",
+                "seconds": 0.0,
+                "detail": detail,
+            }));
+            continue;
+        }
         println!("\n[{}] {}", case.name, case.description);
         let started = Instant::now();
         let result = run_case(
