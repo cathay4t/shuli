@@ -58,6 +58,7 @@ impl WifiIface {
         })
     }
 
+    // coverage: integration-only-start
     /// Validate the configuration and prepare one interface state machine.
     /// The nl80211 connection is shared with every other interface in the
     /// parent [`WifiClient`].
@@ -306,6 +307,7 @@ impl WifiIface {
 
         Ok(client)
     }
+    // coverage: integration-only-end
 
     /// Open the raw EAPOL socket on first use.
     ///
@@ -1464,6 +1466,7 @@ impl WifiIface {
         }
     }
 
+    // coverage: integration-only-start
     /// Hand the periodic scanning over to the firmware (PNO): ask it to
     /// scan for a chunk of the configured SSIDs on a fixed interval
     /// while the host sleeps. Like wpa_supplicant, the chunk reserves
@@ -1620,6 +1623,7 @@ impl WifiIface {
             }
         }
     }
+    // coverage: integration-only-end
 
     /// Stop the firmware scheduled scan. Best-effort: failures are only
     /// logged since a lingering scan is not fatal.

@@ -5,7 +5,9 @@
 
 use crate::{
     EapServer, EapServerAction, EapTlsServerConfig,
-    eap::{EapAction, EapPacket, EapPeer, TYPE_TLS},
+    eap::{
+        CODE_RESPONSE, EapAction, EapPacket, EapPeer, TYPE_IDENTITY, TYPE_TLS,
+    },
     eap_tls::{EapTlsMethod, cert_from_pem, client_config, key_from_pem},
 };
 
@@ -71,6 +73,64 @@ fn run_exchange(server: &mut EapServer, peer: &mut EapPeer) -> [u8; 64] {
 }
 
 #[test]
+fn test_duplicate_responses_replay_the_previous_action() {
+    // RFC 3748 section 4.1: a retransmitted supplicant Response must be
+    // answered with the previous Request, not fed into the method again.
+    // The EAP peer replays its cache when the authenticator retransmits a
+    // Request, so duplicates reach the authenticator in normal operation.
+    let config = server_config(None);
+    let mut server =
+        EapServer::new(Box::new(config.new_method().unwrap()), None);
+    let mut peer = client_peer();
+    let mut request = EapPacket::parse(&server.start()).expect("identity");
+    for _ in 0..30 {
+        let EapAction::Respond(response) =
+            peer.handle_packet(&request).expect("peer")
+        else {
+            panic!("peer did not respond");
+        };
+        let response = EapPacket::parse(&response).expect("response");
+        let action = server.handle_packet(&response).expect("server");
+        let duplicate = server.handle_packet(&response).expect("duplicate");
+        assert_eq!(action, duplicate, "duplicate must replay the action");
+        match action {
+            EapServerAction::Respond(packet) => {
+                request = EapPacket::parse(&packet).expect("server request");
+            }
+            EapServerAction::Success(packet) => {
+                let success =
+                    EapPacket::parse(&packet).expect("EAP-Success packet");
+                assert_eq!(
+                    peer.handle_packet(&success).expect("peer success"),
+                    EapAction::Success
+                );
+                assert_eq!(
+                    server.msk().expect("server MSK"),
+                    peer.msk().expect("peer MSK")
+                );
+                let late = EapPacket::parse(&EapPacket::build(
+                    CODE_RESPONSE,
+                    response.identifier.wrapping_add(1),
+                    response.type_,
+                    &response.body,
+                ))
+                .expect("late response");
+                assert_eq!(
+                    server.handle_packet(&late).expect("late response"),
+                    EapServerAction::Wait
+                );
+                return;
+            }
+            EapServerAction::Failure(packet) => {
+                panic!("server rejected the identity: {packet:02x?}")
+            }
+            EapServerAction::Wait => panic!("server made no progress"),
+        }
+    }
+    panic!("EAP-TLS exchange did not converge");
+}
+
+#[test]
 fn test_eap_tls_server_full_exchange() {
     let config = server_config(Some(vec!["shuli-test".to_string()]));
     let mut server =
@@ -113,6 +173,25 @@ fn test_eap_server_starts_with_identity_request() {
     let packet = EapPacket::parse(&server.start()).expect("identity request");
     assert_eq!(packet.type_, Some(crate::eap::TYPE_IDENTITY));
     assert_eq!(packet.code, crate::eap::CODE_REQUEST);
+}
+
+#[test]
+fn test_response_before_identity_request_is_accepted() {
+    let config = server_config(None);
+    let mut server =
+        EapServer::new(Box::new(config.new_method().unwrap()), None);
+    let response = EapPacket::parse(&EapPacket::build(
+        CODE_RESPONSE,
+        7,
+        Some(TYPE_IDENTITY),
+        b"shuli-test",
+    ))
+    .expect("identity response");
+    assert!(matches!(
+        server.handle_packet(&response).expect("server"),
+        EapServerAction::Respond(_)
+    ));
+    assert_eq!(server.identity(), Some("shuli-test"));
 }
 
 #[test]

@@ -124,6 +124,7 @@ impl ShuliNl80211Connection {
         })
     }
 
+    // coverage: integration-only-start
     /// Trigger an active scan probing for `ssids` (all of them in one
     /// scan); `None` or an empty list performs a passive scan instead.
     /// `freqs` restricts the scan to the given channels - the fast path
@@ -157,6 +158,7 @@ impl ShuliNl80211Connection {
         let attrs = builder.build();
         drain_request(self.handle.scan().trigger(attrs).execute().await).await
     }
+    // coverage: integration-only-end
 
     /// Dump the current scan results for this interface.
     pub(crate) async fn get_scan_results(

@@ -1247,6 +1247,7 @@ impl WifiIface {
         // Answer EAP and Message 1 frames that raced ahead of this event
         // only now: the association result has reached userspace (so the
         // nl80211 control port is connected) and any FT/OWE context is ready.
+        #[cfg(feature = "enterprise")]
         if self.state == WifiState::Authenticating
             && let Some(payload) = self.link.pending_eap.take()
         {

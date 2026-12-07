@@ -73,6 +73,12 @@ pub struct EapServer {
     identity: Option<String>,
     state: State,
     next_identifier: u8,
+    /// The last supplicant packet and the action returned for it. RFC
+    /// 3748 section 4.1 requires a retransmitted Response to be answered
+    /// by retransmitting the previous Request instead of processing the
+    /// Response again: replaying an EAP-TLS flight into rustls would
+    /// desynchronize the TLS handshake.
+    last_response: Option<(EapPacket, EapServerAction)>,
 }
 
 impl EapServer {
@@ -89,6 +95,7 @@ impl EapServer {
             identity: None,
             state: State::Init,
             next_identifier: 1,
+            last_response: None,
         }
     }
 
@@ -129,16 +136,26 @@ impl EapServer {
         if packet.code != CODE_RESPONSE {
             return Ok(EapServerAction::Wait);
         }
-        match self.state {
+        if let Some((last, action)) = &self.last_response
+            && last == packet
+        {
+            log::debug!(
+                "replaying the previous EAP packet for a duplicate Response"
+            );
+            return Ok(action.clone());
+        }
+        let action = match self.state {
             State::Init => {
                 // A Response before our Identity request: treat it as
                 // the identity response and continue.
-                self.handle_identity(packet)
+                self.handle_identity(packet)?
             }
-            State::Identity => self.handle_identity(packet),
-            State::Method => self.handle_method(packet),
-            State::Done => Ok(EapServerAction::Wait),
-        }
+            State::Identity => self.handle_identity(packet)?,
+            State::Method => self.handle_method(packet)?,
+            State::Done => EapServerAction::Wait,
+        };
+        self.last_response = Some((packet.clone(), action.clone()));
+        Ok(action)
     }
 
     fn handle_identity(

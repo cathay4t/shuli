@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// coverage: integration-only
 
 use std::{
     fs::File,
