@@ -271,19 +271,16 @@ the measurement details.
 | wpa_supplicant | STA | 0.0012% | 0.0004% | 10.90 MiB |
 | shulid | STA | 0.0000% | 0.0000% | 10.22 MiB |
 
-All daemons stayed well below 0.1% of one CPU core.  After changing the AP
-housekeeping from fixed polling to deadline-based timers, `shuli-apd` no
-longer shows measurable CPU in the ten-second traffic windows.  The CPU dots
-in the chart expose individual runs; one idle sample includes a transient
-re-association and is not a steady-state timer cost.
-`shuli-apd` used about 26% less RSS than `hostapd`, and `shulid` used about
-6% less RSS than `wpa_supplicant`.  TCP throughput stayed in the same
+All daemons stay well below 0.1% of one CPU core, with no measurable
+`shuli-apd` or `shulid` CPU use in the ten-second traffic windows.
+`shuli-apd` uses about 26% less RSS than `hostapd`, and `shulid` uses about
+6% less RSS than `wpa_supplicant`.  TCP throughput remains in the same
 25-39 Mbit/s range for every pairing.  CCMP frame forwarding is entirely in
-the kernel, so the userspace shuli control path does not add a WiFi data
-path penalty.  The downlink and uplink medians are 32.3 and 37.9 Mbit/s for
-the native shuli pair, versus 29.3 and 35.5 Mbit/s for the reference pair;
-the direction-to-direction spread is 2.4 GHz RF and rate-adaptation noise,
-not a consistent shuli penalty.
+the kernel, so the userspace shuli control path adds no WiFi data-path
+penalty.  The downlink and uplink medians are 32.3 and 37.9 Mbit/s for the
+native shuli pair, versus 29.3 and 35.5 Mbit/s for the reference pair; the
+direction-to-direction spread is 2.4 GHz RF and rate-adaptation noise, not a
+consistent shuli penalty.
 
 ## Installing and running shulid
 
