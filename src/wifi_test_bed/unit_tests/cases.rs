@@ -109,6 +109,34 @@ fn ft_case_builds_two_bsses_and_key_holders() {
 }
 
 #[test]
+fn cases_default_to_a_valid_group_management_cipher() {
+    let paths = eap_paths(Path::new("/repo"));
+    let options = options();
+    for case in all_cases() {
+        let config = case.ap_config(
+            "wlan0",
+            Some([0x02, 0, 0, 0, 1, 0]),
+            &options,
+            Path::new("/tmp/ap.sock"),
+            Path::new("/tmp/eap-users"),
+            &paths,
+        );
+        let expected = if case.name == "sae-bip-gmac256" {
+            Cipher::BipGmac256
+        } else {
+            Cipher::BipCmac128
+        };
+        for bss in &config.radios[0].bss {
+            assert_eq!(
+                bss.security.group_mgmt_cipher, expected,
+                "case {} SSID {}",
+                case.name, bss.ssid
+            );
+        }
+    }
+}
+
+#[test]
 fn base_cases_build_hostapd_compatibility_settings() {
     let paths = eap_paths(Path::new("/repo"));
     let options = options();

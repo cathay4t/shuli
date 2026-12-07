@@ -496,7 +496,7 @@ impl Security {
             group_mgmt_cipher: self
                 .group_mgmt_cipher
                 .map(cipher)
-                .unwrap_or_default(),
+                .unwrap_or(Cipher::BipCmac128),
             transition_disable: self.transition_disable,
             extended_key_id: self.extended_key_id,
             anti_clogging_threshold: self.anti_clogging_threshold,
