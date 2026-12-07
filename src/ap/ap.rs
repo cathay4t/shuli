@@ -298,9 +298,7 @@ impl BssRuntime {
         }
         next = earliest_deadline(next, self.sa_queries.next_deadline());
         for station in self.stations.values() {
-            if let Some(pending) = &station.ptk_rekey
-                && !pending.awaiting_msg4
-            {
+            if let Some(pending) = &station.ptk_rekey {
                 next = earliest_deadline(next, Some(pending.deadline));
             }
             if let Some(pending) = &station.group_rekey {
@@ -3401,9 +3399,7 @@ impl ApDaemon {
                     station
                         .ptk_rekey
                         .as_ref()
-                        .is_some_and(|pending| {
-                            !pending.awaiting_msg4 && pending.deadline <= now
-                        })
+                        .is_some_and(|pending| pending.deadline <= now)
                         .then_some((index, *mac))
                 })
             })

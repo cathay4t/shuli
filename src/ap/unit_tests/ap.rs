@@ -398,6 +398,23 @@ fn bss_next_deadline_prefers_actionable_pending_timers() {
 }
 
 #[test]
+fn waiting_for_ptk_message_4_still_arms_the_rekey_timeout() {
+    let mut bss = test_bss("ptk-timeout", "wlan-ptk-timeout", 30);
+    bss.running = true;
+    let mac = [0x02, 0, 0, 0, 0, 4];
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut station = test_station(1);
+    station.ptk_rekey = Some(super::PtkRekeyPending {
+        deadline,
+        attempts: 1,
+        awaiting_msg4: true,
+    });
+    bss.stations.insert(mac, station);
+    assert_eq!(bss.next_deadline(), Some(deadline));
+}
+
+#[test]
 fn kernel_station_delete_reports_ifindex_and_mac() {
     let mac = [0x02, 0, 0, 0, 0, 9];
     let message = wl_nl80211::Nl80211Message {
