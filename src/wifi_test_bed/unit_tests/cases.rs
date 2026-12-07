@@ -137,6 +137,23 @@ fn cases_default_to_a_valid_group_management_cipher() {
 }
 
 #[test]
+fn enterprise_station_payload_sets_the_certificate_server_name() {
+    for name in ["wpa2-eap", "wpa3-eap"] {
+        let case = selected(&[name.to_string()])
+            .expect("select enterprise case")
+            .remove(0);
+        let payload =
+            case.station_payload(&eap_paths(Path::new("/repo")), &options());
+        let eap = payload.get("eap").expect("station EAP configuration");
+        assert_eq!(
+            eap.get("server_name").and_then(Value::as_str),
+            Some(EAP_SERVER_NAME),
+            "case {name}"
+        );
+    }
+}
+
+#[test]
 fn base_cases_build_hostapd_compatibility_settings() {
     let paths = eap_paths(Path::new("/repo"));
     let options = options();

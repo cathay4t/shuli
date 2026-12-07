@@ -136,6 +136,7 @@ pub(crate) struct Station {
 
 pub(crate) const PASS: &str = "12345678";
 pub(crate) const EAP_ID: &str = "shuli-test";
+pub(crate) const EAP_SERVER_NAME: &str = "eap-tls.test";
 pub(crate) const EAP_USER_FILE: &str = "eap-users";
 pub(crate) const PSK_FILE: &str = "wpa-psk-file";
 pub(crate) const MAC_FILE: &str = "mac-acl";
@@ -334,6 +335,7 @@ impl Case {
                 "eap".to_string(),
                 json!({
                     "identity": EAP_ID,
+                    "server_name": EAP_SERVER_NAME,
                     "ca_cert": eap.ca_cert,
                     "client_cert": eap.client_cert,
                     "client_key": eap.client_key,

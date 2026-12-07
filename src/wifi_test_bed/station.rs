@@ -583,6 +583,8 @@ fn station_config(interface: &str, station: &Value) -> WifiConfig {
         config.identity = protocol::field_str(eap, "identity")
             .unwrap_or("shuli-test")
             .to_string();
+        config.server_name =
+            protocol::field_str(eap, "server_name").map(str::to_string);
         config.ca_cert = path_field(eap, "ca_cert");
         config.client_cert = path_field(eap, "client_cert");
         config.client_key = path_field(eap, "client_key");
