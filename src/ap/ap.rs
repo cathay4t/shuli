@@ -167,6 +167,12 @@ struct SaeSession {
     pmkid: Option<[u8; 16]>,
     h2e: bool,
     confirmed: bool,
+    /// Peer commit last answered, and the exact response sent. SAE
+    /// retransmissions repeat the commit; replaying the response keeps the
+    /// peer and AP working on the same scalar/element pair.
+    peer_commit: Option<Vec<u8>>,
+    commit_response: Option<Vec<u8>>,
+    commit_status: u16,
 }
 
 struct BssRuntime {
@@ -1885,6 +1891,16 @@ impl ApDaemon {
         h2e: bool,
         payload: &[u8],
     ) -> Result<(), WifiError> {
+        if let Some(response) = self.bss[index]
+            .sae_sessions
+            .get(&sta)
+            .and_then(|session| sae_commit_replay(session, payload))
+        {
+            let (status, response) = response;
+            return self
+                .send_auth_response(index, sta, 1, status, &response)
+                .await;
+        }
         let security = self.bss[index].config.security.clone();
         if !mlme::sae_pwe_allowed(security.sae_pwe, h2e) {
             log::warn!(
@@ -1933,6 +1949,7 @@ impl ApDaemon {
         let challenge_required = security.anti_clogging_threshold == Some(0);
         if challenge_required && !session.challenged {
             let reply = build_sae_challenge(&mut session, h2e);
+            remember_sae_commit(&mut session, payload, 76, &reply);
             self.bss[index].sae_sessions.insert(sta, session);
             return self.send_auth_response(index, sta, 1, 76, &reply).await;
         }
@@ -1944,6 +1961,7 @@ impl ApDaemon {
             sae_commit_body(payload, h2e, session.challenged, &session.token)
         else {
             let reply = build_sae_challenge(&mut session, h2e);
+            remember_sae_commit(&mut session, payload, 76, &reply);
             self.bss[index].sae_sessions.insert(sta, session);
             return self.send_auth_response(index, sta, 1, 76, &reply).await;
         };
@@ -1974,7 +1992,6 @@ impl ApDaemon {
         session.pmk = pmk;
         session.pmkid = pmkid;
         session.h2e = h2e;
-        self.bss[index].sae_sessions.insert(sta, session);
         let mut reply = Vec::new();
         reply.extend_from_slice(&19u16.to_le_bytes());
         reply.extend_from_slice(&scalar);
@@ -1986,6 +2003,8 @@ impl ApDaemon {
             reply.extend_from_slice(id.as_bytes());
         }
         let status = if h2e { 126 } else { 0 };
+        remember_sae_commit(&mut session, payload, status, &reply);
+        self.bss[index].sae_sessions.insert(sta, session);
         self.send_auth_response(index, sta, 1, status, &reply).await
     }
 
@@ -3913,6 +3932,32 @@ async fn recv_signal(signal: &mut Option<Signal>) {
         }
         None => std::future::pending::<()>().await,
     }
+}
+
+fn sae_commit_replay(
+    session: &SaeSession,
+    payload: &[u8],
+) -> Option<(u16, Vec<u8>)> {
+    (!session.confirmed
+        && session.peer_commit.as_deref() == Some(payload)
+        && session.commit_response.is_some())
+    .then(|| {
+        (
+            session.commit_status,
+            session.commit_response.clone().unwrap_or_default(),
+        )
+    })
+}
+
+fn remember_sae_commit(
+    session: &mut SaeSession,
+    payload: &[u8],
+    status: u16,
+    response: &[u8],
+) {
+    session.peer_commit = Some(payload.to_vec());
+    session.commit_response = Some(response.to_vec());
+    session.commit_status = status;
 }
 
 fn build_sae_challenge(session: &mut SaeSession, h2e: bool) -> Vec<u8> {

@@ -15,13 +15,14 @@ use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
     BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
-    NL80211_ATTR_AP_ISOLATE, NeighborBand, Station, akm_suite, ap_isolate_attr,
-    bind_control_socket, build_eap_config, channel_number,
+    NL80211_ATTR_AP_ISOLATE, NeighborBand, SaeSession, Station, akm_suite,
+    ap_isolate_attr, bind_control_socket, build_eap_config, channel_number,
     deleted_station_attrs, ft_assoc_ies, handle_control_client,
     inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
-    nl80211_hidden_ssid_mode, ok, run_control_server, sae_commit_body,
-    sae_h2e_token_matches, should_answer_probe, start_ap_security_attrs,
-    start_bss, station_blocks_group_rekey, station_inactive_time, stop_bss,
+    nl80211_hidden_ssid_mode, ok, remember_sae_commit, run_control_server,
+    sae_commit_body, sae_commit_replay, sae_h2e_token_matches,
+    should_answer_probe, start_ap_security_attrs, start_bss,
+    station_blocks_group_rekey, station_inactive_time, stop_bss,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
@@ -94,6 +95,22 @@ fn hidden_ssid_modes_control_beacons_and_probe_responses() {
         nl80211_hidden_ssid_mode(&bss),
         wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
     );
+}
+
+#[test]
+fn sae_commit_retransmission_replays_the_original_response() {
+    let mut session = SaeSession::default();
+    assert_eq!(sae_commit_replay(&session, b"commit"), None);
+
+    remember_sae_commit(&mut session, b"commit", 126, b"response");
+    assert_eq!(
+        sae_commit_replay(&session, b"commit"),
+        Some((126, b"response".to_vec()))
+    );
+    assert_eq!(sae_commit_replay(&session, b"different"), None);
+
+    session.confirmed = true;
+    assert_eq!(sae_commit_replay(&session, b"commit"), None);
 }
 
 #[tokio::test]
