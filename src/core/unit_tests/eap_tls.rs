@@ -377,6 +377,17 @@ fn test_eap_peer_full_tls_exchange() {
         peer.msk().expect("MSK") != [0u8; 64],
         "MSK must be non-zero"
     );
+    let mut method_id = [0u8; 64];
+    let method_id = server
+        .export_keying_material(
+            &mut method_id,
+            b"EXPORTER_EAP_TLS_Method-Id",
+            Some(&[TYPE_TLS]),
+        )
+        .expect("server session id export");
+    let mut expected = vec![TYPE_TLS];
+    expected.extend_from_slice(method_id);
+    assert_eq!(peer.session_id().expect("session id"), expected);
 }
 
 #[test]

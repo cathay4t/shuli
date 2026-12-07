@@ -24,8 +24,9 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
   BTM, 802.11k Neighbor Reports before quick roam scans, and
   signal-triggered roam scans; PMKSA caching and OKC.
 * **Wired 802.1X** - EAP-TLS over Ethernet (raw AF_PACKET EAPOL).
-* **MACsec** - 802.1X/MKA key agreement with a pre-shared CAK, kernel
-  MACsec SA installation, and automatic liveness/SAK rotation.
+* **MACsec** - 802.1X/MKA key agreement with a pre-shared CAK or an
+  EAP-derived CAK/CKN, kernel MACsec SA installation, and automatic
+  liveness/SAK rotation.
 * **IPsec** - native IKEv2 (PSK, X.509, EAP-TLS client), route-based XFRM
   interfaces, Child SA rekeying, NAT-T, DPD, and ownership-scoped XFRM
   cleanup.  No libreswan or strongSwan runtime dependency.
@@ -63,6 +64,7 @@ dependency.
 Full configuration examples are stored in
 [`examples/wifi_config.yml`](examples/wifi_config.yml),
 [`examples/eap_config.yml`](examples/eap_config.yml),
+[`examples/eap_macsec_config.yml`](examples/eap_macsec_config.yml),
 [`examples/macsec_config.yml`](examples/macsec_config.yml),
 [`examples/ipsec_config.yml`](examples/ipsec_config.yml), and
 [`examples/apd_config.yml`](examples/apd_config.yml).

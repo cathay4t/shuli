@@ -297,6 +297,10 @@ fn example_configs_parse() {
             include_str!("../../../examples/eap_config.yml"),
         ),
         (
+            "eap_macsec_config.yml",
+            include_str!("../../../examples/eap_macsec_config.yml"),
+        ),
+        (
             "macsec_config.yml",
             include_str!("../../../examples/macsec_config.yml"),
         ),
@@ -309,7 +313,12 @@ fn example_configs_parse() {
         config.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
         for entry in &config.ethernets {
             if let Some(macsec) = &entry.macsec {
-                macsec.to_lib().unwrap_or_else(|e| panic!("{name}: {e}"));
+                let result = if entry.eap.is_some() {
+                    macsec.to_eap_lib().map(|_| ())
+                } else {
+                    macsec.to_lib().map(|_| ())
+                };
+                result.unwrap_or_else(|e| panic!("{name}: {e}"));
             }
         }
     }
@@ -394,6 +403,65 @@ ethernets:
     assert!(both.validate().is_err());
     both.ethernets[0].macsec = None;
     assert!(both.validate().is_ok());
+
+    let mut eap_macsec = parse(
+        "\
+---
+version: 1
+ethernets:
+  - name: eth0
+    eap:
+      identity: user@example.org
+    macsec:
+      eap_cak_bits: 256
+",
+    );
+    assert!(eap_macsec.validate().is_ok());
+    let macsec = eap_macsec.ethernets[0].macsec.as_ref().unwrap();
+    assert_eq!(macsec.to_eap_lib().unwrap().cak_bits, 256);
+
+    eap_macsec.ethernets[0]
+        .macsec
+        .as_mut()
+        .unwrap()
+        .eap_cak_bits = 192;
+    assert!(eap_macsec.validate().is_err());
+}
+
+#[test]
+fn macsec_entry_rejects_keys_with_eap() {
+    let config = parse(
+        "\
+---
+version: 1
+ethernets:
+  - name: eth0
+    eap:
+      identity: user@example.org
+    macsec:
+      cak: \"00112233445566778899aabbccddeeff\"
+      ckn: \"00112233445566778899aabbccddeeff\"
+",
+    );
+    let macsec = config.ethernets[0].macsec.as_ref().unwrap();
+    assert!(macsec.to_eap_lib().is_err());
+}
+
+#[test]
+fn macsec_entry_rejects_eap_cak_bits_without_eap() {
+    let config = parse(
+        "\
+---
+version: 1
+ethernets:
+  - name: eth0
+    macsec:
+      cak: \"00112233445566778899aabbccddeeff\"
+      ckn: \"00112233445566778899aabbccddeeff\"
+      eap_cak_bits: 256
+",
+    );
+    assert!(config.validate().is_err());
 }
 
 #[test]

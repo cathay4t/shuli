@@ -136,9 +136,8 @@ authorizes the port before the IP config is applied.
 .SH MACSEC
 Wired MACsec uses 802.1X/MKA.  Configure a
 .B macsec
-block instead of
-.BR eap ;
-both peers must use the same hex-encoded CAK and CKN:
+block with a pre-shared hex-encoded CAK and CKN; both peers must use
+the same values:
 .PP
 .RS
 .nf
@@ -158,6 +157,39 @@ The kernel MACsec netdev is created on top of the physical interface.
 MKA elects a key server, distributes SAKs, installs them into the
 kernel, and keeps the association alive; IP configuration is applied
 once the data path is secured.
+.PP
+When both
+.B eap
+and
+.B macsec
+are configured, shulid runs EAP-TLS first and derives the MKA CAK and
+CKN from the EAP MSK, EAP-Session-Id, and both MAC addresses.  Omit
+.B cak
+and
+.B ckn
+in this mode.  The optional
+.B eap_cak_bits
+setting selects a 128-bit (default) or 256-bit EAP-derived CAK; 128-bit
+is the interoperable default.
+.PP
+.RS
+.nf
+ethernets:
+  - name: eth0
+    eap:
+      identity: user@example.org
+      ca_cert: /etc/shuli/ca.pem
+      client_cert: /etc/shuli/client.pem
+      client_key: /etc/shuli/client.key
+      server_name: radius.example.org
+    macsec:
+      eap_cak_bits: 128
+      key_server_priority: 16
+      can_be_key_server: true
+    ipv4:
+      auto: true
+.fi
+.RE
 .SH IPSEC
 Native IKEv2/IPsec connections are configured in a top-level
 .B ipsecs

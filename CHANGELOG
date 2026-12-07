@@ -8,6 +8,9 @@
   commands are issued through `WifiInterface`.
 
 ### New features
+ - Wired MACsec: derive the CAK/CKN from a completed EAP-TLS exchange
+   and start MKA when both `eap` and `macsec` are configured.
+   `macsec.eap_cak_bits` selects a 128-bit (default) or 256-bit CAK.
  - Add `shuli-ap`, `shuli-apd`, and `shuli-apctl`: a native WiFi access
    point stack with userspace AP MLME, beacon/IE construction, WPA2/WPA3
    Personal (PSK, SAE), OWE, WPA2/WPA3-Enterprise (EAP-TLS), 802.11r fast

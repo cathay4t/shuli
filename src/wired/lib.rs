@@ -14,7 +14,7 @@ pub use shuli_core::EapConfig;
 
 pub use self::{
     client::{WiredAuth, WiredClient, WiredState},
-    mka::{DEFAULT_MACSEC_IFACE, MacsecConfig},
+    mka::{DEFAULT_MACSEC_IFACE, MacsecConfig, MacsecEapConfig},
 };
 
 #[cfg(feature = "fuzzing")]

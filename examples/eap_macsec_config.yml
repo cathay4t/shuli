@@ -1,0 +1,34 @@
+# shulid EAP-derived MACsec (802.1X/MKA) configuration.
+#
+# EAP-TLS authenticates the port, then MKA uses a CAK/CKN derived from
+# the EAP MSK, EAP-Session-Id, and both MAC addresses. The peer must
+# support the same derivation. The kernel `macsec` module is required.
+---
+version: 1
+ethernets:
+  - name: eth0
+    eap:
+      identity: user@example.org
+      ca_cert: /etc/shuli/ca.pem
+      client_cert: /etc/shuli/client.pem
+      client_key: /etc/shuli/client.key
+      server_name: radius.example.org
+    macsec:
+      # EAP-derived CAK length: 128 (default) or 256. 128-bit is the
+      # interoperable default; use 256 only when the peer supports it.
+      eap_cak_bits: 128
+      # Lower values win the Key Server election. Leave
+      # can_be_key_server false (with priority 255) to never act as
+      # Key Server.
+      key_server_priority: 16
+      can_be_key_server: true
+      # Optional; defaults to macsec0.
+      macsec_iface: macsec0
+      # Replay protection window; 0 disables replay protection.
+      replay_window: 0
+      # false selects integrity-only MACsec.
+      encrypt: true
+    ipv4:
+      auto: true
+    ipv6:
+      auto: true

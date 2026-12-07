@@ -127,6 +127,11 @@ pub trait EapMethod: Send {
     fn success_indication_received(&self) -> bool {
         true
     }
+
+    /// EAP-Session-Id exported by the method, if it defines one.
+    fn session_id(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// What the caller should do after feeding a packet to
@@ -183,6 +188,11 @@ impl EapPeer {
     /// The method's MSK, once the method completed.
     pub fn msk(&self) -> Option<[u8; MSK_LEN]> {
         self.method.as_ref().and_then(|m| m.msk())
+    }
+
+    /// The method's EAP-Session-Id, once the method completed.
+    pub fn session_id(&self) -> Option<Vec<u8>> {
+        self.method.as_ref().and_then(|m| m.session_id())
     }
 
     /// Feed an authenticator packet into the state machine.

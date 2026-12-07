@@ -360,6 +360,20 @@ fn test_eap_cak_vector() {
 }
 
 #[test]
+fn test_eap_cak_256_vector() {
+    let msk = hex("e68a1ab90313024fda7a04a03fea010f         \
+                   00112233445566778899aabbccddeeff");
+    let mac1 = [0x00, 0x1b, 0x63, 0x93, 0xfc, 0xbc];
+    let mac2 = [0x00, 0xd0, 0xb7, 0x1a, 0x77, 0x17];
+    assert_eq!(
+        derive_eap_cak_len(&msk, &mac1, &mac2, 32).unwrap(),
+        hex("d193c204cb024592c5eb979711b6a621             \
+             aa6dfb71b4c92cda555344c1b926ec88")
+    );
+    assert!(derive_eap_cak_len(&msk, &mac1, &mac2, 20).is_err());
+}
+
+#[test]
 fn test_eap_ckn_vector() {
     let msk = hex("e68a1ab90313024fda7a04a03fea010f");
     let session_id = hex(
@@ -375,6 +389,33 @@ fn test_eap_ckn_vector() {
         derive_eap_ckn(&msk, &session_id, &mac1, &mac2).unwrap(),
         hex("96437a93ccf10d9dfe347846cce52c7d")
     );
+}
+
+#[test]
+fn test_macsec_eap_config_defaults_and_validation() {
+    let config = MacsecEapConfig::default();
+    assert_eq!(config.cak_bits, 128);
+    assert!(config.validate().is_ok());
+
+    let config = MacsecEapConfig {
+        cak_bits: 256,
+        ..MacsecEapConfig::default()
+    };
+    assert!(config.validate().is_ok());
+
+    let config = MacsecEapConfig {
+        cak_bits: 192,
+        ..MacsecEapConfig::default()
+    };
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn test_mka_accepts_a_256_bit_cak() {
+    let config = MacsecConfig::new(vec![0x11; 32], vec![0x22; 16]);
+    let session = test_session(&config);
+    assert_eq!(session.kek.len(), 32);
+    assert_eq!(session.ick.len(), 32);
 }
 
 #[test]

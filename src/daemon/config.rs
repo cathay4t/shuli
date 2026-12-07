@@ -22,7 +22,8 @@ pub(crate) struct ShuliConfig {
     #[serde(default)]
     pub wifis: Vec<WifiEntry>,
     /// Wired ports: each entry authenticates one Ethernet interface
-    /// with 802.1X/EAP or MACsec/MKA and then applies its IP config.
+    /// with 802.1X/EAP, MACsec/MKA, or EAP-derived MACsec and then
+    /// applies its IP config.
     #[serde(default)]
     pub ethernets: Vec<EthernetEntry>,
     /// Native IKEv2/IPsec connections.  shulid creates the XFRM
@@ -169,9 +170,16 @@ impl EapEntry {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct MacsecEntry {
     /// Connectivity Association Key, hex encoded (16 or 32 octets).
-    pub cak: String,
+    /// Omitted for EAP-derived keys.
+    #[serde(default)]
+    pub cak: Option<String>,
     /// Connectivity Association Key Name, hex encoded (1..=32 octets).
-    pub ckn: String,
+    /// Omitted for EAP-derived keys.
+    #[serde(default)]
+    pub ckn: Option<String>,
+    /// EAP-derived CAK length in bits: 128 (default) or 256.
+    #[serde(default = "default_eap_cak_bits")]
+    pub eap_cak_bits: u16,
     /// Key Server Priority: lower wins. Defaults to 255; use 255 when
     /// `can_be_key_server` is false.
     #[serde(default = "default_mka_priority")]
@@ -193,8 +201,9 @@ pub(crate) struct MacsecEntry {
 impl std::fmt::Debug for MacsecEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MacsecEntry")
-            .field("cak_len", &self.cak.len())
-            .field("ckn_len", &self.ckn.len())
+            .field("cak_len", &self.cak.as_ref().map(String::len))
+            .field("ckn_len", &self.ckn.as_ref().map(String::len))
+            .field("eap_cak_bits", &self.eap_cak_bits)
             .field("key_server_priority", &self.key_server_priority)
             .field("can_be_key_server", &self.can_be_key_server)
             .field("macsec_iface", &self.macsec_iface)
@@ -206,6 +215,10 @@ impl std::fmt::Debug for MacsecEntry {
 
 fn default_mka_priority() -> u8 {
     0xff
+}
+
+fn default_eap_cak_bits() -> u16 {
+    128
 }
 
 fn default_true() -> bool {
@@ -251,9 +264,27 @@ impl MacsecEntry {
     pub(crate) fn to_lib(
         &self,
     ) -> Result<shuli_wired::MacsecConfig, WifiError> {
+        if self.eap_cak_bits != 128 {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                "macsec.eap_cak_bits is only valid with 'eap'",
+            ));
+        }
+        let cak = self.cak.as_deref().ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                "macsec.cak is required without 'eap'",
+            )
+        })?;
+        let ckn = self.ckn.as_deref().ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::InvalidConfig,
+                "macsec.ckn is required without 'eap'",
+            )
+        })?;
         let mut config = shuli_wired::MacsecConfig::new(
-            parse_hex("macsec.cak", &self.cak)?,
-            parse_hex("macsec.ckn", &self.ckn)?,
+            parse_hex("macsec.cak", cak)?,
+            parse_hex("macsec.ckn", ckn)?,
         );
         config.key_server_priority = self.key_server_priority;
         config.can_be_key_server = self.can_be_key_server;
@@ -263,9 +294,30 @@ impl MacsecEntry {
         config.validate()?;
         Ok(config)
     }
+
+    pub(crate) fn to_eap_lib(
+        &self,
+    ) -> Result<shuli_wired::MacsecEapConfig, WifiError> {
+        if self.cak.is_some() || self.ckn.is_some() {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                "macsec.cak and macsec.ckn must be omitted with 'eap'",
+            ));
+        }
+        let config = shuli_wired::MacsecEapConfig {
+            cak_bits: self.eap_cak_bits,
+            key_server_priority: self.key_server_priority,
+            can_be_key_server: self.can_be_key_server,
+            macsec_iface: self.macsec_iface.clone(),
+            replay_window: self.replay_window,
+            encrypt: self.encrypt,
+        };
+        config.validate()?;
+        Ok(config)
+    }
 }
 
-/// A wired 802.1X or MACsec port entry.
+/// A wired 802.1X, MACsec, or EAP-derived MACsec port entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct EthernetEntry {
     pub name: String,
@@ -802,15 +854,8 @@ impl ShuliConfig {
         }
         for entry in &self.ethernets {
             match (&entry.eap, &entry.macsec) {
-                (Some(_), Some(_)) => {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
-                        format!(
-                            "ethernet {}: 'eap' and 'macsec' are mutually \
-                             exclusive",
-                            entry.name
-                        ),
-                    ));
+                (Some(_), Some(macsec)) => {
+                    macsec.to_eap_lib()?;
                 }
                 (None, None) => {
                     return Err(WifiError::new(

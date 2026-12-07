@@ -6,7 +6,10 @@
 use std::{
     io::Cursor,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -22,12 +25,12 @@ use shuli_core::{
 };
 
 use crate::{
-    MacsecConfig, WiredAuth, WiredClient, WiredState,
+    MacsecConfig, MacsecEapConfig, WiredAuth, WiredClient, WiredState,
     eap::{
         PAE_GROUP_ADDR, open_eapol_socket, recv_eapol_frame, send_eapol_frame,
     },
     macsec::MacsecDevice,
-    mka::KeyId,
+    mka::{KeyId, MkaSession, derive_eap_cak_len, derive_eap_ckn},
 };
 
 const CERT_DIR: &str = "/tmp/shuli_rs_wired_certs";
@@ -136,11 +139,14 @@ fn recv_wired_auth(fd: &std::os::fd::OwnedFd) -> Vec<u8> {
     }
 }
 
-/// In-test wired 802.1X authenticator: EAP-Identity, EAP-TLS 1.3 via a
-/// rustls server, then EAP-Success.
-fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
+/// Run the EAP-Identity and EAP-TLS 1.3 exchange, then EAP-Success.
+fn run_wired_eap_tls(
+    fd: &OwnedFd,
+    if_index: u32,
+    mac: [u8; 6],
+) -> ServerConnection {
     // Client sends EAPOL-Start first; answer with Identity.
-    let _start = recv_wired_auth(&fd);
+    let _start = recv_wired_auth(fd);
     let identity = EapPacket::build(CODE_REQUEST, 1, Some(TYPE_IDENTITY), b"");
     send_eapol_frame(
         fd.as_raw_fd(),
@@ -150,7 +156,7 @@ fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
     )
     .unwrap();
     // Read the client's EAP-Response/Identity before starting TLS.
-    let _identity_response = recv_wired_auth(&fd);
+    let _identity_response = recv_wired_auth(fd);
 
     // EAP-TLS: Start, then exchange TLS records until both sides are
     // done, then EAP-Success.
@@ -172,7 +178,7 @@ fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
         ServerConnection::new(Arc::new(wired_server_config())).unwrap();
     let mut tx = Vec::new();
     loop {
-        let frame = recv_wired_auth(&fd);
+        let frame = recv_wired_auth(fd);
         let eap = EapolEapFrame::parse(&frame).expect("authenticator EAPOL");
         let packet = EapPacket::parse(&eap.payload).expect("authenticator EAP");
         assert_eq!(
@@ -210,7 +216,7 @@ fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
                 .unwrap();
                 tx.clear();
                 // Client ACKs the final flight.
-                let _ack = recv_wired_auth(&fd);
+                let _ack = recv_wired_auth(fd);
             }
             // The identifier matches the last Request, as in hostapd.
             let success = EapPacket::build(CODE_SUCCESS, 2, None, b"");
@@ -221,7 +227,7 @@ fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
                 &EapolEapFrame::build(&success),
             )
             .unwrap();
-            return;
+            return server;
         }
 
         if !tx.is_empty() {
@@ -241,6 +247,72 @@ fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
             tx.clear();
         }
     }
+}
+
+fn run_wired_authenticator(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
+    let _server = run_wired_eap_tls(&fd, if_index, mac);
+}
+
+/// Run EAP-TLS, derive the EAP CAK/CKN, and drive MKA as the key server.
+fn run_wired_authenticator_eap_macsec(
+    fd: OwnedFd,
+    if_index: u32,
+    mac: [u8; 6],
+    client_mac: [u8; 6],
+    iface_name: &'static str,
+    macsec_iface: &'static str,
+    stop: Arc<AtomicBool>,
+) {
+    let server = run_wired_eap_tls(&fd, if_index, mac);
+
+    let mut key_material = [0u8; shuli_core::eap::MSK_LEN * 2];
+    let key_material = server
+        .export_keying_material(
+            &mut key_material,
+            b"EXPORTER_EAP_TLS_Key_Material",
+            Some(&[TYPE_TLS]),
+        )
+        .expect("server MSK export");
+    let msk = &key_material[..shuli_core::eap::MSK_LEN];
+    let mut method_id = [0u8; 64];
+    let method_id = server
+        .export_keying_material(
+            &mut method_id,
+            b"EXPORTER_EAP_TLS_Method-Id",
+            Some(&[TYPE_TLS]),
+        )
+        .expect("server session id export");
+    let mut session_id = vec![TYPE_TLS];
+    session_id.extend_from_slice(method_id);
+    let cak = derive_eap_cak_len(msk, &mac, &client_mac, 16).expect("EAP CAK");
+    let ckn =
+        derive_eap_ckn(msk, &session_id, &mac, &client_mac).expect("EAP CKN");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("authenticator runtime");
+    let mut mka = {
+        let _enter = runtime.enter();
+        MkaSession::new(
+            iface_name,
+            &MacsecConfig {
+                cak,
+                ckn,
+                key_server_priority: 0x10,
+                can_be_key_server: true,
+                macsec_iface: Some(macsec_iface.to_string()),
+                replay_window: 0,
+                encrypt: true,
+            },
+        )
+        .expect("EAP-MACsec authenticator MKA")
+    };
+    runtime.block_on(async {
+        while !stop.load(Ordering::Relaxed) {
+            mka.run().await.expect("authenticator MKA run");
+        }
+        mka.shutdown().await.expect("authenticator MKA shutdown");
+    });
 }
 
 /// Authenticator that rejects the supplicant immediately after the
@@ -333,6 +405,105 @@ async fn wired_8021x_eap_tls_connect() {
     );
     assert_eq!(client.state(), WiredState::Connected);
     auth.join().expect("wired authenticator thread");
+}
+
+/// EAP-TLS followed by MACsec/MKA using CAK/CKN derived from the EAP
+/// MSK and Session-Id.
+#[tokio::test]
+async fn wired_eap_macsec_connect() {
+    init_logger();
+    require_root();
+
+    write_test_certs();
+    let _env = WiredVethEnv::setup_named("eapm0", "eapm1");
+    sh_allow_fail("ip link del macsec-eap-a");
+    sh_allow_fail("ip link del macsec-eap-b");
+
+    let (auth_fd, auth_if_index, auth_mac) =
+        open_eapol_socket("eapm1").expect("authenticator socket");
+    let client_mac = read_iface_mac("eapm0");
+    let stop = Arc::new(AtomicBool::new(false));
+    let auth_stop = stop.clone();
+    let auth = std::thread::spawn(move || {
+        run_wired_authenticator_eap_macsec(
+            auth_fd,
+            auth_if_index,
+            auth_mac,
+            client_mac,
+            "eapm1",
+            "macsec-eap-b",
+            auth_stop,
+        );
+    });
+
+    let mut eap = EapConfig::default();
+    eap.identity = "shuli-test".to_string();
+    eap.ca_cert = Some(format!("{CERT_DIR}/ca.pem").into());
+    eap.client_cert = Some(format!("{CERT_DIR}/client.pem").into());
+    eap.client_key = Some(format!("{CERT_DIR}/client.key").into());
+    eap.server_name = Some("eap-tls.test".to_string());
+    let macsec = MacsecEapConfig {
+        cak_bits: 128,
+        key_server_priority: 0xff,
+        can_be_key_server: false,
+        macsec_iface: Some("macsec-eap-a".to_string()),
+        replay_window: 0,
+        encrypt: true,
+    };
+    let mut client = WiredClient::init_with_auth(
+        "eapm0",
+        WiredAuth::EapMacsec { eap, macsec },
+    )
+    .expect("EAP-MACsec client");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut connected = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(5), client.run()).await {
+            Ok(Ok(WiredState::Connected)) => {
+                connected = true;
+                break;
+            }
+            Ok(Ok(WiredState::Failed)) => {
+                panic!("EAP-MACsec client failed");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("EAP-MACsec client error: {e}"),
+            Err(_) => panic!("EAP-MACsec client made no progress"),
+        }
+    }
+    assert!(
+        connected,
+        "EAP-derived MACsec never reached the Connected state"
+    );
+    assert_eq!(client.state(), WiredState::Connected);
+
+    let mac_a = read_iface_mac("macsec-eap-a");
+    let mac_b = read_iface_mac("macsec-eap-b");
+    let ifindex_a = iface_index("macsec-eap-a");
+    let raw_a = open_raw_socket("macsec-eap-a");
+    let raw_b = open_raw_socket("macsec-eap-b");
+    let payload = b"shuli-eap-macsec";
+    send_raw_frame(&raw_a, ifindex_a, &mac_a, &mac_b, 0x88b5, payload);
+    assert!(
+        recv_raw_frame(&raw_b, 0x88b5, payload, Duration::from_secs(5)),
+        "EAP-derived MACsec data path never delivered the frame"
+    );
+
+    drop(raw_a);
+    drop(raw_b);
+    client.shutdown().await.expect("shutdown EAP-MACsec client");
+    assert!(
+        !iface_exists("macsec-eap-a"),
+        "macsec-eap-a was not removed"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    auth.join().expect("EAP-MACsec authenticator thread");
+    assert!(
+        !iface_exists("macsec-eap-b"),
+        "macsec-eap-b was not removed"
+    );
 }
 
 /// A real EAPOL rejection must move the wired client to `Failed`

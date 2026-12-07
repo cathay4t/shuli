@@ -1,9 +1,5 @@
 ## Design decisions (need a policy/API decision before fixing)
 
-- Wired EAP mode never transitions to MACsec/MKA even though the
-  EAP-derived CAK/CKN helpers exist. Decide whether `WiredAuth::Eap`
-  should start MKA after authorization (and support 256-bit CAKs) or
-  document PSK-only MACsec.
 - IPsec certificate identities: only IP/FQDN are bound to the
   certificate; Email/DER-DN/KeyId identities accept any certificate
   signed by the configured CA. Decide the SAN/DN matching rules.

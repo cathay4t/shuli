@@ -40,8 +40,9 @@ fn ethernet_entry(name: &str) -> config::EthernetEntry {
 
 fn macsec_entry(iface: Option<&str>) -> config::MacsecEntry {
     config::MacsecEntry {
-        cak: "00112233445566778899aabbccddeeff".to_string(),
-        ckn: "00112233445566778899aabbccddeeff".to_string(),
+        cak: Some("00112233445566778899aabbccddeeff".to_string()),
+        ckn: Some("00112233445566778899aabbccddeeff".to_string()),
+        eap_cak_bits: 128,
         key_server_priority: 0xff,
         can_be_key_server: false,
         macsec_iface: iface.map(str::to_string),
@@ -81,6 +82,13 @@ fn wired_auth_requires_exactly_one_mode() {
     entry.eap = Some(config::EapEntry::default());
     entry.macsec = Some(macsec_entry(None));
     assert!(wired_auth_and_ip_iface(&entry).is_err());
+
+    let macsec = entry.macsec.as_mut().unwrap();
+    macsec.cak = None;
+    macsec.ckn = None;
+    let (auth, iface) = wired_auth_and_ip_iface(&entry).unwrap();
+    assert!(matches!(auth, shuli_wired::WiredAuth::EapMacsec { .. }));
+    assert_eq!(iface, shuli_wired::DEFAULT_MACSEC_IFACE);
 }
 
 #[test]

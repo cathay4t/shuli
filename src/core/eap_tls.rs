@@ -198,6 +198,8 @@ pub struct EapTlsMethod {
     tx_total: usize,
     max_tls_fragment: usize,
     msk: Option<[u8; MSK_LEN]>,
+    /// EAP-Session-Id derived from the completed TLS session.
+    session_id: Option<Vec<u8>>,
     /// TLS 1.3 protected success indication (application data 0x00)
     /// received (RFC 9190 section 2.5).
     protected_success: bool,
@@ -222,6 +224,7 @@ impl EapTlsMethod {
             tx_total: 0,
             max_tls_fragment: 1200,
             msk: None,
+            session_id: None,
             protected_success: false,
         })
     }
@@ -432,18 +435,38 @@ impl EapMethod for EapTlsMethod {
         // RFC 9190 §5.1: MSK = first 64 octets of
         // TLS-Exporter("EXPORTER_EAP_TLS_Key_Material", context =
         // EAP-Type, 128).
-        if !conn.is_handshaking() && self.msk.is_none() {
-            let mut km = [0u8; MSK_LEN * 2];
-            let km = conn
-                .export_keying_material(
-                    &mut km,
-                    b"EXPORTER_EAP_TLS_Key_Material",
-                    Some(&[TYPE_TLS]),
-                )
-                .map_err(tls_err)?;
-            let mut msk = [0u8; MSK_LEN];
-            msk.copy_from_slice(&km[..MSK_LEN]);
-            self.msk = Some(msk);
+        if !conn.is_handshaking() {
+            if self.msk.is_none() {
+                let mut km = [0u8; MSK_LEN * 2];
+                let km = conn
+                    .export_keying_material(
+                        &mut km,
+                        b"EXPORTER_EAP_TLS_Key_Material",
+                        Some(&[TYPE_TLS]),
+                    )
+                    .map_err(tls_err)?;
+                let mut msk = [0u8; MSK_LEN];
+                msk.copy_from_slice(&km[..MSK_LEN]);
+                self.msk = Some(msk);
+            }
+
+            if self.session_id.is_none() {
+                // RFC 9190 section 2.5:
+                // Session-Id = EAP-Type || TLS-Exporter(
+                //     "EXPORTER_EAP_TLS_Method-Id", Type-Code, 64).
+                let mut method_id = [0u8; 64];
+                let method_id = conn
+                    .export_keying_material(
+                        &mut method_id,
+                        b"EXPORTER_EAP_TLS_Method-Id",
+                        Some(&[TYPE_TLS]),
+                    )
+                    .map_err(tls_err)?;
+                let mut session_id = Vec::with_capacity(1 + method_id.len());
+                session_id.push(TYPE_TLS);
+                session_id.extend_from_slice(method_id);
+                self.session_id = Some(session_id);
+            }
         }
 
         self.queue_tls_output(out);
@@ -452,6 +475,10 @@ impl EapMethod for EapTlsMethod {
 
     fn msk(&self) -> Option<[u8; MSK_LEN]> {
         self.msk
+    }
+
+    fn session_id(&self) -> Option<Vec<u8>> {
+        self.session_id.clone()
     }
 
     fn success_indication_received(&self) -> bool {

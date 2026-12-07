@@ -188,14 +188,29 @@ pub(crate) fn derive_ick(cak: &[u8], ckn: &[u8]) -> Result<Vec<u8>, WifiError> {
 }
 
 /// CAK = KDF(MSK[0..16], "IEEE8021 EAP CAK", mac1 | mac2, 128).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn derive_eap_cak(
     msk: &[u8],
     mac1: &[u8; 6],
     mac2: &[u8; 6],
 ) -> Result<Vec<u8>, WifiError> {
-    if msk.len() < 16 {
-        return Err(mka_err("EAP MSK shorter than 16 octets"));
+    derive_eap_cak_len(msk, mac1, mac2, 16)
+}
+
+/// Derive an EAP CAK of `cak_len` octets (16 or 32).
+pub(crate) fn derive_eap_cak_len(
+    msk: &[u8],
+    mac1: &[u8; 6],
+    mac2: &[u8; 6],
+    cak_len: usize,
+) -> Result<Vec<u8>, WifiError> {
+    if !matches!(cak_len, 16 | 32) {
+        return Err(mka_err(format!(
+            "EAP CAK must be 16 or 32 octets, got {cak_len}"
+        )));
+    }
+    if msk.len() < cak_len {
+        return Err(mka_err(format!("EAP MSK shorter than {cak_len} octets")));
     }
     let (lo, hi) = if mac1 <= mac2 {
         (mac1, mac2)
@@ -205,14 +220,13 @@ pub(crate) fn derive_eap_cak(
     let mut context = [0u8; 12];
     context[..6].copy_from_slice(lo);
     context[6..].copy_from_slice(hi);
-    let mut out = vec![0u8; 16];
-    aes_kdf(&msk[..16], b"IEEE8021 EAP CAK", &context, &mut out)?;
+    let mut out = vec![0u8; cak_len];
+    aes_kdf(&msk[..cak_len], b"IEEE8021 EAP CAK", &context, &mut out)?;
     Ok(out)
 }
 
 /// CKN = KDF(MSK[0..16], "IEEE8021 EAP CKN",
 ///           EAP-Session-Id | mac1 | mac2, 128).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn derive_eap_ckn(
     msk: &[u8],
     session_id: &[u8],
@@ -705,6 +719,72 @@ impl std::fmt::Debug for MacsecConfig {
             .field("replay_window", &self.replay_window)
             .field("encrypt", &self.encrypt)
             .finish()
+    }
+}
+
+/// MACsec/MKA settings for keys derived from a completed EAP exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacsecEapConfig {
+    /// EAP-derived CAK length in bits: 128 (default) or 256.
+    pub cak_bits: u16,
+    /// Key Server Priority (lower wins). Use 0xFF when
+    /// `can_be_key_server` is false.
+    pub key_server_priority: u8,
+    /// Whether this participant may be elected Key Server.
+    pub can_be_key_server: bool,
+    /// Name of the MACsec netdev to create. Defaults to `macsec0`.
+    pub macsec_iface: Option<String>,
+    /// Replay protection window; 0 disables replay protection.
+    pub replay_window: u32,
+    /// Encrypt frames (false = integrity-only MACsec).
+    pub encrypt: bool,
+}
+
+impl Default for MacsecEapConfig {
+    fn default() -> Self {
+        Self {
+            cak_bits: 128,
+            key_server_priority: 0xff,
+            can_be_key_server: false,
+            macsec_iface: None,
+            replay_window: 0,
+            encrypt: true,
+        }
+    }
+}
+
+impl MacsecEapConfig {
+    /// Name of the MACsec netdev, defaulting to
+    /// [`DEFAULT_MACSEC_IFACE`].
+    pub fn macsec_iface_name(&self) -> &str {
+        self.macsec_iface.as_deref().unwrap_or(DEFAULT_MACSEC_IFACE)
+    }
+
+    /// Validate the EAP-derived CAK length.
+    pub fn validate(&self) -> Result<(), WifiError> {
+        if !matches!(self.cak_bits, 128 | 256) {
+            return Err(mka_err(format!(
+                "EAP-derived MACsec CAK must be 128 or 256 bits, got {}",
+                self.cak_bits
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn to_macsec_config(
+        &self,
+        cak: Vec<u8>,
+        ckn: Vec<u8>,
+    ) -> MacsecConfig {
+        MacsecConfig {
+            cak,
+            ckn,
+            key_server_priority: self.key_server_priority,
+            can_be_key_server: self.can_be_key_server,
+            macsec_iface: self.macsec_iface.clone(),
+            replay_window: self.replay_window,
+            encrypt: self.encrypt,
+        }
     }
 }
 

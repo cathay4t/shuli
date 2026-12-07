@@ -399,13 +399,17 @@ fn wired_auth_and_ip_iface(
     entry: &config::EthernetEntry,
 ) -> Result<(shuli_wired::WiredAuth, String), shuli_core::WifiError> {
     match (&entry.eap, &entry.macsec) {
-        (Some(_), Some(_)) => Err(shuli_core::WifiError::new(
-            shuli_core::ErrorKind::InvalidConfig,
-            format!(
-                "ethernet {}: 'eap' and 'macsec' are mutually exclusive",
-                entry.name
-            ),
-        )),
+        (Some(eap), Some(macsec)) => {
+            let macsec = macsec.to_eap_lib()?;
+            let iface = macsec.macsec_iface_name().to_string();
+            Ok((
+                shuli_wired::WiredAuth::EapMacsec {
+                    eap: eap.to_lib(),
+                    macsec,
+                },
+                iface,
+            ))
+        }
         (None, None) => Err(shuli_core::WifiError::new(
             shuli_core::ErrorKind::InvalidConfig,
             format!("ethernet {}: 'eap' or 'macsec' is required", entry.name),
@@ -430,7 +434,11 @@ async fn run_wired_interface(
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, shuli_core::WifiError> {
     let (auth, ip_iface) = wired_auth_and_ip_iface(entry)?;
-    let is_macsec = matches!(auth, shuli_wired::WiredAuth::Macsec(_));
+    let is_macsec = matches!(
+        &auth,
+        shuli_wired::WiredAuth::Macsec(_)
+            | shuli_wired::WiredAuth::EapMacsec { .. }
+    );
     log::info!("shulid: wired port {} starting ({ip_iface})", entry.name);
     let mut connected = false;
     let mut dhcp_session = None;
@@ -474,11 +482,19 @@ async fn run_wired_interface(
                     match result {
                         Ok(shuli_wired::WiredState::Connected) => {
                             if !connected {
-                                log::info!(
-                                    "wired authentication authorized on {} \
-                                     - link up ({ip_iface})",
-                                    entry.name
-                                );
+                                if is_macsec {
+                                    log::info!(
+                                        "wired MACsec secured on {} - link \
+                                         up ({ip_iface})",
+                                        entry.name
+                                    );
+                                } else {
+                                    log::info!(
+                                        "wired authentication authorized on \
+                                         {} - link up ({ip_iface})",
+                                        entry.name
+                                    );
+                                }
                                 match apply_network_config(
                                     &ip_iface,
                                     entry.dns.as_ref(),

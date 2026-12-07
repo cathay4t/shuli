@@ -16,7 +16,7 @@ use std::{
 
 use shuli_core::{
     EapConfig, ErrorKind, WifiError,
-    eap::{EapAction, EapPacket, EapPeer},
+    eap::{EapAction, EapPacket, EapPeer, MSK_LEN},
     eap_tls::EapTlsConfig,
     eapol::EapolEapFrame,
 };
@@ -111,6 +111,14 @@ impl EapSession {
 
     pub(crate) fn state(&self) -> EapState {
         self.state
+    }
+
+    pub(crate) fn msk(&self) -> Option<[u8; MSK_LEN]> {
+        self.peer.msk()
+    }
+
+    pub(crate) fn session_id(&self) -> Option<Vec<u8>> {
+        self.peer.session_id()
     }
 
     fn reset_peer(&mut self) -> Result<(), WifiError> {
@@ -269,6 +277,7 @@ pub struct EapClient {
     async_fd: AsyncFd<OwnedFd>,
     if_index: u32,
     mac: [u8; 6],
+    peer_mac: Option<[u8; 6]>,
     session: EapSession,
 }
 // coverage: integration-only-start
@@ -293,6 +302,7 @@ impl EapClient {
             async_fd,
             if_index,
             mac,
+            peer_mac: None,
             session,
         })
     }
@@ -349,7 +359,7 @@ impl EapClient {
     async fn recv_payload(
         &mut self,
         wait: Duration,
-    ) -> Result<Option<Vec<u8>>, WifiError> {
+    ) -> Result<Option<EapolFrame>, WifiError> {
         let timed = tokio::time::timeout(wait, self.async_fd.readable()).await;
         let mut guard = match timed {
             Ok(Ok(guard)) => guard,
@@ -362,9 +372,9 @@ impl EapClient {
             Err(_) => return Ok(None),
         };
         match guard
-            .try_io(|inner| recv_eapol_frame(inner.get_ref().as_raw_fd()))
+            .try_io(|inner| recv_eapol_frame_full(inner.get_ref().as_raw_fd()))
         {
-            Ok(Ok(frame)) => Ok(Some(frame)),
+            Ok(Ok(frame)) => Ok(frame),
             Ok(Err(e)) => Err(io_err(e)),
             Err(_) => Ok(None),
         }
@@ -374,15 +384,34 @@ impl EapClient {
     /// response (if any).
     fn handle_eapol(
         &mut self,
-        frame: &[u8],
+        frame: &EapolFrame,
         now: Instant,
     ) -> Result<(), WifiError> {
+        if frame.src != self.mac && frame.src[0] & 1 == 0 {
+            self.peer_mac = Some(frame.src);
+        }
         if let EapHandle::Respond(response) =
-            self.session.handle_payload(frame, now)?
+            self.session.handle_payload(&frame.payload, now)?
         {
             self.send_payload(&EapolEapFrame::build(&response))?;
         }
         Ok(())
+    }
+
+    pub(crate) fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+
+    pub(crate) fn peer_mac(&self) -> Option<[u8; 6]> {
+        self.peer_mac
+    }
+
+    pub(crate) fn msk(&self) -> Option<[u8; MSK_LEN]> {
+        self.session.msk()
+    }
+
+    pub(crate) fn session_id(&self) -> Option<Vec<u8>> {
+        self.session.session_id()
     }
 
     pub(crate) fn link_down(&mut self) -> EapState {
@@ -517,6 +546,7 @@ pub(crate) fn recv_eapol_frame_full(
     }))
 }
 
+#[cfg(all(test, feature = "wired-integration-tests"))]
 pub(crate) fn recv_eapol_frame(fd: RawFd) -> io::Result<Vec<u8>> {
     Ok(recv_eapol_frame_full(fd)?
         .map(|frame| frame.payload)
