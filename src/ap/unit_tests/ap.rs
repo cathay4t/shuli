@@ -16,13 +16,13 @@ use super::{
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
     BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
     NL80211_ATTR_AP_ISOLATE, NeighborBand, SaeSession, Station, akm_suite,
-    ap_isolate_attr, bind_control_socket, build_eap_config, channel_number,
-    deleted_station_attrs, ft_assoc_ies, handle_control_client,
-    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
-    nl80211_hidden_ssid_mode, ok, remember_sae_commit, run_control_server,
-    sae_commit_body, sae_commit_replay, sae_h2e_token_matches,
-    should_answer_probe, start_ap_security_attrs, start_bss,
-    station_blocks_group_rekey, station_inactive_time, stop_bss,
+    ap_isolate_attr, assoc_response_replay, bind_control_socket,
+    build_eap_config, channel_number, deleted_station_attrs, ft_assoc_ies,
+    handle_control_client, inactivity_timeout, neighbor_operating_class,
+    neighbor_phy_type, nl80211_hidden_ssid_mode, ok, remember_sae_commit,
+    run_control_server, sae_commit_body, sae_commit_replay,
+    sae_h2e_token_matches, should_answer_probe, start_ap_security_attrs,
+    start_bss, station_blocks_group_rekey, station_inactive_time, stop_bss,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
@@ -111,6 +111,20 @@ fn sae_commit_retransmission_replays_the_original_response() {
 
     session.confirmed = true;
     assert_eq!(sae_commit_replay(&session, b"commit"), None);
+}
+
+#[test]
+fn identical_association_retransmission_replays_the_response() {
+    let mut station = test_station(1);
+    assert_eq!(assoc_response_replay(&station, b"assoc"), None);
+
+    station.last_assoc_request = b"assoc".to_vec();
+    station.last_assoc_response = b"response".to_vec();
+    assert_eq!(
+        assoc_response_replay(&station, b"assoc"),
+        Some(b"response".to_vec())
+    );
+    assert_eq!(assoc_response_replay(&station, b"other"), None);
 }
 
 #[tokio::test]
@@ -475,6 +489,8 @@ fn group_rekey_waits_for_station_key_handshakes() {
                 deadline: tokio::time::Instant::now(),
                 attempts: 1,
             }),
+            last_assoc_request: Vec::new(),
+            last_assoc_response: Vec::new(),
         }
     };
 
@@ -639,6 +655,8 @@ fn test_station(aid: u16) -> Station {
         eapol_replay: 0,
         ptk_rekey: None,
         group_rekey: None,
+        last_assoc_request: Vec::new(),
+        last_assoc_response: Vec::new(),
     }
 }
 

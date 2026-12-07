@@ -113,6 +113,10 @@ struct Station {
     eapol_replay: u64,
     ptk_rekey: Option<PtkRekeyPending>,
     group_rekey: Option<GroupRekeyPending>,
+    /// Last association request and response frame. A link-layer retransmit of
+    /// the same request must not replace an in-progress EAP/4-way handshake.
+    last_assoc_request: Vec<u8>,
+    last_assoc_response: Vec<u8>,
 }
 
 struct PtkRekeyPending {
@@ -2083,6 +2087,21 @@ impl ApDaemon {
         let Some(request) = mlme::AssocRequest::parse(raw, reassoc) else {
             return Ok(());
         };
+        if let Some(frame) = self.bss[index]
+            .stations
+            .get(&sta)
+            .and_then(|station| assoc_response_replay(station, raw))
+        {
+            let if_index = self.bss[index].if_index;
+            let freq = self.bss[index].freq;
+            log::debug!(
+                "{}: replayed association response to {}",
+                self.bss[index].iface,
+                format_mac(sta)
+            );
+            nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
+            return Ok(());
+        }
         let capability = request.capability;
         let listen_interval = request.listen_interval;
         let assoc_ies = request.ies;
@@ -2558,7 +2577,7 @@ impl ApDaemon {
         );
         let mut frame = ies::mgmt_header(resp_subtype, sta, bssid, bssid);
         frame.extend_from_slice(&body);
-        nl::send_frame(&mut self.handle, if_index, freq, frame).await?;
+        nl::send_frame(&mut self.handle, if_index, freq, frame.clone()).await?;
 
         let (wpa_state, station_auth) = if let Some(auth) = psk_auth {
             let handshake = wpa::StaHandshake::new(&auth, bssid, sta)?;
@@ -2581,6 +2600,8 @@ impl ApDaemon {
                 eapol_replay: 0,
                 ptk_rekey: None,
                 group_rekey: None,
+                last_assoc_request: raw.to_vec(),
+                last_assoc_response: frame,
             },
         );
         let identity = self.bss[index]
@@ -2824,6 +2845,8 @@ impl ApDaemon {
                 eapol_replay: previous_replay,
                 ptk_rekey: None,
                 group_rekey: None,
+                last_assoc_request: Vec::new(),
+                last_assoc_response: Vec::new(),
             },
         );
         self.schedule_ptk_rekey(index, sta);
@@ -3932,6 +3955,12 @@ async fn recv_signal(signal: &mut Option<Signal>) {
         }
         None => std::future::pending::<()>().await,
     }
+}
+
+fn assoc_response_replay(station: &Station, request: &[u8]) -> Option<Vec<u8>> {
+    (!station.last_assoc_response.is_empty()
+        && station.last_assoc_request == request)
+        .then(|| station.last_assoc_response.clone())
 }
 
 fn sae_commit_replay(
