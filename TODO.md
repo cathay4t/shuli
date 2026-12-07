@@ -1,10 +1,5 @@
 ## Design decisions (need a policy/API decision before fixing)
 
-- WiFi link cleanup on SSID switch/roam: addresses, routes, and
-  `/etc/resolv.conf` from the previous network are never removed, and
-  `add_default_route` deliberately uses a growing metric, so a stale
-  default route can stay preferred. Decide what shuli owns and when to
-  delete it.
 - WiFi stale `ASSOCIATED` / `CONNECT` results are still applied without
   checking the attempt generation (only `PORT_AUTHORIZED` is gated now);
   a generation counter shared with the kernel events would be the clean
@@ -66,8 +61,7 @@ These are beyond the hostapd feature gap table in `test_bed_plan.md`.
   protection, more EAP methods, valid 256-bit and other missing cipher
   suites, and SAE groups beyond P-256 group 19; add PMF and beacon
   protection negative tests.
-- Address the client and daemon gaps already listed above: link,
-  address, route, and DNS cleanup on roaming or SSID switch; generation
+- Address the client and daemon gaps already listed above: generation
   checks for stale `ASSOCIATED`/`CONNECT` results; IGTK/BIGTK group-rekey
   handling; DHCPv4 renewal; EAP retransmission caching; and clearer
   FullMAC SAE/OWE limitations.

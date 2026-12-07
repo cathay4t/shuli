@@ -2,15 +2,23 @@
 
 use std::{
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
+use shuli_core::{ErrorKind, WifiError};
 use tokio::sync::mpsc;
 
 use crate::{
+    config::{IpAddress, IpConfig, SaePweConfig, WifiEntry},
     dhcp::{self, DhcpUpdate},
-    network::{NetworkBackend, NetworkRequest, SystemNetworkBackend},
-    state::NetworkSettings,
+    network::{
+        NetworkBackend, NetworkManager, NetworkRequest, SystemNetworkBackend,
+    },
+    state::{
+        NetworkSettings, RECONNECT_CLEANUP_ATTEMPTS, WifiAction, WifiLinkState,
+        WifiReconciler, WifiSnapshot,
+    },
 };
 
 fn require_root() {
@@ -46,6 +54,8 @@ fn command_ignore(args: &[&str]) {
     let _ = Command::new(args[0]).args(&args[1..]).output();
 }
 
+static NEXT_VETH_ID: AtomicU64 = AtomicU64::new(0);
+
 struct VethPair {
     client: String,
     server: String,
@@ -56,7 +66,8 @@ struct VethPair {
 impl VethPair {
     fn setup(dhcp: bool) -> Self {
         require_root();
-        let suffix = std::process::id() % 1_000_000;
+        let serial = NEXT_VETH_ID.fetch_add(1, Ordering::Relaxed);
+        let suffix = format!("{}{serial}", std::process::id() % 1_000_000);
         let client = format!("sdc{suffix}");
         let server = format!("sds{suffix}");
         let lease_file = format!("/tmp/shuli-dnsmasq-{suffix}.leases");
@@ -116,6 +127,11 @@ impl VethPair {
             .contains("192.0.2.")
     }
 
+    fn has_address(&self, address: &str) -> bool {
+        command_output(&["ip", "-4", "-o", "addr", "show", "dev", &self.client])
+            .contains(address)
+    }
+
     fn has_default_route(&self) -> bool {
         command_output(&["ip", "route", "show", "default", "dev", &self.client])
             .contains("default via 192.0.2.254")
@@ -157,19 +173,106 @@ fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) {
     panic!("condition not met within {timeout:?}");
 }
 
-fn static_settings() -> NetworkSettings {
+fn static_ipv4(address: &str) -> IpConfig {
+    IpConfig {
+        auto: false,
+        address: vec![IpAddress {
+            ip: address.to_string(),
+            prefix_length: 24,
+        }],
+        gateway: Some("192.0.2.254".to_string()),
+    }
+}
+
+fn static_settings_for(address: &str) -> NetworkSettings {
     NetworkSettings {
         dns: None,
-        ipv4: Some(crate::config::IpConfig {
-            auto: false,
-            address: vec![crate::config::IpAddress {
-                ip: "192.0.2.10".to_string(),
-                prefix_length: 24,
-            }],
-            gateway: Some("192.0.2.254".to_string()),
-        }),
+        ipv4: Some(static_ipv4(address)),
         ipv6: None,
     }
+}
+
+fn static_settings() -> NetworkSettings {
+    static_settings_for("192.0.2.10")
+}
+
+fn wifi_entry(interface: &str, ssid: &str, address: &str) -> WifiEntry {
+    WifiEntry {
+        ssid: ssid.to_string(),
+        password: None,
+        bssid: None,
+        hints: Default::default(),
+        hidden: false,
+        prefered: false,
+        roaming: true,
+        roaming_threshold: shuli_wifi::DEFAULT_ROAM_THRESHOLD_DBM,
+        switch_ssid_lower_than_dbm:
+            shuli_wifi::DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
+        wowlan: false,
+        eap: None,
+        sae_pwe: SaePweConfig::Auto,
+        sae_password_id: None,
+        ocv: false,
+        ext_key_id: false,
+        interface: Some(interface.to_string()),
+        dns: None,
+        ipv4: Some(static_ipv4(address)),
+        ipv6: None,
+    }
+}
+
+fn snapshot(
+    interface: &str,
+    link: WifiLinkState,
+    ssid: Option<&str>,
+    last_error: Option<ErrorKind>,
+) -> WifiSnapshot {
+    WifiSnapshot {
+        id: 1,
+        interface: interface.to_string(),
+        link,
+        ssid: ssid.map(str::to_string),
+        last_error,
+    }
+}
+
+async fn execute_actions<B: NetworkBackend>(
+    actions: Vec<WifiAction>,
+    reconciler: &mut WifiReconciler,
+    networks: &mut NetworkManager<B>,
+    updates: &mpsc::UnboundedSender<DhcpUpdate>,
+) -> Result<(), WifiError> {
+    for action in actions {
+        match action {
+            WifiAction::ApplyNetwork {
+                interface,
+                ssid,
+                settings,
+            } => {
+                let result = networks
+                    .apply(
+                        NetworkRequest {
+                            interface: &interface,
+                            ssid: &ssid,
+                            settings: &settings,
+                        },
+                        updates,
+                    )
+                    .await;
+                reconciler.ip_result(
+                    &interface,
+                    &ssid,
+                    result.as_ref().map(|_| ()),
+                    Instant::now(),
+                );
+                result?;
+            }
+            WifiAction::CleanupNetwork { interface } => {
+                networks.cleanup(&interface).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -197,7 +300,133 @@ async fn static_address_is_removed_on_cleanup() {
         .cleanup(&veth.client, applied)
         .await
         .expect("cleanup static address");
+    assert!(!veth.has_address("192.0.2.10"));
+    assert!(!veth.has_default_route());
+}
+
+#[tokio::test]
+async fn reconnect_timeout_removes_static_network_configuration() {
+    let veth = VethPair::setup(false);
+    let groups = vec![(
+        veth.client.clone(),
+        vec![wifi_entry(&veth.client, "Home", "192.0.2.10")],
+    )];
+    let mut reconciler = WifiReconciler::default();
+    let mut networks: NetworkManager<
+        SystemNetworkBackend<crate::network::SystemResolvConf>,
+    > = NetworkManager::new(SystemNetworkBackend::default());
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
+
+    let decision = reconciler.observe(
+        &snapshot(&veth.client, WifiLinkState::Connected, Some("Home"), None),
+        &groups,
+    );
+    execute_actions(decision.actions, &mut reconciler, &mut networks, &updates)
+        .await
+        .expect("apply initial network");
+    assert!(veth.has_client_address());
+    assert!(veth.has_default_route());
+
+    for attempt in 1..=RECONNECT_CLEANUP_ATTEMPTS {
+        if attempt > 1 {
+            let decision = reconciler.observe(
+                &snapshot(&veth.client, WifiLinkState::Connecting, None, None),
+                &groups,
+            );
+            assert!(decision.actions.is_empty());
+        }
+
+        let decision = reconciler.observe(
+            &snapshot(
+                &veth.client,
+                WifiLinkState::Retrying,
+                None,
+                Some(ErrorKind::ConnectFailed),
+            ),
+            &groups,
+        );
+        if attempt < RECONNECT_CLEANUP_ATTEMPTS {
+            assert!(decision.actions.is_empty(), "attempt {attempt}");
+            execute_actions(
+                decision.actions,
+                &mut reconciler,
+                &mut networks,
+                &updates,
+            )
+            .await
+            .expect("keep network during retries");
+            assert!(veth.has_client_address(), "attempt {attempt}");
+            assert!(veth.has_default_route(), "attempt {attempt}");
+        } else {
+            assert_eq!(
+                decision.actions,
+                vec![WifiAction::CleanupNetwork {
+                    interface: veth.client.clone(),
+                }]
+            );
+            execute_actions(
+                decision.actions,
+                &mut reconciler,
+                &mut networks,
+                &updates,
+            )
+            .await
+            .expect("clean network after reconnect timeout");
+        }
+    }
+
     assert!(!veth.has_client_address());
+    assert!(!veth.has_default_route());
+}
+
+#[tokio::test]
+async fn ssid_change_replaces_previous_static_configuration() {
+    let veth = VethPair::setup(false);
+    let groups = vec![(
+        veth.client.clone(),
+        vec![
+            wifi_entry(&veth.client, "Home", "192.0.2.10"),
+            wifi_entry(&veth.client, "Office", "192.0.2.11"),
+        ],
+    )];
+    let mut reconciler = WifiReconciler::default();
+    let mut networks: NetworkManager<
+        SystemNetworkBackend<crate::network::SystemResolvConf>,
+    > = NetworkManager::new(SystemNetworkBackend::default());
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
+
+    let decision = reconciler.observe(
+        &snapshot(&veth.client, WifiLinkState::Connected, Some("Home"), None),
+        &groups,
+    );
+    execute_actions(decision.actions, &mut reconciler, &mut networks, &updates)
+        .await
+        .expect("apply Home network");
+    assert!(veth.has_client_address());
+    assert!(!veth.has_address("192.0.2.11"));
+    assert!(veth.has_default_route());
+
+    let decision = reconciler.observe(
+        &snapshot(&veth.client, WifiLinkState::Connected, Some("Office"), None),
+        &groups,
+    );
+    assert!(matches!(
+        decision.actions.as_slice(),
+        [WifiAction::ApplyNetwork { ssid, .. }] if ssid == "Office"
+    ));
+    execute_actions(decision.actions, &mut reconciler, &mut networks, &updates)
+        .await
+        .expect("switch to Office network");
+
+    assert!(!veth.has_address("192.0.2.10"));
+    assert!(veth.has_address("192.0.2.11"));
+    assert!(veth.has_default_route());
+
+    networks
+        .cleanup_all()
+        .await
+        .expect("cleanup Office network");
+    assert!(!veth.has_address("192.0.2.11"));
     assert!(!veth.has_default_route());
 }
 

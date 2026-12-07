@@ -371,34 +371,181 @@ fn interface_removal_forgets_state_and_readdition_reapplies() {
 }
 
 #[test]
-fn losing_the_link_cleans_the_applied_network() {
+fn transient_disconnect_keeps_the_applied_network_until_retries_exhaust() {
     let groups = group("Home");
-    for link in [
-        WifiLinkState::Retrying,
-        WifiLinkState::Disconnected,
-        WifiLinkState::Unavailable,
-    ] {
-        let mut reconciler = WifiReconciler::default();
-        reconciler.observe(&connected("Home"), &groups);
-        reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
-        let decision =
-            reconciler.observe(&snapshot(1, link, None, None), &groups);
-        assert_eq!(
-            decision.actions,
-            vec![WifiAction::CleanupNetwork {
-                interface: "wlan0".to_string(),
-            }]
-        );
-        assert_eq!(reconciler.applied_ssid("wlan0"), None);
+    let mut reconciler = WifiReconciler::default();
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
 
-        // A duplicate disconnect snapshot must not repeat cleanup.
+    for attempt in 1..=RECONNECT_CLEANUP_ATTEMPTS {
+        if attempt > 1 {
+            assert!(
+                reconciler
+                    .observe(
+                        &snapshot(1, WifiLinkState::Connecting, None, None),
+                        &groups,
+                    )
+                    .actions
+                    .is_empty()
+            );
+        }
+        let decision = reconciler.observe(
+            &snapshot(
+                1,
+                WifiLinkState::Retrying,
+                None,
+                Some(ErrorKind::ConnectFailed),
+            ),
+            &groups,
+        );
+        if attempt < RECONNECT_CLEANUP_ATTEMPTS {
+            assert!(decision.actions.is_empty(), "attempt {attempt}");
+            assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+        } else {
+            assert_eq!(
+                decision.actions,
+                vec![WifiAction::CleanupNetwork {
+                    interface: "wlan0".to_string(),
+                }]
+            );
+            assert_eq!(reconciler.applied_ssid("wlan0"), None);
+        }
+    }
+}
+
+#[test]
+fn duplicate_retrying_snapshot_does_not_consume_the_retry_budget() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+
+    for _ in 0..RECONNECT_CLEANUP_ATTEMPTS + 2 {
+        let decision = reconciler.observe(
+            &snapshot(
+                1,
+                WifiLinkState::Retrying,
+                None,
+                Some(ErrorKind::ConnectFailed),
+            ),
+            &groups,
+        );
+        assert!(decision.actions.is_empty());
+    }
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+}
+
+#[test]
+fn successful_reconnect_resets_the_retry_budget() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+
+    for _ in 1..RECONNECT_CLEANUP_ATTEMPTS {
+        reconciler.observe(
+            &snapshot(1, WifiLinkState::Connecting, None, None),
+            &groups,
+        );
         assert!(
             reconciler
-                .observe(&snapshot(1, link, None, None), &groups)
+                .observe(
+                    &snapshot(
+                        1,
+                        WifiLinkState::Retrying,
+                        None,
+                        Some(ErrorKind::ConnectFailed),
+                    ),
+                    &groups,
+                )
                 .actions
                 .is_empty()
         );
     }
+
+    assert!(
+        reconciler
+            .observe(&connected("Home"), &groups)
+            .actions
+            .is_empty()
+    );
+    for _ in 1..RECONNECT_CLEANUP_ATTEMPTS {
+        reconciler.observe(
+            &snapshot(1, WifiLinkState::Connecting, None, None),
+            &groups,
+        );
+        assert!(
+            reconciler
+                .observe(
+                    &snapshot(
+                        1,
+                        WifiLinkState::Retrying,
+                        None,
+                        Some(ErrorKind::ConnectFailed),
+                    ),
+                    &groups,
+                )
+                .actions
+                .is_empty()
+        );
+    }
+
+    reconciler
+        .observe(&snapshot(1, WifiLinkState::Connecting, None, None), &groups);
+    assert_eq!(
+        reconciler
+            .observe(
+                &snapshot(
+                    1,
+                    WifiLinkState::Retrying,
+                    None,
+                    Some(ErrorKind::ConnectFailed),
+                ),
+                &groups,
+            )
+            .actions,
+        vec![WifiAction::CleanupNetwork {
+            interface: "wlan0".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn disconnected_link_keeps_configuration_but_unavailable_cleans_it() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Ok(()), Instant::now());
+
+    assert!(
+        reconciler
+            .observe(
+                &snapshot(1, WifiLinkState::Disconnected, None, None),
+                &groups,
+            )
+            .actions
+            .is_empty()
+    );
+    assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
+    assert!(
+        reconciler
+            .observe(&connected("Home"), &groups)
+            .actions
+            .is_empty()
+    );
+
+    assert_eq!(
+        reconciler
+            .observe(
+                &snapshot(1, WifiLinkState::Unavailable, None, None),
+                &groups,
+            )
+            .actions,
+        vec![WifiAction::CleanupNetwork {
+            interface: "wlan0".to_string(),
+        }]
+    );
+    assert_eq!(reconciler.applied_ssid("wlan0"), None);
 }
 
 #[test]
@@ -467,15 +614,16 @@ fn reconnect_and_interface_churn_soak_leaves_no_state_or_fds_behind() {
             &snapshot(id, WifiLinkState::Disconnected, None, None),
             &groups,
         );
+        assert!(decision.actions.is_empty(), "cycle {cycle}");
+        assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
         assert_eq!(
-            decision.actions,
+            reconciler.interface_removed(id),
             vec![WifiAction::CleanupNetwork {
                 interface: "wlan0".to_string(),
             }],
             "cycle {cycle}"
         );
         assert_eq!(reconciler.applied_ssid("wlan0"), None);
-        assert!(reconciler.interface_removed(id).is_empty());
     }
 
     assert_eq!(reconciler.applied_ssid("wlan0"), None);

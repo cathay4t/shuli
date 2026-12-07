@@ -15,7 +15,7 @@ use crate::{
     config::{DnsConfig, SaePweConfig},
     network::{NetworkBackend, NetworkManager},
     runtime::{self, WifiEventSource, WifiRuntimeEvent, WifiRuntimeOutcome},
-    state::{WifiLinkState, WifiSnapshot},
+    state::{RECONNECT_CLEANUP_ATTEMPTS, WifiLinkState, WifiSnapshot},
 };
 
 fn entry(ssid: &str) -> WifiEntry {
@@ -387,6 +387,46 @@ async fn ssid_switch_and_removal_clean_owned_state() {
             "cleanup wlan0 Office",
         ]
     );
+}
+
+#[tokio::test]
+async fn sustained_reconnect_failure_cleans_the_previous_network() {
+    let harness = Harness::start(
+        vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
+        Vec::new(),
+        Script::None,
+        false,
+        false,
+    );
+    harness.wait_for("apply wlan0 Home").await;
+
+    for _ in 1..RECONNECT_CLEANUP_ATTEMPTS {
+        harness.send(WifiRuntimeEvent::State(snapshot(
+            1,
+            WifiLinkState::Connecting,
+            None,
+        )));
+        harness.send(WifiRuntimeEvent::State(snapshot_with_error(
+            1,
+            WifiLinkState::Retrying,
+            shuli_core::ErrorKind::ConnectFailed,
+        )));
+    }
+    harness.send(WifiRuntimeEvent::State(snapshot(
+        1,
+        WifiLinkState::Connecting,
+        None,
+    )));
+    harness.send(WifiRuntimeEvent::State(snapshot_with_error(
+        1,
+        WifiLinkState::Retrying,
+        shuli_core::ErrorKind::ConnectFailed,
+    )));
+    harness.wait_for("cleanup wlan0 Home").await;
+
+    let (_, outcome, events) = harness.shutdown().await;
+    assert_eq!(outcome.reconciler.applied_ssid("wlan0"), None);
+    assert_eq!(events, vec!["apply wlan0 Home", "cleanup wlan0 Home"]);
 }
 
 #[tokio::test]

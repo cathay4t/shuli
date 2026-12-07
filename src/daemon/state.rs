@@ -19,6 +19,11 @@ use crate::config::{DnsConfig, IpConfig, WifiEntry};
 
 pub(crate) const IP_RETRY_INITIAL: Duration = Duration::from_secs(10);
 pub(crate) const IP_RETRY_MAX: Duration = Duration::from_secs(300);
+/// Failed reconnect attempts after which a lost link's addresses, routes,
+/// and DNS settings are removed. A same-SSID roam keeps the existing
+/// configuration; a transient disconnect keeps it across a few retries so
+/// the connection can recover without reconfiguring the interface.
+pub(crate) const RECONNECT_CLEANUP_ATTEMPTS: u32 = 5;
 
 /// Coarse WiFi link state used by the daemon reducer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +139,8 @@ pub(crate) struct WifiReconciler {
     interface_ids: HashMap<u64, String>,
     connected_ifaces: HashMap<String, String>,
     applied_ifaces: HashMap<String, String>,
+    link_states: HashMap<String, WifiLinkState>,
+    reconnect_failures: HashMap<String, u32>,
     failure_counts: HashMap<String, u32>,
     retries: HashMap<String, IpRetry>,
     retry_initial: Duration,
@@ -146,6 +153,8 @@ impl Default for WifiReconciler {
             interface_ids: HashMap::new(),
             connected_ifaces: HashMap::new(),
             applied_ifaces: HashMap::new(),
+            link_states: HashMap::new(),
+            reconnect_failures: HashMap::new(),
             failure_counts: HashMap::new(),
             retries: HashMap::new(),
             retry_initial: IP_RETRY_INITIAL,
@@ -175,7 +184,6 @@ impl WifiReconciler {
     }
 
     #[cfg(test)]
-    #[cfg(test)]
     pub(crate) fn retry_deadline(&self, interface: &str) -> Option<Instant> {
         self.retries.get(interface).map(|retry| retry.deadline)
     }
@@ -194,6 +202,9 @@ impl WifiReconciler {
         let interface = snapshot.interface.as_str();
         self.interface_ids
             .insert(snapshot.id, interface.to_string());
+        let previous_link = self
+            .link_states
+            .insert(interface.to_string(), snapshot.link);
         match snapshot.link {
             WifiLinkState::Connected => {
                 self.connected = true;
@@ -215,11 +226,13 @@ impl WifiReconciler {
                 if self.applied_ssid(interface) == Some(ssid.as_str()) {
                     self.retries.remove(interface);
                     self.failure_counts.remove(interface);
+                    self.reconnect_failures.remove(interface);
                     return WifiDecision::default();
                 }
 
                 let Some(entry) = find_entry(groups, interface, ssid) else {
                     let cleanup = self.applied_ifaces.remove(interface);
+                    self.reconnect_failures.remove(interface);
                     return WifiDecision {
                         actions: cleanup
                             .map(|_| WifiAction::CleanupNetwork {
@@ -234,6 +247,7 @@ impl WifiReconciler {
                     };
                 };
                 self.applied_ifaces.remove(interface);
+                self.reconnect_failures.remove(interface);
                 WifiDecision {
                     actions: vec![WifiAction::ApplyNetwork {
                         interface: interface.to_string(),
@@ -243,24 +257,53 @@ impl WifiReconciler {
                     warnings: Vec::new(),
                 }
             }
-            WifiLinkState::Retrying
-            | WifiLinkState::Disconnected
-            | WifiLinkState::Unavailable => {
+            WifiLinkState::Retrying | WifiLinkState::Disconnected => {
                 self.connected_ifaces.remove(interface);
                 self.retries.remove(interface);
                 self.failure_counts.remove(interface);
-                let cleanup = self.applied_ifaces.remove(interface);
-                let warnings = match snapshot.last_error.as_ref() {
-                    Some(ErrorKind::WrongPassword | ErrorKind::AuthFailed) => {
-                        vec![WifiWarning::AuthenticationFailure {
-                            interface: interface.to_string(),
-                        }]
+                let warnings = failure_warnings(snapshot, interface);
+
+                // A disconnect does not invalidate the interface settings by
+                // itself. Keep them across a few reconnect attempts: the same
+                // SSID can recover without address/DNS churn. Only a sustained
+                // failure removes the network this daemon installed.
+                let cleanup = if snapshot.link == WifiLinkState::Retrying
+                    && previous_link != Some(WifiLinkState::Retrying)
+                    && self.applied_ifaces.contains_key(interface)
+                {
+                    let attempts = self
+                        .reconnect_failures
+                        .entry(interface.to_string())
+                        .and_modify(|attempts| {
+                            *attempts = attempts.saturating_add(1);
+                        })
+                        .or_insert(1);
+                    if *attempts >= RECONNECT_CLEANUP_ATTEMPTS {
+                        self.reconnect_failures.remove(interface);
+                        self.applied_ifaces.remove(interface)
+                    } else {
+                        None
                     }
-                    Some(_) => vec![WifiWarning::ConnectionFailure {
-                        interface: interface.to_string(),
-                    }],
-                    None => Vec::new(),
+                } else {
+                    None
                 };
+                WifiDecision {
+                    actions: cleanup
+                        .map(|_| WifiAction::CleanupNetwork {
+                            interface: interface.to_string(),
+                        })
+                        .into_iter()
+                        .collect(),
+                    warnings,
+                }
+            }
+            WifiLinkState::Unavailable => {
+                self.connected_ifaces.remove(interface);
+                self.retries.remove(interface);
+                self.failure_counts.remove(interface);
+                self.reconnect_failures.remove(interface);
+                let cleanup = self.applied_ifaces.remove(interface);
+                let warnings = failure_warnings(snapshot, interface);
                 WifiDecision {
                     actions: cleanup
                         .map(|_| WifiAction::CleanupNetwork {
@@ -301,6 +344,7 @@ impl WifiReconciler {
                     .insert(interface.to_string(), ssid.to_string());
                 self.retries.remove(interface);
                 self.failure_counts.remove(interface);
+                self.reconnect_failures.remove(interface);
             }
             Err(_) => {
                 if self.connected_ssid(interface) != Some(ssid) {
@@ -385,6 +429,8 @@ impl WifiReconciler {
         self.connected_ifaces.remove(&interface);
         self.failure_counts.remove(&interface);
         self.retries.remove(&interface);
+        self.link_states.remove(&interface);
+        self.reconnect_failures.remove(&interface);
         self.applied_ifaces
             .remove(&interface)
             .map(|_| WifiAction::CleanupNetwork {
@@ -403,6 +449,23 @@ fn find_entry<'a>(
     groups.iter().find(|(name, _)| name == interface).and_then(
         |(_, entries)| entries.iter().find(|entry| entry.ssid == ssid),
     )
+}
+
+fn failure_warnings(
+    snapshot: &WifiSnapshot,
+    interface: &str,
+) -> Vec<WifiWarning> {
+    match snapshot.last_error.as_ref() {
+        Some(ErrorKind::WrongPassword | ErrorKind::AuthFailed) => {
+            vec![WifiWarning::AuthenticationFailure {
+                interface: interface.to_string(),
+            }]
+        }
+        Some(_) => vec![WifiWarning::ConnectionFailure {
+            interface: interface.to_string(),
+        }],
+        None => Vec::new(),
+    }
 }
 
 fn retry_delay(failures: u32, initial: Duration) -> Duration {
