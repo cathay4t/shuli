@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Simultaneous Authentication of Equals (SAE) / Dragonfly handshake.
-// Implements H2E (Hash-to-Element) for group 19 (P-256) with a
-// hunting-and-pecking (HnP) fallback for HnP-only APs.
+// Implements H2E (Hash-to-Element) and hunting-and-pecking for the NIST
+// P-256, P-384 and P-521 groups (SAE groups 19, 20 and 21).
 //
 // Reference: IEEE 802.11-2020 §12.4, RFC 7664, RFC 9380 (SSWU), and the
 // wpa_supplicant / iwd reference implementations (src/common/sae.c).
 
 use core::ops::Neg;
 
-use p256::{
-    self, AffinePoint, NistP256, ProjectivePoint, Scalar,
-    elliptic_curve::{
-        Curve, Field, Group, PrimeField,
-        array::Array,
-        bigint::NonZero,
-        hazmat::FieldArithmetic,
-        ops::Reduce,
-        point::AffineCoordinates,
-        rand_core::TryRng,
-        sec1::{FromSec1Point, ToSec1Point},
-    },
-    hash2curve::MapToCurve,
+use p256::elliptic_curve::{
+    Curve, Field, Group, PrimeField,
+    array::Array,
+    bigint::NonZero,
+    hazmat::FieldArithmetic,
+    ops::Reduce,
+    point::AffineCoordinates,
+    rand_core::TryRng,
+    sec1::{FromSec1Point, ToSec1Point},
 };
 use subtle::ConstantTimeEq;
 
@@ -31,7 +27,8 @@ use crate::{
 };
 
 const SAE_GROUP19_ID: u16 = 19;
-const SAE_FIELD_LEN: usize = 32;
+const SAE_GROUP20_ID: u16 = 20;
+const SAE_GROUP21_ID: u16 = 21;
 const SAE_KCK_LEN: usize = 32;
 const SAE_PMK_LEN: usize = 32;
 /// IEEE 802.11 status code for an H2E SAE commit (802.11-2020 §12.4.4.4).
@@ -54,40 +51,734 @@ const EXT_AKM_SUITE_SELECTOR: u8 = 114;
 /// reference implementations cap at 200; the PWE is found within a few).
 const HNP_MAX_ITER: u16 = 200;
 
-/// Base-field element of P-256 (values mod the curve prime `p`).
-type FieldElement = <NistP256 as FieldArithmetic>::FieldElement;
+/// SAE groups supported by this implementation.
+pub const SAE_SUPPORTED_GROUPS: [u16; 3] = [19, 20, 21];
+
+/// P-256 field prime `p` (big-endian), the KDF context of the
+/// hunting-and-pecking pwd-value derivation (RFC 7664 §3.2.1).
+const P256_PRIME: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+];
+
+/// P-256 curve constant `b` (big-endian).
+const P256_B: [u8; 32] = [
+    0x5a, 0xc6, 0x35, 0xd8, 0xaa, 0x3a, 0x93, 0xe7, 0xb3, 0xeb, 0xbd, 0x55,
+    0x76, 0x98, 0x86, 0xbc, 0x65, 0x1d, 0x06, 0xb0, 0xcc, 0x53, 0xb0, 0xf6,
+    0x3b, 0xce, 0x3c, 0x3e, 0x27, 0xd2, 0x60, 0x4b,
+];
+
+/// P-384 field prime `p` (big-endian).
+const P384_PRIME: [u8; 48] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+];
+
+/// P-384 curve constant `b` (big-endian).
+const P384_B: [u8; 48] = [
+    0xb3, 0x31, 0x2f, 0xa7, 0xe2, 0x3e, 0xe7, 0xe4, 0x98, 0x8e, 0x05, 0x6b,
+    0xe3, 0xf8, 0x2d, 0x19, 0x18, 0x1d, 0x9c, 0x6e, 0xfe, 0x81, 0x41, 0x12,
+    0x03, 0x14, 0x08, 0x8f, 0x50, 0x13, 0x87, 0x5a, 0xc6, 0x56, 0x39, 0x8d,
+    0x8a, 0x2e, 0xd1, 0x9d, 0x2a, 0x85, 0xc8, 0xed, 0xd3, 0xec, 0x2a, 0xef,
+];
+
+/// P-521 field prime `p` (big-endian).
+const P521_PRIME: [u8; 66] = [
+    0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+];
+
+/// P-521 curve constant `b` (big-endian).
+const P521_B: [u8; 66] = [
+    0x00, 0x51, 0x95, 0x3e, 0xb9, 0x61, 0x8e, 0x1c, 0x9a, 0x1f, 0x92, 0x9a,
+    0x21, 0xa0, 0xb6, 0x85, 0x40, 0xee, 0xa2, 0xda, 0x72, 0x5b, 0x99, 0xb3,
+    0x15, 0xf3, 0xb8, 0xb4, 0x89, 0x91, 0x8e, 0xf1, 0x09, 0xe1, 0x56, 0x19,
+    0x39, 0x51, 0xec, 0x7e, 0x93, 0x7b, 0x16, 0x52, 0xc0, 0xbd, 0x3b, 0xb1,
+    0xbf, 0x07, 0x35, 0x73, 0xdf, 0x88, 0x3d, 0x2c, 0x34, 0xf1, 0xef, 0x45,
+    0x1f, 0xd4, 0x6b, 0x50, 0x3f, 0x00,
+];
+
+macro_rules! define_sae_group {
+    (
+        $name:ident,
+        $group_id:expr,
+        $curve:ty,
+        $map:path,
+        $scalar:ty,
+        $point:ty,
+        $affine:ty,
+        $sec1:ty,
+        $scalar_len:expr,
+        $element_len:expr,
+        $field_len:expr,
+        $sswu_len:expr,
+        $uint_len:expr,
+        $prime:expr,
+        $curve_b:expr
+    ) => {
+        #[derive(Clone, Debug)]
+        struct $name {
+            pwe: $point,
+            rand: $scalar,
+            scalar: $scalar,
+            elem: $point,
+            peer_scalar: Option<$scalar>,
+            peer_elem: Option<$point>,
+            kck: Option<[u8; SAE_KCK_LEN]>,
+            pmk: Option<[u8; SAE_PMK_LEN]>,
+            pmkid: Option<[u8; 16]>,
+            own_scalar_bytes: Vec<u8>,
+            own_elem_bytes: Vec<u8>,
+        }
+
+        impl $name {
+            const SCALAR_LEN: usize = $scalar_len;
+            const ELEMENT_LEN: usize = $element_len;
+            const FIELD_LEN: usize = $field_len;
+
+            fn new(
+                password: &str,
+                ssid: &str,
+                mac_sta: &[u8; 6],
+                mac_ap: &[u8; 6],
+                h2e: bool,
+                password_id: Option<&str>,
+            ) -> Result<Self, WifiError> {
+                let pwe = if h2e {
+                    Self::compute_pwe_h2e(
+                        password,
+                        ssid,
+                        mac_sta,
+                        mac_ap,
+                        password_id,
+                    )?
+                } else {
+                    Self::compute_pwe_hnp(password, mac_sta, mac_ap)?
+                };
+                Ok(Self {
+                    pwe,
+                    rand: <$scalar>::ZERO,
+                    scalar: <$scalar>::ZERO,
+                    elem: <$point>::IDENTITY,
+                    peer_scalar: None,
+                    peer_elem: None,
+                    kck: None,
+                    pmk: None,
+                    pmkid: None,
+                    own_scalar_bytes: Vec::new(),
+                    own_elem_bytes: Vec::new(),
+                })
+            }
+
+            fn group_id(&self) -> u16 {
+                $group_id
+            }
+
+            fn pwe_public_key(&self) -> Vec<u8> {
+                Self::point_to_x_y(&self.pwe)
+            }
+
+            fn own_scalar_bytes(&self) -> &[u8] {
+                &self.own_scalar_bytes
+            }
+
+            fn own_elem_bytes(&self) -> &[u8] {
+                &self.own_elem_bytes
+            }
+
+            fn scalar_len(&self) -> usize {
+                Self::SCALAR_LEN
+            }
+
+            fn element_len(&self) -> usize {
+                Self::ELEMENT_LEN
+            }
+
+            fn generate_commit(
+                &mut self,
+                rng: &mut impl TryRng,
+            ) -> Result<(), WifiError> {
+                let mut rand =
+                    <$scalar>::try_random(&mut *rng).map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::SaeFailed,
+                            format!("rng failure: {e}"),
+                        )
+                    })?;
+                while bool::from(rand.is_zero()) {
+                    rand = <$scalar>::try_random(&mut *rng).map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::SaeFailed,
+                            format!("rng failure: {e}"),
+                        )
+                    })?;
+                }
+                let mut mask =
+                    <$scalar>::try_random(&mut *rng).map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::SaeFailed,
+                            format!("rng failure: {e}"),
+                        )
+                    })?;
+                while bool::from(mask.is_zero()) {
+                    mask = <$scalar>::try_random(&mut *rng).map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::SaeFailed,
+                            format!("rng failure: {e}"),
+                        )
+                    })?;
+                }
+
+                let scalar = rand + mask;
+                let elem = (self.pwe * mask).neg();
+                let scalar_bytes = scalar.to_bytes();
+                let scalar_bytes: &[u8] = scalar_bytes.as_ref();
+                self.own_scalar_bytes = scalar_bytes.to_vec();
+                self.own_elem_bytes = Self::point_to_x_y(&elem);
+                self.rand = rand;
+                self.scalar = scalar;
+                self.elem = elem;
+                Ok(())
+            }
+
+            fn build_commit(
+                &mut self,
+                rng: &mut impl TryRng,
+            ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+                self.generate_commit(rng)?;
+                Ok((self.own_scalar_bytes.clone(), self.own_elem_bytes.clone()))
+            }
+
+            fn process_commit(
+                &mut self,
+                peer_scalar_bytes: &[u8],
+                peer_elem_bytes: &[u8],
+            ) -> Result<Vec<u8>, WifiError> {
+                let peer_scalar = Self::scalar_from_bytes(peer_scalar_bytes)?;
+                let peer_elem = Self::projective_from_elem(peer_elem_bytes)
+                    .ok_or_else(|| {
+                        WifiError::new(
+                            ErrorKind::SaeFailed,
+                            "failed to reconstruct peer element",
+                        )
+                    })?;
+
+                let k_point = (self.pwe * peer_scalar + peer_elem) * self.rand;
+                if bool::from(k_point.is_identity()) {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "shared secret is identity",
+                    ));
+                }
+                let k_affine = k_point.to_affine();
+                let keyseed =
+                    hkdf_extract_sha256(&[0u8; 32], k_affine.x().as_ref());
+
+                let scalar_sum = self.scalar + peer_scalar;
+                let val_bytes = scalar_sum.to_bytes();
+                let val_slice: &[u8] = val_bytes.as_ref();
+                let keys = kdf(
+                    &keyseed,
+                    "SAE KCK and PMK",
+                    val_slice,
+                    SAE_KCK_LEN + SAE_PMK_LEN,
+                );
+
+                let mut kck = [0u8; SAE_KCK_LEN];
+                kck.copy_from_slice(&keys[..SAE_KCK_LEN]);
+                let mut pmk = [0u8; SAE_PMK_LEN];
+                pmk.copy_from_slice(&keys[SAE_KCK_LEN..]);
+                let mut pmkid = [0u8; 16];
+                pmkid.copy_from_slice(&val_slice[..16]);
+
+                self.peer_scalar = Some(peer_scalar);
+                self.peer_elem = Some(peer_elem);
+                self.kck = Some(kck);
+                self.pmk = Some(pmk);
+                self.pmkid = Some(pmkid);
+                self.confirm_hash(1, false)
+            }
+
+            fn confirm_hash(
+                &self,
+                send_confirm: u16,
+                peer_first: bool,
+            ) -> Result<Vec<u8>, WifiError> {
+                let kck = self.kck.ok_or_else(|| {
+                    WifiError::new(ErrorKind::SaeFailed, "no KCK derived")
+                })?;
+                let peer_scalar = self.peer_scalar.ok_or_else(|| {
+                    WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "no peer commit processed",
+                    )
+                })?;
+                let peer_elem = self.peer_elem.ok_or_else(|| {
+                    WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "no peer commit processed",
+                    )
+                })?;
+                let peer_scalar_bytes = peer_scalar.to_bytes();
+                let peer_scalar_bytes: &[u8] = peer_scalar_bytes.as_ref();
+                let peer_elem_bytes = Self::point_to_x_y(&peer_elem);
+                let result = if peer_first {
+                    sae_confirm(
+                        &kck,
+                        send_confirm,
+                        peer_scalar_bytes,
+                        &peer_elem_bytes,
+                        &self.own_scalar_bytes,
+                        &self.own_elem_bytes,
+                    )
+                } else {
+                    sae_confirm(
+                        &kck,
+                        send_confirm,
+                        &self.own_scalar_bytes,
+                        &self.own_elem_bytes,
+                        peer_scalar_bytes,
+                        &peer_elem_bytes,
+                    )
+                };
+                Ok(result)
+            }
+
+            fn pmk(&self) -> Option<[u8; 32]> {
+                self.pmk
+            }
+
+            fn pmkid(&self) -> Option<[u8; 16]> {
+                self.pmkid
+            }
+
+            fn scalar_from_bytes(bytes: &[u8]) -> Result<$scalar, WifiError> {
+                if bytes.len() < Self::SCALAR_LEN {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        format!("peer scalar too short: {} bytes", bytes.len()),
+                    ));
+                }
+                let opt = <$scalar>::from_repr(
+                    Array::try_from(&bytes[..Self::SCALAR_LEN])
+                        .expect("peer scalar length was checked"),
+                );
+                if bool::from(opt.is_none()) {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "peer scalar out of range",
+                    ));
+                }
+                let scalar = opt.unwrap();
+                if bool::from(scalar.is_zero()) {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "peer scalar is zero",
+                    ));
+                }
+                Ok(scalar)
+            }
+
+            fn projective_from_elem(bytes: &[u8]) -> Option<$point> {
+                if bytes.len() < Self::ELEMENT_LEN {
+                    return None;
+                }
+                let ep = <$sec1>::from_affine_coordinates(
+                    &Array::try_from(&bytes[..Self::FIELD_LEN]).ok()?,
+                    &Array::try_from(
+                        &bytes[Self::FIELD_LEN..Self::ELEMENT_LEN],
+                    )
+                    .ok()?,
+                    false,
+                );
+                let affine = <$affine>::from_sec1_point(&ep);
+                if bool::from(affine.is_some()) {
+                    let affine = affine.unwrap();
+                    if bool::from(!affine.is_identity()) {
+                        return Some(<$point>::from(&affine));
+                    }
+                }
+                None
+            }
+
+            fn point_to_x_y(point: &$point) -> Vec<u8> {
+                let affine = point.to_affine();
+                let encoded = affine.to_sec1_point(false);
+                let mut out = vec![0u8; Self::ELEMENT_LEN];
+                if let (Some(x), Some(y)) = (encoded.x(), encoded.y()) {
+                    out[..Self::FIELD_LEN].copy_from_slice(x.as_ref());
+                    out[Self::FIELD_LEN..].copy_from_slice(y.as_ref());
+                }
+                out
+            }
+
+            fn compute_pwe_h2e(
+                password: &str,
+                ssid: &str,
+                mac_sta: &[u8; 6],
+                mac_ap: &[u8; 6],
+                password_id: Option<&str>,
+            ) -> Result<$point, WifiError> {
+                let mut ikm = password.as_bytes().to_vec();
+                if let Some(id) = password_id {
+                    ikm.extend_from_slice(id.as_bytes());
+                }
+                let pwd_seed = hkdf_extract_sha256(ssid.as_bytes(), &ikm);
+                let p1 = Self::sswu_from_label(
+                    &pwd_seed,
+                    b"SAE Hash to Element u1 P1",
+                )?;
+                let p2 = Self::sswu_from_label(
+                    &pwd_seed,
+                    b"SAE Hash to Element u2 P2",
+                )?;
+                let pt = p1 + p2;
+                if bool::from(pt.is_identity()) {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "PT is identity",
+                    ));
+                }
+                Self::derive_pwe_from_pt(&pt, mac_sta, mac_ap)
+            }
+
+            fn sswu_from_label(
+                pwd_seed: &[u8; 32],
+                label: &[u8],
+            ) -> Result<$point, WifiError> {
+                let mut okm = vec![0u8; $sswu_len];
+                hkdf_expand(pwd_seed, label, &mut okm);
+                let u = <$curve as $map>::FieldElement::reduce(
+                    &Array::try_from(&okm[..])
+                        .expect("SSWU okm length is field_len + field_len/2"),
+                );
+                Ok(<$curve as $map>::map_to_curve(u))
+            }
+
+            fn derive_pwe_from_pt(
+                pt: &$point,
+                mac_sta: &[u8; 6],
+                mac_ap: &[u8; 6],
+            ) -> Result<$point, WifiError> {
+                type Uint = <$curve as Curve>::Uint;
+                let (max_mac, min_mac) =
+                    if u64_from_mac(mac_sta) > u64_from_mac(mac_ap) {
+                        (mac_sta, mac_ap)
+                    } else {
+                        (mac_ap, mac_sta)
+                    };
+                let mut ikm = [0u8; 12];
+                ikm[..6].copy_from_slice(max_mac);
+                ikm[6..].copy_from_slice(min_mac);
+                let val_hash = hkdf_extract_sha256(&[0u8; 32], &ikm);
+                let order_m1 =
+                    <$curve as Curve>::ORDER.wrapping_sub(&Uint::ONE);
+                let nz = NonZero::new(order_m1).unwrap();
+                let mut val_hash_padded = vec![0u8; $uint_len];
+                val_hash_padded[$uint_len - val_hash.len()..]
+                    .copy_from_slice(&val_hash);
+                let val_int = Uint::from_be_slice(&val_hash_padded) % nz;
+                let val_int = val_int.wrapping_add(&Uint::ONE);
+                let val_bytes = val_int.to_be_bytes();
+                let scalar_bytes = &val_bytes[($uint_len - Self::SCALAR_LEN)..];
+                let scalar_opt = <$scalar>::from_repr(
+                    Array::try_from(scalar_bytes)
+                        .expect("scalar length was normalized"),
+                );
+                let Some(val_scalar) = Option::<$scalar>::from(scalar_opt)
+                else {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "val out of range",
+                    ));
+                };
+                let pwe = *pt * val_scalar;
+                if bool::from(pwe.is_identity()) {
+                    return Err(WifiError::new(
+                        ErrorKind::SaeFailed,
+                        "PWE is identity",
+                    ));
+                }
+                Ok(pwe)
+            }
+
+            fn compute_pwe_hnp(
+                password: &str,
+                mac_sta: &[u8; 6],
+                mac_ap: &[u8; 6],
+            ) -> Result<$point, WifiError> {
+                type FieldElement = <$curve as FieldArithmetic>::FieldElement;
+                let (max_mac, min_mac) =
+                    if u64_from_mac(mac_sta) > u64_from_mac(mac_ap) {
+                        (mac_sta, mac_ap)
+                    } else {
+                        (mac_ap, mac_sta)
+                    };
+                let mut addrs = [0u8; 12];
+                addrs[..6].copy_from_slice(max_mac);
+                addrs[6..].copy_from_slice(min_mac);
+                let b = FieldElement::from_repr(
+                    Array::try_from(&$curve_b[..])
+                        .expect("curve constant b length"),
+                )
+                .expect("curve constant b < p");
+                let password_bytes = password.as_bytes();
+                for counter in 1..=HNP_MAX_ITER {
+                    let mut ikm = Vec::with_capacity(password_bytes.len() + 1);
+                    ikm.extend_from_slice(password_bytes);
+                    ikm.push(counter as u8);
+                    let pwd_seed = hkdf_extract_sha256(&addrs, &ikm);
+                    let pwd_value = kdf(
+                        &pwd_seed,
+                        "SAE Hunting and Pecking",
+                        &$prime,
+                        Self::FIELD_LEN,
+                    );
+                    let x_cand = FieldElement::from_repr(
+                        Array::try_from(&pwd_value[..])
+                            .expect("pwd-value length"),
+                    );
+                    let Some(x) = Option::<FieldElement>::from(x_cand) else {
+                        continue;
+                    };
+                    let y_sqr = x.cube() - (x * FieldElement::from_u64(3)) + b;
+                    let Some(y0) = Option::<FieldElement>::from(y_sqr.sqrt())
+                    else {
+                        continue;
+                    };
+                    let y = if y0.to_bytes()[Self::FIELD_LEN - 1] & 1
+                        == pwd_seed[31] & 1
+                    {
+                        y0
+                    } else {
+                        -y0
+                    };
+                    let x_bytes = x.to_bytes();
+                    let y_bytes = y.to_bytes();
+                    let mut elem = vec![0u8; Self::ELEMENT_LEN];
+                    elem[..Self::FIELD_LEN].copy_from_slice(x_bytes.as_ref());
+                    elem[Self::FIELD_LEN..].copy_from_slice(y_bytes.as_ref());
+                    let Some(pwe) = Self::projective_from_elem(&elem) else {
+                        return Err(WifiError::new(
+                            ErrorKind::SaeFailed,
+                            "PWE derivation produced an invalid point",
+                        ));
+                    };
+                    log::debug!(
+                        "SAE group {} HnP: PWE found at counter {counter}",
+                        $group_id
+                    );
+                    return Ok(pwe);
+                }
+                Err(WifiError::new(
+                    ErrorKind::SaeFailed,
+                    format!(
+                        "could not derive PWE within {HNP_MAX_ITER} iterations"
+                    ),
+                ))
+            }
+        }
+    };
+}
+
+define_sae_group!(
+    P256State,
+    SAE_GROUP19_ID,
+    p256::NistP256,
+    p256::hash2curve::MapToCurve,
+    p256::Scalar,
+    p256::ProjectivePoint,
+    p256::AffinePoint,
+    p256::Sec1Point,
+    32,
+    64,
+    32,
+    48,
+    32,
+    P256_PRIME,
+    P256_B
+);
+define_sae_group!(
+    P384State,
+    SAE_GROUP20_ID,
+    p384::NistP384,
+    p384::hash2curve::MapToCurve,
+    p384::Scalar,
+    p384::ProjectivePoint,
+    p384::AffinePoint,
+    p384::Sec1Point,
+    48,
+    96,
+    48,
+    72,
+    48,
+    P384_PRIME,
+    P384_B
+);
+define_sae_group!(
+    P521State,
+    SAE_GROUP21_ID,
+    p521::NistP521,
+    p521::hash2curve::MapToCurve,
+    p521::Scalar,
+    p521::ProjectivePoint,
+    p521::AffinePoint,
+    p521::Sec1Point,
+    66,
+    132,
+    66,
+    98,
+    72,
+    P521_PRIME,
+    P521_B
+);
+
+#[derive(Clone, Debug)]
+enum SaeGroupState {
+    P256(Box<P256State>),
+    P384(Box<P384State>),
+    P521(Box<P521State>),
+}
+
+impl SaeGroupState {
+    fn group_id(&self) -> u16 {
+        match self {
+            Self::P256(state) => state.group_id(),
+            Self::P384(state) => state.group_id(),
+            Self::P521(state) => state.group_id(),
+        }
+    }
+
+    fn pwe_public_key(&self) -> Vec<u8> {
+        match self {
+            Self::P256(state) => state.pwe_public_key(),
+            Self::P384(state) => state.pwe_public_key(),
+            Self::P521(state) => state.pwe_public_key(),
+        }
+    }
+
+    fn own_scalar_bytes(&self) -> &[u8] {
+        match self {
+            Self::P256(state) => state.own_scalar_bytes(),
+            Self::P384(state) => state.own_scalar_bytes(),
+            Self::P521(state) => state.own_scalar_bytes(),
+        }
+    }
+
+    fn own_elem_bytes(&self) -> &[u8] {
+        match self {
+            Self::P256(state) => state.own_elem_bytes(),
+            Self::P384(state) => state.own_elem_bytes(),
+            Self::P521(state) => state.own_elem_bytes(),
+        }
+    }
+
+    fn scalar_len(&self) -> usize {
+        match self {
+            Self::P256(state) => state.scalar_len(),
+            Self::P384(state) => state.scalar_len(),
+            Self::P521(state) => state.scalar_len(),
+        }
+    }
+
+    fn element_len(&self) -> usize {
+        match self {
+            Self::P256(state) => state.element_len(),
+            Self::P384(state) => state.element_len(),
+            Self::P521(state) => state.element_len(),
+        }
+    }
+
+    fn build_commit(
+        &mut self,
+        rng: &mut impl TryRng,
+    ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+        match self {
+            Self::P256(state) => state.build_commit(rng),
+            Self::P384(state) => state.build_commit(rng),
+            Self::P521(state) => state.build_commit(rng),
+        }
+    }
+
+    fn generate_commit(
+        &mut self,
+        rng: &mut impl TryRng,
+    ) -> Result<(), WifiError> {
+        match self {
+            Self::P256(state) => state.generate_commit(rng),
+            Self::P384(state) => state.generate_commit(rng),
+            Self::P521(state) => state.generate_commit(rng),
+        }
+    }
+
+    fn process_commit(
+        &mut self,
+        peer_scalar_bytes: &[u8],
+        peer_elem_bytes: &[u8],
+    ) -> Result<Vec<u8>, WifiError> {
+        match self {
+            Self::P256(state) => {
+                state.process_commit(peer_scalar_bytes, peer_elem_bytes)
+            }
+            Self::P384(state) => {
+                state.process_commit(peer_scalar_bytes, peer_elem_bytes)
+            }
+            Self::P521(state) => {
+                state.process_commit(peer_scalar_bytes, peer_elem_bytes)
+            }
+        }
+    }
+
+    fn confirm_hash(
+        &self,
+        send_confirm: u16,
+        peer_first: bool,
+    ) -> Result<Vec<u8>, WifiError> {
+        match self {
+            Self::P256(state) => state.confirm_hash(send_confirm, peer_first),
+            Self::P384(state) => state.confirm_hash(send_confirm, peer_first),
+            Self::P521(state) => state.confirm_hash(send_confirm, peer_first),
+        }
+    }
+
+    fn pmk(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::P256(state) => state.pmk(),
+            Self::P384(state) => state.pmk(),
+            Self::P521(state) => state.pmk(),
+        }
+    }
+
+    fn pmkid(&self) -> Option<[u8; 16]> {
+        match self {
+            Self::P256(state) => state.pmkid(),
+            Self::P384(state) => state.pmkid(),
+            Self::P521(state) => state.pmkid(),
+        }
+    }
+}
 
 /// SAE handshake
-/// Hash-to-Element group 19(NIST P-256 elliptic curve)
+///
+/// Supports NIST P-256 (group 19), P-384 (group 20) and P-521 (group
+/// 21), with hash-to-element and hunting-and-pecking PWE derivation.
 #[derive(Clone, Debug)]
 pub struct SaeAuth {
-    pub pwe: ProjectivePoint,
-    rand: Scalar,
-    scalar: Scalar,
-    elem: ProjectivePoint,
-    peer_scalar: Option<Scalar>,
-    peer_elem: Option<ProjectivePoint>,
-    kck: Option<[u8; SAE_KCK_LEN]>,
-    pmk: Option<[u8; SAE_PMK_LEN]>,
-    pmkid: Option<[u8; 16]>,
-    confirmed: bool,
-    /// Our send-confirm value for the Confirm frame; incremented on
-    /// every retransmission (802.11-2020 §12.4.8.6.5).
-    send_confirm: u16,
-    /// Last send-confirm accepted from the peer.
-    peer_send_confirm: Option<u16>,
-    /// PWE was derived with hash-to-element (true) or hunting-and-pecking
-    /// (false); decides the commit's status code and the anti-clogging
-    /// token framing.
+    state: SaeGroupState,
     h2e: bool,
-    /// When an H2E commit is rejected (e.g. by an HnP-only AP), fall back
-    /// to hunting-and-pecking instead of failing the authentication.
     hnp_fallback: bool,
-    own_scalar_bytes: [u8; 32],
-    own_elem_bytes: [u8; 64], // x || y uncompressed
-    /// Optional SAE password identifier: included in the
-    /// H2E PWE derivation and in the commit's Password Identifier
-    /// element.  H2E-only, like wpa_supplicant.
+    send_confirm: u16,
+    peer_send_confirm: Option<u16>,
+    confirmed: bool,
+    /// Optional SAE password identifier: included in the H2E PWE
+    /// derivation and in the commit's Password Identifier element.
     password_id: Option<String>,
     /// AKM Suite Selector carried in the commit for SAE-EXT-KEY /
     /// FT-SAE-EXT-KEY (00-0F-AC:24 / 25); `None` for plain SAE.
@@ -95,8 +786,7 @@ pub struct SaeAuth {
 }
 
 impl SaeAuth {
-    /// Convenience constructor without a password identifier (used by
-    /// unit tests; production callers pass the identifier explicitly).
+    /// Convenience constructor without a password identifier (group 19).
     #[allow(dead_code)]
     pub fn new(
         password: &str,
@@ -117,8 +807,7 @@ impl SaeAuth {
         )
     }
 
-    /// Like [`new`](Self::new), with an optional SAE password
-    /// identifier.
+    /// Group-19 constructor with an optional SAE password identifier.
     pub fn new_with_password_id(
         password: &str,
         ssid: &str,
@@ -128,46 +817,82 @@ impl SaeAuth {
         hnp_fallback: bool,
         password_id: Option<&str>,
     ) -> Result<Self, WifiError> {
-        let pwe = if h2e {
-            if let Some(id) = password_id {
-                compute_pwe_h2e_with_id(
-                    password,
-                    ssid,
-                    &mac_sta,
-                    &mac_ap,
-                    Some(id),
-                )?
-            } else {
-                compute_pwe_h2e(password, ssid, &mac_sta, &mac_ap)?
-            }
-        } else {
-            compute_pwe_hnp(password, ssid, &mac_sta, &mac_ap)?
-        };
-        Ok(Self {
-            pwe,
-            rand: Scalar::ZERO,
-            scalar: Scalar::ZERO,
-            elem: ProjectivePoint::IDENTITY,
-            peer_scalar: None,
-            peer_elem: None,
-            kck: None,
-            pmk: None,
-            pmkid: None,
-            confirmed: false,
-            send_confirm: 0,
-            peer_send_confirm: None,
+        Self::new_with_group(
+            SAE_GROUP19_ID,
+            password,
+            ssid,
+            mac_sta,
+            mac_ap,
             h2e,
             hnp_fallback,
-            own_scalar_bytes: [0u8; 32],
-            own_elem_bytes: [0u8; 64],
+            password_id,
+        )
+    }
+
+    /// Construct an SAE handshake for a specific finite-cyclic group.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_group(
+        group: u16,
+        password: &str,
+        ssid: &str,
+        mac_sta: [u8; 6],
+        mac_ap: [u8; 6],
+        h2e: bool,
+        hnp_fallback: bool,
+        password_id: Option<&str>,
+    ) -> Result<Self, WifiError> {
+        let state = match group {
+            SAE_GROUP19_ID => SaeGroupState::P256(Box::new(P256State::new(
+                password,
+                ssid,
+                &mac_sta,
+                &mac_ap,
+                h2e,
+                password_id,
+            )?)),
+            SAE_GROUP20_ID => SaeGroupState::P384(Box::new(P384State::new(
+                password,
+                ssid,
+                &mac_sta,
+                &mac_ap,
+                h2e,
+                password_id,
+            )?)),
+            SAE_GROUP21_ID => SaeGroupState::P521(Box::new(P521State::new(
+                password,
+                ssid,
+                &mac_sta,
+                &mac_ap,
+                h2e,
+                password_id,
+            )?)),
+            other => {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("unsupported SAE group {other}"),
+                ));
+            }
+        };
+        Ok(Self {
+            state,
+            h2e,
+            hnp_fallback,
+            send_confirm: 0,
+            peer_send_confirm: None,
+            confirmed: false,
             password_id: password_id.map(str::to_string),
             akm_selector: None,
         })
     }
 
-    /// SAE group identifier (19 = P-256).
+    /// SAE group identifier.
     pub fn group_id(&self) -> u16 {
-        SAE_GROUP19_ID
+        self.state.group_id()
+    }
+
+    /// The PWE public key as x || y (without the SEC1 prefix).
+    pub fn pwe_public_key(&self) -> Vec<u8> {
+        self.state.pwe_public_key()
     }
 
     /// Whether the PWE was derived with hash-to-element.
@@ -185,65 +910,13 @@ impl SaeAuth {
         self.hnp_fallback
     }
 
-    /// Generate our commit (scalar + element) using the given RNG,
-    /// returning them as freshly allocated byte vectors. Production
-    /// callers that only need the commit bytes should use
-    /// [`generate_commit`](Self::generate_commit), which leaves the
-    /// values in `own_scalar_bytes`/`own_elem_bytes` without allocating.
+    /// Generate our commit (scalar + element) using the given RNG.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn build_commit(
         &mut self,
         rng: &mut impl TryRng,
     ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
-        self.generate_commit(rng)?;
-        Ok((self.own_scalar_bytes.to_vec(), self.own_elem_bytes.to_vec()))
-    }
-
-    /// Generate our commit (scalar + element) using the given RNG and
-    /// store the serialized scalars for repeated use.
-    fn generate_commit(
-        &mut self,
-        rng: &mut impl TryRng,
-    ) -> Result<(), WifiError> {
-        let mut rand = Scalar::try_random(&mut *rng).map_err(|e| {
-            WifiError::new(ErrorKind::SaeFailed, format!("rng failure: {e}"))
-        })?;
-        while bool::from(rand.is_zero()) {
-            rand = Scalar::try_random(&mut *rng).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::SaeFailed,
-                    format!("rng failure: {e}"),
-                )
-            })?;
-        }
-        let mut mask = Scalar::try_random(&mut *rng).map_err(|e| {
-            WifiError::new(ErrorKind::SaeFailed, format!("rng failure: {e}"))
-        })?;
-        while bool::from(mask.is_zero()) {
-            mask = Scalar::try_random(&mut *rng).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::SaeFailed,
-                    format!("rng failure: {e}"),
-                )
-            })?;
-        }
-
-        // scalar = (rand + mask) mod r
-        let scalar = rand + mask;
-
-        // COMMIT-ELEMENT = inverse(scalar-op(mask, PWE)) = -(mask * PWE)
-        let elem = (self.pwe * mask).neg();
-        let scalar_bytes: [u8; 32] = scalar.to_bytes().into();
-        let mut elem_bytes = [0u8; 64];
-        point_to_x_y(&elem, &mut elem_bytes);
-
-        self.rand = rand;
-        self.scalar = scalar;
-        self.elem = elem;
-        self.own_scalar_bytes = scalar_bytes;
-        self.own_elem_bytes = elem_bytes;
-
-        Ok(())
+        self.state.build_commit(rng)
     }
 
     /// Process peer's commit (scalar + element). Derives KCK/PMK/PMKID and
@@ -270,27 +943,6 @@ impl SaeAuth {
         peer_elem_bytes: &[u8],
         elements: &[u8],
     ) -> Result<Vec<u8>, WifiError> {
-        let peer_scalar = scalar_from_bytes(peer_scalar_bytes)?;
-        let peer_elem = projective_from_elem(peer_elem_bytes);
-
-        if bool::from(peer_elem.is_identity()) {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
-                "failed to reconstruct peer element",
-            ));
-        }
-
-        // A peer commit identical to ours is a reflection attack and
-        // must be silently discarded (802.11-2024 §12.4.8.6.2).
-        if peer_scalar_bytes.get(..32) == Some(&self.own_scalar_bytes[..])
-            && peer_elem_bytes.get(..64) == Some(&self.own_elem_bytes[..])
-        {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
-                "peer commit reflects our own commit",
-            ));
-        }
-
         let parsed = parse_commit_elements(elements)?;
         if let Some(expected) = self.akm_selector {
             let peer = parsed
@@ -329,72 +981,27 @@ impl SaeAuth {
             }
         }
 
-        // K = rand * (peer_scalar * PWE + peer_elem); k = K.x
-        let k_point = (self.pwe * peer_scalar + peer_elem) * self.rand;
-        if bool::from(k_point.is_identity()) {
+        let scalar_len = self.state.scalar_len();
+        let elem_len = self.state.element_len();
+        if peer_scalar_bytes.get(..scalar_len)
+            == Some(self.state.own_scalar_bytes())
+            && peer_elem_bytes.get(..elem_len)
+                == Some(self.state.own_elem_bytes())
+        {
             return Err(WifiError::new(
                 ErrorKind::SaeFailed,
-                "shared secret is identity",
+                "peer commit reflects our own commit",
             ));
         }
-        let k_affine = k_point.to_affine();
 
-        // keyseed = HKDF-Extract(0^32, k)
-        let keyseed = hkdf_extract_sha256(&[0u8; 32], k_affine.x().as_ref());
-
-        // val = (own_scalar + peer_scalar) mod r, encoded big-endian (32 B)
-        let scalar_sum = self.scalar + peer_scalar;
-        let val_bytes: [u8; 32] = scalar_sum.to_bytes().into();
-
-        // KCK || PMK = KDF-Hash-256(keyseed, "SAE KCK and PMK", val)
-        let keys = kdf(
-            &keyseed,
-            "SAE KCK and PMK",
-            &val_bytes,
-            SAE_KCK_LEN + SAE_PMK_LEN,
-        );
-
-        let mut kck = [0u8; SAE_KCK_LEN];
-        kck.copy_from_slice(&keys[..SAE_KCK_LEN]);
-        let mut pmk = [0u8; SAE_PMK_LEN];
-        pmk.copy_from_slice(&keys[SAE_KCK_LEN..]);
-
-        // PMKID = L(val, 0, 128) = first 16 bytes of val
-        let mut pmkid = [0u8; 16];
-        pmkid.copy_from_slice(&val_bytes[..16]);
-
-        self.peer_scalar = Some(peer_scalar);
-        self.peer_elem = Some(peer_elem);
-        self.kck = Some(kck);
-        self.pmk = Some(pmk);
-        self.pmkid = Some(pmkid);
-
-        // Confirm = CN(KCK, send_confirm=1, own_scalar, own_elem,
-        //              peer_scalar, peer_elem)
         self.send_confirm = 1;
-        let confirm = sae_confirm(
-            &kck,
-            self.send_confirm,
-            &self.own_scalar_bytes,
-            &self.own_elem_bytes,
-            peer_scalar_bytes,
-            peer_elem_bytes,
-        );
-        Ok(confirm)
+        self.state
+            .process_commit(peer_scalar_bytes, peer_elem_bytes)
     }
 
     /// Build the next Confirm hash after a retransmission timeout.
     /// Returns the incremented Send-Confirm value and the new CN.
     pub fn retransmit_confirm(&mut self) -> Result<(u16, Vec<u8>), WifiError> {
-        let kck = self.kck.ok_or_else(|| {
-            WifiError::new(ErrorKind::SaeFailed, "no KCK derived")
-        })?;
-        let peer_scalar = self.peer_scalar.ok_or_else(|| {
-            WifiError::new(ErrorKind::SaeFailed, "no peer commit processed")
-        })?;
-        let peer_elem = self.peer_elem.ok_or_else(|| {
-            WifiError::new(ErrorKind::SaeFailed, "no peer commit processed")
-        })?;
         let next = self
             .send_confirm
             .checked_add(1)
@@ -405,17 +1012,7 @@ impl SaeAuth {
                     "SAE Send-Confirm exhausted",
                 )
             })?;
-        let peer_scalar_bytes = scalar_to_array(&peer_scalar);
-        let mut peer_elem_bytes = [0u8; 64];
-        point_to_x_y(&peer_elem, &mut peer_elem_bytes);
-        let confirm = sae_confirm(
-            &kck,
-            next,
-            &self.own_scalar_bytes,
-            &self.own_elem_bytes,
-            &peer_scalar_bytes,
-            &peer_elem_bytes,
-        );
+        let confirm = self.state.confirm_hash(next, false)?;
         self.send_confirm = next;
         Ok((next, confirm))
     }
@@ -425,19 +1022,6 @@ impl SaeAuth {
         &mut self,
         peer_confirm_body: &[u8],
     ) -> Result<[u8; 32], WifiError> {
-        let kck = self.kck.ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::SaeFailed,
-                "no KCK derived - process commit first",
-            )
-        })?;
-        let peer_scalar = self.peer_scalar.ok_or_else(|| {
-            WifiError::new(ErrorKind::SaeFailed, "no peer commit processed")
-        })?;
-        let peer_elem = self.peer_elem.ok_or_else(|| {
-            WifiError::new(ErrorKind::SaeFailed, "no peer commit processed")
-        })?;
-
         if peer_confirm_body.len() < 2 + 32 {
             return Err(WifiError::new(
                 ErrorKind::SaeFailed,
@@ -446,18 +1030,12 @@ impl SaeAuth {
         }
         let peer_send_confirm =
             u16::from_le_bytes([peer_confirm_body[0], peer_confirm_body[1]]);
-        // 802.11-2020 §12.4.8.6.5: a Send-Confirm that does not increase
-        // is a replay/rollback attempt.  Note that hostapd uses the
-        // 0xffff sentinel when accepting a duplicated commit, and
-        // wpa_supplicant accepts it, so it is not rejected here.
         if self
             .peer_send_confirm
             .is_some_and(|last| peer_send_confirm <= last)
         {
-            // A retransmitted Confirm after we already completed is
-            // idempotent; anything else is a replay/rollback attempt.
             if self.confirmed
-                && let Some(pmk) = self.pmk
+                && let Some(pmk) = self.state.pmk()
             {
                 return Ok(pmk);
             }
@@ -469,30 +1047,14 @@ impl SaeAuth {
             ));
         }
         let peer_hash = &peer_confirm_body[2..34];
-
-        let peer_scalar_bytes = scalar_to_array(&peer_scalar);
-        let mut peer_elem_bytes = [0u8; 64];
-        point_to_x_y(&peer_elem, &mut peer_elem_bytes);
-
-        // verifier = CN(KCK, peer_send_confirm, peer_scalar, peer_elem,
-        //               own_scalar, own_elem)
-        let expected = sae_confirm(
-            &kck,
-            peer_send_confirm,
-            &peer_scalar_bytes,
-            &peer_elem_bytes,
-            &self.own_scalar_bytes,
-            &self.own_elem_bytes,
-        );
-
-        if !bool::from(expected.ct_eq(peer_hash)) {
+        let expected = self.state.confirm_hash(peer_send_confirm, true)?;
+        if !bool::from(expected.as_slice().ct_eq(peer_hash)) {
             return Err(WifiError::new(
                 ErrorKind::WrongPassword,
                 "wrong password (SAE confirm mismatch)",
             ));
         }
-
-        let pmk = self.pmk.ok_or_else(|| {
+        let pmk = self.state.pmk().ok_or_else(|| {
             WifiError::new(ErrorKind::SaeFailed, "no PMK derived")
         })?;
         self.peer_send_confirm = Some(peer_send_confirm);
@@ -501,11 +1063,11 @@ impl SaeAuth {
     }
 
     pub fn pmk(&self) -> Option<[u8; 32]> {
-        self.pmk
+        self.state.pmk()
     }
 
     pub fn pmkid(&self) -> Option<[u8; 16]> {
-        self.pmkid
+        self.state.pmkid()
     }
 
     /// Whether the peer's confirm has been validated (SAE completed).
@@ -514,19 +1076,15 @@ impl SaeAuth {
     }
 
     /// Build the initial SAE commit auth_data for `NL80211_ATTR_AUTH_DATA`.
-    /// The kernel reads the first 4 bytes as transaction(2 LE) and
-    /// status(2 LE); the remaining bytes become the authentication frame
-    /// body. The status is `SAE_HASH_TO_ELEMENT` (126) for H2E and 0
-    /// (success) for hunting-and-pecking, and the body is:
-    ///   group(2 LE) || scalar(32) || element(64)
     pub fn build_init_auth_msg(&mut self) -> Vec<u8> {
-        self.generate_commit(&mut getrandom::SysRng)
+        self.state
+            .generate_commit(&mut getrandom::SysRng)
             .expect("OS random number generator failure");
         build_commit_auth_data(
             self.h2e,
             self.group_id(),
-            &self.own_scalar_bytes,
-            &self.own_elem_bytes,
+            self.state.own_scalar_bytes(),
+            self.state.own_elem_bytes(),
             None,
             self.password_id.as_deref().map(str::as_bytes),
             self.akm_selector,
@@ -534,28 +1092,19 @@ impl SaeAuth {
     }
 
     /// Return the auth_data for a retry that must echo the AP's
-    /// anti-clogging token (status 76 response). Only valid before any
-    /// peer commit was processed.  The commit-scalar and COMMIT-ELEMENT
-    /// previously sent are reused; only the token framing changes
-    /// (802.11-2024 §12.4.8.6.4).
+    /// anti-clogging token (status 76 response).
     pub fn build_commit_with_token(
         &mut self,
         token: &[u8],
     ) -> Result<Vec<u8>, WifiError> {
-        if self.peer_scalar.is_some() || self.confirmed {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
-                "cannot retry commit with token after processing the peer",
-            ));
-        }
-        if self.own_scalar_bytes == [0u8; 32] {
-            self.generate_commit(&mut getrandom::SysRng)?;
+        if self.state.own_scalar_bytes().is_empty() {
+            self.state.generate_commit(&mut getrandom::SysRng)?;
         }
         Ok(build_commit_auth_data(
             self.h2e,
             self.group_id(),
-            &self.own_scalar_bytes,
-            &self.own_elem_bytes,
+            self.state.own_scalar_bytes(),
+            self.state.own_elem_bytes(),
             Some(token),
             self.password_id.as_deref().map(str::as_bytes),
             self.akm_selector,
@@ -563,6 +1112,17 @@ impl SaeAuth {
     }
 }
 
+/// Scalar and element lengths (in octets) for a supported SAE group.
+pub fn sae_group_lengths(group: u16) -> Option<(usize, usize)> {
+    match group {
+        SAE_GROUP19_ID => Some((32, 64)),
+        SAE_GROUP20_ID => Some((48, 96)),
+        SAE_GROUP21_ID => Some((66, 132)),
+        _ => None,
+    }
+}
+
+/// Serialize a SAE commit as auth_data: transaction(2 LE) || status(2 LE)
 /// Serialize a SAE commit as auth_data: transaction(2 LE) || status(2 LE)
 /// || group(2 LE) || scalar || element [|| anti-clogging token].
 fn build_commit_auth_data(
@@ -581,7 +1141,6 @@ fn build_commit_auth_data(
         6 + scalar.len() + element.len() + token_len + id_len + akm_len + 3,
     );
     auth_data.extend_from_slice(&1u16.to_le_bytes()); // transaction = commit
-    // status: SAE_HASH_TO_ELEMENT for H2E, 0 for hunting-and-pecking
     auth_data.extend_from_slice(
         &(if h2e { SAE_STATUS_H2E } else { 0 }).to_le_bytes(),
     );
@@ -589,14 +1148,11 @@ fn build_commit_auth_data(
     if let Some(token) = token
         && !h2e
     {
-        // Hunting-and-pecking carries the raw token before the scalar
-        // (802.11-2024 Table 9-70).
         auth_data.extend_from_slice(token);
     }
     auth_data.extend_from_slice(scalar);
     auth_data.extend_from_slice(element);
     if let Some(id) = password_id {
-        // Password Identifier element: FF || 1+len || 33 || id
         auth_data.push(255);
         auth_data.push(1 + id.len() as u8);
         auth_data.push(EXT_PASSWORD_IDENTIFIER);
@@ -605,15 +1161,12 @@ fn build_commit_auth_data(
     if let Some(token) = token
         && h2e
     {
-        // Anti-Clogging Token Container: extended element
-        // (ID 255, extension 93 = EXT_ANTI_CLOGGING_TOKEN).
         auth_data.push(255);
         auth_data.push(1 + token.len() as u8);
         auth_data.push(EXT_ANTI_CLOGGING_TOKEN);
         auth_data.extend_from_slice(token);
     }
     if let Some(selector) = akm_selector {
-        // AKM Suite Selector: FF || 5 || 114 || OUI || type.
         auth_data.push(255);
         auth_data.push(1 + selector.len() as u8);
         auth_data.push(EXT_AKM_SUITE_SELECTOR);
@@ -660,10 +1213,6 @@ fn parse_commit_elements(
 }
 
 /// Parse the anti-clogging token from a status-76 commit response.
-/// Payload layout: group(2 LE) || token, where the token is wrapped in
-/// the Anti-Clogging Token Container element for H2E and raw for HnP
-/// (802.11-2020 §12.4.4.2.1, matching wpa_supplicant `sae_parse_commit` /
-/// `sme_sae_auth`).
 pub fn parse_anti_clogging_token(
     h2e: bool,
     payload: &[u8],
@@ -676,7 +1225,6 @@ pub fn parse_anti_clogging_token(
     }
     let rest = &payload[2..];
     if h2e {
-        // FF || elen || EXT_ANTI_CLOGGING_TOKEN || token...
         if rest.len() < 3
             || rest[0] != 255
             || rest[2] != EXT_ANTI_CLOGGING_TOKEN
@@ -699,283 +1247,36 @@ pub fn parse_anti_clogging_token(
     }
 }
 
-// ---- PWE derivation: H2E for group 19 (RFC 9380 SSWU, hostapd-compatible) --
-
+/// Serialize group-19 H2E PWE for callers that only need the point.
 pub fn compute_pwe_h2e(
     password: &str,
     ssid: &str,
     mac_sta: &[u8; 6],
     mac_ap: &[u8; 6],
-) -> Result<ProjectivePoint, WifiError> {
+) -> Result<p256::ProjectivePoint, WifiError> {
     compute_pwe_h2e_with_id(password, ssid, mac_sta, mac_ap, None)
 }
 
-/// H2E PWE derivation with an optional SAE password identifier.
-/// `pwd-seed = HKDF-Extract(ssid, password || id)`.
+/// H2E PWE derivation for group 19 with an optional SAE password
+/// identifier. `pwd-seed = HKDF-Extract(ssid, password || id)`.
 pub fn compute_pwe_h2e_with_id(
     password: &str,
     ssid: &str,
     mac_sta: &[u8; 6],
     mac_ap: &[u8; 6],
     password_id: Option<&str>,
-) -> Result<ProjectivePoint, WifiError> {
-    let pt = derive_pt_ecc(ssid.as_bytes(), password.as_bytes(), password_id)?;
-    derive_pwe_from_pt(&pt, mac_sta, mac_ap)
+) -> Result<p256::ProjectivePoint, WifiError> {
+    P256State::compute_pwe_h2e(password, ssid, mac_sta, mac_ap, password_id)
 }
 
-// ---- PWE derivation: hunting-and-pecking for group 19 (RFC 7664) ----
-
-/// P-256 field prime `p` (big-endian), the KDF context of the
-/// hunting-and-pecking pwd-value derivation (RFC 7664 §3.2.1).
-const P256_PRIME: [u8; 32] = [
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-];
-
-/// P-256 curve constant `b` (big-endian).
-const P256_B: [u8; 32] = [
-    0x5a, 0xc6, 0x35, 0xd8, 0xaa, 0x3a, 0x93, 0xe7, 0xb3, 0xeb, 0xbd, 0x55,
-    0x76, 0x98, 0x86, 0xbc, 0x65, 0x1d, 0x06, 0xb0, 0xcc, 0x53, 0xb0, 0xf6,
-    0x3b, 0xce, 0x3c, 0x3e, 0x27, 0xd2, 0x60, 0x4b,
-];
-
-/// Hunting-and-pecking PWE derivation for group 19 (RFC 7664 §3.2.1,
-/// 802.11-2020 §12.4.5.1). Ported from wpa_supplicant's
-/// `sae_derive_pwe_ecc` (without its constant-time blinding: the first
-/// valid candidate is functionally identical, since the reference keeps
-/// the first found x/pwd-seed parity through its const-time selection).
-///
-/// For each counter (starting at 1):
-///   pwd-seed = HMAC-SHA256(MAX(mac)||MIN(mac), password || counter)
-///   pwd-value = KDF(pwd-seed, "SAE Hunting and Pecking", p, 256)
-///   x = pwd-value, if x < p and y_sqr = x^3 - 3x + b is a quadratic
-///       residue: PWE = (x, y) with y = sqrt(y_sqr) chosen by the LSB of
-///       the pwd-seed (802.11-2020 §12.4.5.1.3).
+/// Hunting-and-pecking PWE derivation for group 19.
 pub fn compute_pwe_hnp(
     password: &str,
     _ssid: &str,
     mac_sta: &[u8; 6],
     mac_ap: &[u8; 6],
-) -> Result<ProjectivePoint, WifiError> {
-    let (max_mac, min_mac) = if u64_from_mac(mac_sta) > u64_from_mac(mac_ap) {
-        (mac_sta, mac_ap)
-    } else {
-        (mac_ap, mac_sta)
-    };
-    let mut addrs = [0u8; 12];
-    addrs[..6].copy_from_slice(max_mac);
-    addrs[6..].copy_from_slice(min_mac);
-
-    // p is the KDF context of the pwd-value derivation, and the P-256
-    // curve constant b is the y^2 = x^3 - 3x + b offset.
-    let b = FieldElement::from_repr(
-        Array::try_from(&P256_B[..]).expect("32-byte curve constant"),
-    )
-    .expect("curve constant b < p");
-
-    let password_bytes = password.as_bytes();
-    for counter in 1..=HNP_MAX_ITER {
-        let mut ikm = Vec::with_capacity(password_bytes.len() + 1);
-        ikm.extend_from_slice(password_bytes);
-        ikm.push(counter as u8);
-
-        // pwd-seed = HMAC-SHA256(addrs, password || counter)
-        let pwd_seed = hkdf_extract_sha256(&addrs, &ikm);
-
-        // pwd-value = KDF-256(pwd-seed, "SAE Hunting and Pecking", p);
-        // x = pwd-value when pwd-value < p, otherwise this iteration
-        // fails (the in-range check is the from_repr reduction).
-        let pwd_value = kdf(
-            &pwd_seed,
-            "SAE Hunting and Pecking",
-            &P256_PRIME,
-            SAE_FIELD_LEN,
-        );
-        let x_cand = FieldElement::from_repr(
-            Array::try_from(&pwd_value[..]).expect("32-byte pwd-value"),
-        );
-        let Some(x) = Option::<FieldElement>::from(x_cand) else {
-            continue; // pwd-value >= p
-        };
-
-        // y^2 = x^3 - 3x + b mod p; a quadratic residue means the
-        // candidate x is on the curve.
-        let y_sqr = x.cube() - (x * FieldElement::from_u64(3)) + b;
-        let Some(y0) = Option::<FieldElement>::from(y_sqr.sqrt()) else {
-            continue; // not a quadratic residue
-        };
-
-        // The spec requires the point be solved unambiguously: pick the
-        // y whose LSB matches the LSB of the pwd-seed
-        // (802.11-2020 §12.4.5.1.3); `-y0` is `p - y0` mod p.
-        let y = if y0.to_bytes()[31] & 1 == pwd_seed[31] & 1 {
-            y0
-        } else {
-            -y0
-        };
-
-        let x_bytes = x.to_bytes();
-        let y_bytes = y.to_bytes();
-        let mut elem = [0u8; 64];
-        elem[..32].copy_from_slice(&x_bytes);
-        elem[32..].copy_from_slice(&y_bytes);
-        let pwe = projective_from_elem(&elem);
-        if bool::from(pwe.is_identity()) {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
-                "PWE derivation produced the identity",
-            ));
-        }
-        log::debug!("SAE HnP: PWE found at counter {counter}");
-        return Ok(pwe);
-    }
-    Err(WifiError::new(
-        ErrorKind::SaeFailed,
-        format!("could not derive PWE within {HNP_MAX_ITER} iterations"),
-    ))
-}
-
-/// Derive the password token PT (group 19), per sae_derive_pt_ecc.
-fn derive_pt_ecc(
-    ssid: &[u8],
-    password: &[u8],
-    password_id: Option<&str>,
-) -> Result<ProjectivePoint, WifiError> {
-    // pwd-seed = HKDF-Extract(ssid, password [|| password identifier])
-    let mut ikm = password.to_vec();
-    if let Some(id) = password_id {
-        ikm.extend_from_slice(id.as_bytes());
-    }
-    let pwd_seed = hkdf_extract_sha256(ssid, &ikm);
-
-    let p1 = sswu_from_label(&pwd_seed, b"SAE Hash to Element u1 P1")?;
-    let p2 = sswu_from_label(&pwd_seed, b"SAE Hash to Element u2 P2")?;
-
-    let pt = p1 + p2;
-    if bool::from(pt.is_identity()) {
-        return Err(WifiError::new(ErrorKind::SaeFailed, "PT is identity"));
-    }
-    Ok(pt)
-}
-
-fn sswu_from_label(
-    pwd_seed: &[u8; 32],
-    label: &[u8],
-) -> Result<ProjectivePoint, WifiError> {
-    // pwd-value = HKDF-Expand(pwd-seed, label, len); len = prime+ceil(prime/2)
-    let mut okm = [0u8; SAE_FIELD_LEN + SAE_FIELD_LEN.div_ceil(2)]; // 48
-    hkdf_expand(pwd_seed, label, &mut okm);
-
-    // u = OS2IP(pwd-value) mod p ; P = SSWU(u)
-    let u = <NistP256 as MapToCurve>::FieldElement::reduce(
-        &Array::try_from(&okm[..]).expect("SSWU okm is 48 bytes"),
-    );
-    Ok(<NistP256 as MapToCurve>::map_to_curve(u))
-}
-
-/// PWE = val * PT, where val = H(0^n, MAX(mac)||MIN(mac)) mod (q-1) + 1.
-fn derive_pwe_from_pt(
-    pt: &ProjectivePoint,
-    mac_sta: &[u8; 6],
-    mac_ap: &[u8; 6],
-) -> Result<ProjectivePoint, WifiError> {
-    let (max_mac, min_mac) = if u64_from_mac(mac_sta) > u64_from_mac(mac_ap) {
-        (mac_sta, mac_ap)
-    } else {
-        (mac_ap, mac_sta)
-    };
-    let mut ikm = [0u8; 12];
-    ikm[..6].copy_from_slice(max_mac);
-    ikm[6..].copy_from_slice(min_mac);
-
-    // val = HKDF-Extract(0^32, MAX||MIN)
-    let val_hash = hkdf_extract_sha256(&[0u8; 32], &ikm);
-
-    // val = (OS2IP(val) mod (q - 1)) + 1
-    let order = NistP256::ORDER.as_ref();
-    let order_m1 = order.wrapping_sub(&p256::U256::ONE);
-    let nz = NonZero::new(order_m1).unwrap();
-    let val_int = p256::U256::from_be_slice(&val_hash) % nz;
-    let val_int = val_int.wrapping_add(&p256::U256::ONE);
-    let val_bytes = val_int.to_be_bytes();
-    let val_scalar = Scalar::from_repr(val_bytes.into());
-    if bool::from(val_scalar.is_none()) {
-        return Err(WifiError::new(ErrorKind::SaeFailed, "val out of range"));
-    }
-    let val_scalar = val_scalar.unwrap();
-
-    let pwe = *pt * val_scalar;
-    if bool::from(pwe.is_identity()) {
-        return Err(WifiError::new(ErrorKind::SaeFailed, "PWE is identity"));
-    }
-    Ok(pwe)
-}
-
-// ---- Helpers ----
-
-fn scalar_to_array(s: &Scalar) -> [u8; 32] {
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(s.to_bytes().as_ref());
-    arr
-}
-
-/// Decode a peer scalar, rejecting values outside [1, r-1]
-/// (802.11-2020 §12.4.5.3).
-fn scalar_from_bytes(bytes: &[u8]) -> Result<Scalar, WifiError> {
-    if bytes.len() < 32 {
-        return Err(WifiError::new(
-            ErrorKind::SaeFailed,
-            format!("peer scalar too short: {} bytes", bytes.len()),
-        ));
-    }
-    let opt = Scalar::from_repr(
-        Array::try_from(&bytes[..32]).expect("32-byte scalar"),
-    );
-    if bool::from(opt.is_none()) {
-        return Err(WifiError::new(
-            ErrorKind::SaeFailed,
-            "peer scalar out of range",
-        ));
-    }
-    let scalar = opt.unwrap();
-    if bool::from(scalar.is_zero()) {
-        return Err(WifiError::new(
-            ErrorKind::SaeFailed,
-            "peer scalar is zero",
-        ));
-    }
-    Ok(scalar)
-}
-
-/// Reconstruct a curve point from a 64-byte x||y encoding.
-fn projective_from_elem(elem_bytes: &[u8]) -> ProjectivePoint {
-    if elem_bytes.len() < 64 {
-        return ProjectivePoint::IDENTITY;
-    }
-    let ep = p256::Sec1Point::from_affine_coordinates(
-        &Array::try_from(&elem_bytes[..32]).expect("32-byte x"),
-        &Array::try_from(&elem_bytes[32..64]).expect("32-byte y"),
-        false,
-    );
-    let affine = AffinePoint::from_sec1_point(&ep);
-    if bool::from(affine.is_some()) {
-        let affine = affine.unwrap();
-        if bool::from(!affine.is_identity()) {
-            return ProjectivePoint::from(&affine);
-        }
-    }
-    ProjectivePoint::IDENTITY
-}
-
-/// Encode a point as 64-byte x||y (uncompressed without prefix).
-fn point_to_x_y(point: &ProjectivePoint, out: &mut [u8; 64]) {
-    let affine = point.to_affine();
-    let encoded = affine.to_sec1_point(false);
-    if let (Some(x), Some(y)) = (encoded.x(), encoded.y()) {
-        out[..32].copy_from_slice(x.as_ref());
-        out[32..64].copy_from_slice(y.as_ref());
-    }
+) -> Result<p256::ProjectivePoint, WifiError> {
+    P256State::compute_pwe_hnp(password, mac_sta, mac_ap)
 }
 
 fn u64_from_mac(mac: &[u8; 6]) -> u64 {

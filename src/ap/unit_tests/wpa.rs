@@ -20,7 +20,7 @@ fn setup() -> (PskAuth, Vec<u8>) {
     group.igtk = vec![0x22; 16];
     group.igtk_index = 4;
     let auth = PskAuth::from_bss(&bss, group).unwrap();
-    let mut ptk = vec![0u8; PTK_LEN];
+    let mut ptk = vec![0u8; KCK_LEN + KEK_LEN + 16];
     ptk[..KCK_LEN].fill(0x33);
     ptk[KCK_LEN..KCK_LEN + KEK_LEN].fill(0x44);
     ptk[KCK_LEN + KEK_LEN..].fill(0x55);
@@ -71,6 +71,7 @@ fn signed_msg2(
         &state.anonce,
         &snonce,
         auth.mic_alg,
+        auth.pairwise_key_len as usize,
     );
     let mut pdu = Ieee80211EapolKeyFrame::build_message_2(
         &snonce,
@@ -232,6 +233,7 @@ fn pairwise_messages_advertise_the_ccmp_key_length() {
         &state.anonce,
         &snonce,
         auth.mic_alg,
+        auth.pairwise_key_len as usize,
     );
     let mut msg2 = Ieee80211EapolKeyFrame::build_message_2(
         &snonce,
@@ -441,4 +443,126 @@ fn group_message_1_rejects_a_truncated_ptk() {
     let (auth, _) = setup();
     let err = build_group_msg1(&auth, &[0u8; 16], 3).unwrap_err();
     assert!(err.msg.contains("PTK is too short"));
+}
+
+#[test]
+fn cipher_suites_use_the_ieee_key_lengths() {
+    for (cipher, len) in [
+        (Cipher::Ccmp128, 16),
+        (Cipher::Gcmp128, 16),
+        (Cipher::BipCmac128, 16),
+        (Cipher::BipGmac128, 16),
+        (Cipher::Tkip, 32),
+        (Cipher::Ccmp256, 32),
+        (Cipher::Gcmp256, 32),
+        (Cipher::BipCmac256, 32),
+        (Cipher::BipGmac256, 32),
+    ] {
+        assert_eq!(cipher.key_len(), len, "{cipher:?}");
+    }
+
+    let mut bss = BssConfig::new("Test-256");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        pmf: crate::config::Pmf::Optional,
+        pairwise_cipher: Cipher::Ccmp256,
+        group_cipher: Cipher::Gcmp256,
+        group_mgmt_cipher: Cipher::BipGmac256,
+        ..Default::default()
+    };
+    let group = GroupKeys::new(&bss.security);
+    assert_eq!(group.gtk.len(), 32);
+    assert_eq!(group.igtk.len(), 32);
+    assert_eq!(group.bigtk.len(), 32);
+    let auth = PskAuth::from_bss(&bss, group).unwrap();
+    assert_eq!(auth.pairwise_key_len, 32);
+    let state =
+        StaHandshake::new(&auth, [0x02, 0, 0, 0, 1, 0], [0x02, 0, 0, 0, 0, 1])
+            .unwrap();
+    assert_eq!(u16::from_be_bytes([state.msg1[7], state.msg1[8]]), 32);
+}
+
+#[test]
+fn beacon_protection_key_data_contains_the_bigtk() {
+    let mut bss = BssConfig::new("Test-BIGTK");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        pmf: crate::config::Pmf::Optional,
+        beacon_prot: true,
+        ..Default::default()
+    };
+    let group = GroupKeys::new(&bss.security);
+    let auth = PskAuth::from_bss(&bss, group).unwrap();
+    let key_data = build_key_data(&auth, true);
+    let kdes = parse_key_data_kdes(&key_data);
+    let bigtk = kdes.bigtk.expect("BIGTK KDE");
+    assert_eq!(bigtk.key_index, 6);
+    assert_eq!(bigtk.key, auth.group.bigtk);
+    assert_eq!(kdes.igtk.expect("IGTK KDE").key, auth.group.igtk);
+
+    let no_igtk = build_key_data(&auth, false);
+    assert!(parse_key_data_kdes(&no_igtk).bigtk.is_none());
+}
+
+#[test]
+fn ocv_adds_an_oci_kde_and_rejects_message_2_without_one() {
+    let (mut auth, _) = setup();
+    auth.configure_peer(true, true, 2412);
+    let key_data = build_key_data(&auth, true);
+    let oci = wl_nl80211::parse_oci_kde(&key_data).expect("OCI KDE");
+    assert_eq!(oci.channel, 1);
+
+    let (mut state, bssid, sta) = handshake(&auth);
+    let msg2 = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        [0x55; 32],
+        state.replay,
+        auth.desc_version,
+    );
+    let err = process_msg2(&auth, &mut state, bssid, sta, &msg2).unwrap_err();
+    assert!(err.to_string().contains("OCI"), "{err}");
+}
+
+#[test]
+fn pairwise_256_cipher_derives_and_delivers_a_256_bit_tk() {
+    let mut bss = BssConfig::new("Test-CCMP-256");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2PskSha256,
+        passphrase: Some("12345678".to_string()),
+        pmf: crate::config::Pmf::Optional,
+        pairwise_cipher: Cipher::Ccmp256,
+        group_cipher: Cipher::Ccmp256,
+        group_mgmt_cipher: Cipher::BipCmac256,
+        ..Default::default()
+    };
+    let group = GroupKeys::new(&bss.security);
+    let auth = PskAuth::from_bss(&bss, group).unwrap();
+    let (mut state, bssid, sta) = handshake(&auth);
+    let msg2 = signed_msg2(
+        &auth,
+        &state,
+        bssid,
+        sta,
+        [0x55; 32],
+        state.replay,
+        auth.desc_version,
+    );
+    let msg3 = process_msg2(&auth, &mut state, bssid, sta, &msg2).unwrap();
+    let tk = state.tk().expect("TK");
+    assert_eq!(tk.len(), 32);
+    let ptk = state.ptk.as_ref().unwrap();
+    assert_eq!(ptk.len(), 64);
+    let kek: [u8; KEK_LEN] =
+        ptk[KCK_LEN..KCK_LEN + KEK_LEN].try_into().unwrap();
+    let frame = parse_key_frame(&msg3).unwrap();
+    let plain = aes_key_unwrap(&kek, &frame.key_data).unwrap();
+    let kdes = parse_key_data_kdes(&plain);
+    let (_, gtk) = kdes.gtk.expect("GTK");
+    assert_eq!(gtk.len(), 32);
+    assert_eq!(kdes.igtk.expect("IGTK").key.len(), 32);
 }

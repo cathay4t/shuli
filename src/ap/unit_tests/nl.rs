@@ -98,7 +98,12 @@ fn mac_acl_uses_nested_macs_and_little_endian_policy() {
 
 #[test]
 fn pairwise_key_is_the_default_unicast_key() {
-    let attrs = ptk_attrs(7, [0x02, 0, 0, 0, 0, 9], &[0x42; 16]);
+    let attrs = ptk_attrs(
+        7,
+        [0x02, 0, 0, 0, 0, 9],
+        &[0x42; 16],
+        wl_nl80211::Ieee80211CipherSuite::Ccmp128,
+    );
     let Some(Nl80211Attr::Key(key)) = attrs
         .iter()
         .find(|attr| matches!(attr, Nl80211Attr::Key(_)))

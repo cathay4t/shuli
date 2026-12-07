@@ -920,6 +920,7 @@ fn sha256_psk_ap_config() -> ApConfig {
 fn eap_server_config() -> EapServerConfig {
     let cert_dir = test_path("certs").display().to_string();
     EapServerConfig {
+        method: shuli_ap::EapMethod::Tls,
         ca_cert: format!("{cert_dir}/ca.pem"),
         server_cert: format!("{cert_dir}/server.pem"),
         private_key: format!("{cert_dir}/server.key"),
@@ -995,10 +996,10 @@ fn pmksa_lifetime_ap_config(lifetime: u32) -> ApConfig {
     security_ap_config("Test-WIFI-PMKSA-LIFETIME", security)
 }
 
-fn sae_group_ap_config() -> ApConfig {
+fn sae_group_ap_config(group: u16) -> ApConfig {
     let mut security = sae_security();
-    security.sae_groups = vec![19];
-    security_ap_config("Test-WIFI-GROUP", security)
+    security.sae_groups = vec![group];
+    security_ap_config(&format!("Test-WIFI-GROUP-{group}"), security)
 }
 
 fn owe_ap_config() -> ApConfig {
@@ -1035,6 +1036,18 @@ fn sae_password_id_ap_config() -> ApConfig {
     let mut security = sae_security();
     security.sae_password_id = Some("corp-id".to_string());
     security_ap_config("Test-WIFI-PWID", security)
+}
+
+fn sae_ocv_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.ocv = true;
+    security_ap_config("Test-WIFI-OCV", security)
+}
+
+fn sae_beacon_prot_ap_config() -> ApConfig {
+    let mut security = sae_security();
+    security.beacon_prot = true;
+    security_ap_config("Test-WIFI-BEACON-PROT", security)
 }
 
 fn sae_bip_gmac256_ap_config() -> ApConfig {
@@ -2591,12 +2604,36 @@ async fn wifi_client_sae_h2e_connect() {
 async fn wifi_client_sae_group_configuration() {
     init_logger();
     require_root();
-    let _env = WifiTestEnv::setup_ap(sae_group_ap_config());
+    let _env = WifiTestEnv::setup_ap(sae_group_ap_config(19));
 
     let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-GROUP", Some("12345678"));
+    config.add_network("Test-WIFI-GROUP-19", Some("12345678"));
+    config.networks[0].set_sae_group(19);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[case(20)]
+#[case(21)]
+#[tokio::test]
+async fn wifi_client_sae_group_p384_p521(#[case] group: u16) {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(sae_group_ap_config(group));
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network(&format!("Test-WIFI-GROUP-{group}"), Some("12345678"));
+    config.networks[0].set_sae_group(group);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 30).await.expect("connect");
     assert!(matches!(
         state,
         WifiState::ConnectedWithoutOffloadRekey
@@ -2876,6 +2913,47 @@ async fn wifi_client_sae_ext_key_id() {
         WifiState::ConnectedWithoutOffloadRekey
             | WifiState::ConnectedWithOffloadRekey
     ));
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn wifi_client_sae_ocv_connect() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(sae_ocv_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-OCV", Some("12345678"));
+    config.networks[0].set_ocv(true);
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
+    shutdown_client(&mut client).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn wifi_client_sae_beacon_protection_connect() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(sae_beacon_prot_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-BEACON-PROT", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    ping_ap_via(TEST_NIC);
     shutdown_client(&mut client).await;
 }
 

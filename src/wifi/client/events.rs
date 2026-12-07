@@ -1728,7 +1728,8 @@ impl WifiIface {
             ));
             return;
         };
-        let auth = match AuthMethod::new_sae(
+        let auth = match AuthMethod::new_sae_group(
+            self.link.network.sae_group,
             password,
             &self.link.network.ssid,
             self.core.nl.mac,

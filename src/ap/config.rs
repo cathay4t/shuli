@@ -10,7 +10,8 @@ use shuli_core::{ErrorKind, WifiError};
 /// Legacy rates in 100 kbit/s units, in the order used by hostapd.
 const LEGACY_RATES: [u16; 12] =
     [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540];
-const SUPPORTED_SAE_GROUPS: [u16; 1] = [19];
+const SUPPORTED_SAE_GROUPS: [u16; 3] =
+    shuli_core::wifi_crypto::sae::SAE_SUPPORTED_GROUPS;
 const HT_PHY_RATE: u8 = 0xff;
 const VHT_PHY_RATE: u8 = 0xfe;
 const HE_PHY_RATE: u8 = 0xfa;
@@ -628,6 +629,15 @@ pub struct SecurityConfig {
     pub sae_groups: Vec<u16>,
     #[serde(default)]
     pub pmf: Pmf,
+    /// Operating Channel Validation: advertise OCVC support and require
+    /// the peer to include an OCI KDE in the 4-way handshake. OCV requires
+    /// management frame protection.
+    #[serde(default)]
+    pub ocv: bool,
+    /// Beacon protection: derive and deliver a BIGTK and mark beacons as
+    /// protected. Requires management frame protection.
+    #[serde(default)]
+    pub beacon_prot: bool,
     #[serde(default)]
     pub pairwise_cipher: Cipher,
     #[serde(default)]
@@ -666,6 +676,8 @@ impl Default for SecurityConfig {
             sae_pwe: SaePwe::default(),
             sae_groups: default_sae_groups(),
             pmf: Pmf::default(),
+            ocv: false,
+            beacon_prot: false,
             pairwise_cipher: Cipher::default(),
             group_cipher: Cipher::default(),
             group_mgmt_cipher: default_group_mgmt_cipher(),
@@ -730,12 +742,67 @@ pub enum Cipher {
     #[default]
     #[serde(rename = "ccmp")]
     Ccmp128,
+    #[serde(rename = "ccmp-256")]
+    Ccmp256,
+    #[serde(rename = "gcmp-128")]
+    Gcmp128,
+    #[serde(rename = "gcmp-256")]
+    Gcmp256,
     #[serde(rename = "tkip")]
     Tkip,
     #[serde(rename = "bip-cmac-128")]
     BipCmac128,
+    #[serde(rename = "bip-cmac-256")]
+    BipCmac256,
+    #[serde(rename = "bip-gmac-128")]
+    BipGmac128,
     #[serde(rename = "bip-gmac-256")]
     BipGmac256,
+}
+
+impl Cipher {
+    /// Key length in octets (IEEE 802.11-2024 Table 9-188).
+    pub fn key_len(self) -> u16 {
+        match self {
+            Self::Ccmp128
+            | Self::Gcmp128
+            | Self::BipCmac128
+            | Self::BipGmac128 => 16,
+            Self::Tkip => 32,
+            Self::Ccmp256
+            | Self::Gcmp256
+            | Self::BipCmac256
+            | Self::BipGmac256 => 32,
+        }
+    }
+
+    /// Whether this is a pairwise data cipher suite.
+    pub fn is_pairwise(self) -> bool {
+        matches!(
+            self,
+            Self::Ccmp128
+                | Self::Ccmp256
+                | Self::Gcmp128
+                | Self::Gcmp256
+                | Self::Tkip
+        )
+    }
+
+    /// Whether this is a group data cipher suite.
+    pub fn is_group(self) -> bool {
+        self.is_pairwise()
+    }
+
+    /// Whether this is a group management (BIP) cipher suite.
+    pub fn is_group_mgmt(self) -> bool {
+        matches!(
+            self,
+            Self::BipCmac128
+                | Self::BipCmac256
+                | Self::BipGmac128
+                | Self::BipGmac256
+        )
+    }
 }
 
 /// Fast BSS Transition AP configuration.
@@ -769,13 +836,30 @@ pub struct R1khEntry {
     pub key: String,
 }
 
-/// Internal EAP-TLS server configuration.
+/// EAP method implemented by the built-in authenticator.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum EapMethod {
+    #[default]
+    Tls,
+    Mschapv2,
+    Md5,
+}
+
+/// Internal EAP server configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EapServerConfig {
+    #[serde(default)]
+    pub method: EapMethod,
+    #[serde(default)]
     pub ca_cert: String,
+    #[serde(default)]
     pub server_cert: String,
+    #[serde(default)]
     pub private_key: String,
-    /// EAP user file (only EAP-TLS users are accepted).
+    /// Hostapd-style EAP user file.
     #[serde(default)]
     pub users: Option<String>,
 }
@@ -1090,15 +1174,103 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if !matches!(
-                    bss.security.group_mgmt_cipher,
-                    Cipher::BipCmac128 | Cipher::BipGmac256
-                ) {
+                let security = &bss.security;
+                if !security.pairwise_cipher.is_pairwise() {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} has invalid pairwise_cipher {:?}",
+                            bss.ssid, security.pairwise_cipher
+                        ),
+                    ));
+                }
+                if !security.group_cipher.is_group() {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} has invalid group_cipher {:?}",
+                            bss.ssid, security.group_cipher
+                        ),
+                    ));
+                }
+                if !security.group_mgmt_cipher.is_group_mgmt() {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
                             "SSID {} has invalid group_mgmt_cipher {:?}",
-                            bss.ssid, bss.security.group_mgmt_cipher
+                            bss.ssid, security.group_mgmt_cipher
+                        ),
+                    ));
+                }
+                if security.mode != SecurityMode::Open
+                    && security.pmf != Pmf::Disabled
+                    && (security.pairwise_cipher == Cipher::Tkip
+                        || security.group_cipher == Cipher::Tkip)
+                {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} cannot combine TKIP with management \
+                             frame protection",
+                            bss.ssid
+                        ),
+                    ));
+                }
+                if matches!(
+                    security.mode,
+                    SecurityMode::Sae
+                        | SecurityMode::Owe
+                        | SecurityMode::Wpa3Eap
+                        | SecurityMode::FtSae
+                ) && security.pmf == Pmf::Disabled
+                {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} security mode {:?} requires PMF",
+                            bss.ssid, security.mode
+                        ),
+                    ));
+                }
+                if security.mode == SecurityMode::Wpa3Eap
+                    && security.pmf != Pmf::Required
+                {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} WPA3-Enterprise requires PMF required",
+                            bss.ssid
+                        ),
+                    ));
+                }
+                if security.mode == SecurityMode::FtSae
+                    && security.pmf != Pmf::Required
+                {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} FT-SAE requires PMF required",
+                            bss.ssid
+                        ),
+                    ));
+                }
+                if security.ocv && security.pmf == Pmf::Disabled {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} enables OCV without management frame \
+                             protection",
+                            bss.ssid
+                        ),
+                    ));
+                }
+                if security.beacon_prot && security.pmf == Pmf::Disabled {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} enables beacon protection without \
+                             management frame protection",
+                            bss.ssid
                         ),
                     ));
                 }
@@ -1142,6 +1314,74 @@ impl ApConfig {
                                     .join(", ")
                             ),
                         ));
+                    }
+                }
+                if bss.security.mode == SecurityMode::Open
+                    && bss.security.eap.is_some()
+                {
+                    return Err(WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!(
+                            "SSID {} configures eap on an open BSS",
+                            bss.ssid
+                        ),
+                    ));
+                }
+                if matches!(
+                    bss.security.mode,
+                    SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
+                ) {
+                    let Some(eap) = bss.security.eap.as_ref() else {
+                        return Err(WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} uses an EAP AKM without an eap \
+                                 section",
+                                bss.ssid
+                            ),
+                        ));
+                    };
+                    match eap.method {
+                        EapMethod::Tls => {
+                            for (field, value) in [
+                                ("ca_cert", eap.ca_cert.as_str()),
+                                ("server_cert", eap.server_cert.as_str()),
+                                ("private_key", eap.private_key.as_str()),
+                            ] {
+                                if value.is_empty() {
+                                    return Err(WifiError::new(
+                                        ErrorKind::InvalidConfig,
+                                        format!(
+                                            "SSID {} EAP-TLS needs {field}",
+                                            bss.ssid
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        EapMethod::Mschapv2 => {
+                            if eap.users.is_none() {
+                                return Err(WifiError::new(
+                                    ErrorKind::InvalidConfig,
+                                    format!(
+                                        "SSID {} EAP-MSCHAPv2 needs a user \
+                                         file",
+                                        bss.ssid
+                                    ),
+                                ));
+                            }
+                        }
+                        EapMethod::Md5 => {
+                            return Err(WifiError::new(
+                                ErrorKind::InvalidConfig,
+                                format!(
+                                    "SSID {} cannot use EAP-MD5 with a WPA \
+                                     key-derivation AKM; use EAP-TLS or \
+                                     EAP-MSCHAPv2",
+                                    bss.ssid
+                                ),
+                            ));
+                        }
                     }
                 }
                 if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
@@ -1197,7 +1437,7 @@ fn default_wpa_group_rekey() -> u32 {
 }
 
 fn default_sae_groups() -> Vec<u16> {
-    SUPPORTED_SAE_GROUPS.to_vec()
+    vec![19]
 }
 
 fn default_group_mgmt_cipher() -> Cipher {

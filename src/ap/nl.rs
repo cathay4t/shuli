@@ -1062,13 +1062,20 @@ pub(crate) async fn install_ptk(
     if_index: u32,
     mac: [u8; 6],
     tk: &[u8],
+    cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), WifiError> {
-    let attrs = ptk_attrs(if_index, mac, tk);
+    let attrs = ptk_attrs(if_index, mac, tk, cipher);
     drain(handle.connection().new_key(attrs).execute().await).await
 }
 
-fn ptk_attrs(if_index: u32, mac: [u8; 6], tk: &[u8]) -> Vec<Nl80211Attr> {
+fn ptk_attrs(
+    if_index: u32,
+    mac: [u8; 6],
+    tk: &[u8],
+    cipher: wl_nl80211::Ieee80211CipherSuite,
+) -> Vec<Nl80211Attr> {
     wl_nl80211::Nl80211Key::new_ptk(if_index, mac, tk.to_vec())
+        .cipher(cipher)
         .default_types(vec![wl_nl80211::Nl80211KeyDefaultType::Unicast])
         .build()
 }
@@ -1079,9 +1086,11 @@ pub(crate) async fn install_gtk(
     if_index: u32,
     gtk: &[u8],
     index: u8,
+    cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), WifiError> {
-    let attrs =
-        wl_nl80211::Nl80211Key::new_gtk(if_index, gtk.to_vec(), index).build();
+    let attrs = wl_nl80211::Nl80211Key::new_gtk(if_index, gtk.to_vec(), index)
+        .cipher(cipher)
+        .build();
     drain(handle.connection().new_key(attrs).execute().await).await
 }
 
@@ -1102,6 +1111,34 @@ pub(crate) async fn install_igtk(
         .key_type(Nl80211KeyType::Group)
         .default_mgmt(true)
         .build();
+    drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+/// Install the Beacon Integrity GTK (BIGTK) and mark it as the default
+/// beacon key. `NL80211_KEY_DEFAULT_BEACON` (key attribute 10) is not in
+/// the builder API yet, so add it as a raw flag.
+pub(crate) async fn install_bigtk(
+    handle: &mut Nl80211Handle,
+    if_index: u32,
+    bigtk: &[u8],
+    index: u8,
+    cipher: wl_nl80211::Ieee80211CipherSuite,
+) -> Result<(), WifiError> {
+    use wl_nl80211::{Nl80211KeyAttr, Nl80211KeyDefaultType, Nl80211KeyType};
+    const NL80211_KEY_DEFAULT_BEACON: u16 = 10;
+    let key = vec![
+        Nl80211KeyAttr::Data(bigtk.to_vec()),
+        Nl80211KeyAttr::Cipher(u32::from(cipher)),
+        Nl80211KeyAttr::Idx(index),
+        Nl80211KeyAttr::Seq(vec![0u8; 6]),
+        Nl80211KeyAttr::Type(Nl80211KeyType::Group),
+        Nl80211KeyAttr::DefaultTypes(vec![Nl80211KeyDefaultType::Multicast]),
+        Nl80211KeyAttr::Other(DefaultNla::new(
+            NL80211_KEY_DEFAULT_BEACON,
+            Vec::new(),
+        )),
+    ];
+    let attrs = vec![Nl80211Attr::IfIndex(if_index), Nl80211Attr::Key(key)];
     drain(handle.connection().new_key(attrs).execute().await).await
 }
 

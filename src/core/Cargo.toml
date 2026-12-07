@@ -21,6 +21,8 @@ rustls = { workspace = true, optional = true }
 wl-nl80211 = { workspace = true, optional = true }
 netlink-packet-core = { workspace = true, optional = true }
 p256 = { workspace = true, optional = true }
+p384 = { workspace = true, optional = true }
+p521 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
@@ -30,14 +32,29 @@ pbkdf2 = { workspace = true, optional = true }
 cmac = { workspace = true, optional = true }
 aes = { workspace = true, optional = true }
 aes-kw = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
+md4 = { workspace = true, optional = true }
+des = { workspace = true, optional = true }
+cipher = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 
 [features]
 default = ["eap"]
-eap = ["dep:rustls"]
+eap = [
+    "dep:rustls",
+    "dep:md-5",
+    "dep:md4",
+    "dep:des",
+    "dep:cipher",
+    "dep:sha1",
+    "dep:subtle",
+    "dep:getrandom",
+]
 netlink = ["dep:wl-nl80211", "dep:netlink-packet-core"]
 wifi-crypto = [
     "dep:p256",
+    "dep:p384",
+    "dep:p521",
     "dep:getrandom",
     "dep:sha2",
     "dep:sha1",

@@ -627,10 +627,13 @@ fn sae_groups_default_to_p256_and_validate_the_accepted_set() {
     config.radios[0].bss[0].security.mode = SecurityMode::Sae;
     config.radios[0].bss[0].security.sae_password =
         Some("12345678".to_string());
+    config.radios[0].bss[0].security.pmf = Pmf::Required;
     assert_eq!(config.radios[0].bss[0].security.sae_groups, vec![19]);
     assert!(config.validate().is_ok());
 
-    config.radios[0].bss[0].security.sae_groups = vec![20];
+    config.radios[0].bss[0].security.sae_groups = vec![19, 20, 21];
+    assert!(config.validate().is_ok());
+    config.radios[0].bss[0].security.sae_groups = vec![22];
     assert!(config.validate().is_err());
     config.radios[0].bss[0].security.sae_groups = vec![19, 19];
     assert!(config.validate().is_err());
@@ -798,4 +801,96 @@ fn group_mgmt_cipher_rejects_non_bip_values() {
     .unwrap();
     config.radios[0].bss[0].security.group_mgmt_cipher = Cipher::Ccmp128;
     assert!(config.validate().is_err());
+}
+
+#[test]
+fn ocv_and_beacon_protection_require_pmf() {
+    let mut config: ApConfig = rmsd_yaml::from_str(
+        "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
+    )
+    .unwrap();
+    config.radios[0].bss[0].security.mode = SecurityMode::Wpa2Psk;
+    config.radios[0].bss[0].security.passphrase = Some("12345678".to_string());
+    config.radios[0].bss[0].security.ocv = true;
+    assert!(config.validate().is_err());
+    config.radios[0].bss[0].security.ocv = false;
+    config.radios[0].bss[0].security.beacon_prot = true;
+    assert!(config.validate().is_err());
+
+    config.radios[0].bss[0].security.pmf = Pmf::Optional;
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn all_ieee_cipher_suite_names_roundtrip_and_validate() {
+    for (name, cipher, pairwise, group, mgmt) in [
+        ("ccmp", Cipher::Ccmp128, true, true, false),
+        ("ccmp-256", Cipher::Ccmp256, true, true, false),
+        ("gcmp-128", Cipher::Gcmp128, true, true, false),
+        ("gcmp-256", Cipher::Gcmp256, true, true, false),
+        ("tkip", Cipher::Tkip, true, true, false),
+        ("bip-cmac-128", Cipher::BipCmac128, false, false, true),
+        ("bip-cmac-256", Cipher::BipCmac256, false, false, true),
+        ("bip-gmac-128", Cipher::BipGmac128, false, false, true),
+        ("bip-gmac-256", Cipher::BipGmac256, false, false, true),
+    ] {
+        let parsed: Cipher = rmsd_yaml::from_str(&format!("{name}\n"))
+            .unwrap_or_else(|e| panic!("parse {name}: {e}"));
+        assert_eq!(parsed, cipher);
+        assert_eq!(cipher.is_pairwise(), pairwise, "{name}");
+        assert_eq!(cipher.is_group(), group, "{name}");
+        assert_eq!(cipher.is_group_mgmt(), mgmt, "{name}");
+        assert_eq!(
+            cipher.key_len(),
+            if name.contains("256") || name == "tkip" {
+                32
+            } else {
+                16
+            }
+        );
+    }
+
+    let mut config: ApConfig = rmsd_yaml::from_str(
+        "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
+    )
+    .unwrap();
+    config.radios[0].bss[0].security.pairwise_cipher = Cipher::BipGmac256;
+    assert!(config.validate().is_err());
+    config.radios[0].bss[0].security.pairwise_cipher = Cipher::Ccmp256;
+    config.radios[0].bss[0].security.group_cipher = Cipher::Gcmp256;
+    assert!(config.validate().is_ok());
+    config.radios[0].bss[0].security.group_mgmt_cipher = Cipher::Ccmp128;
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn eap_methods_are_validated() {
+    let mut config: ApConfig = rmsd_yaml::from_str(
+        "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
+    )
+    .unwrap();
+    config.radios[0].bss[0].security.mode = SecurityMode::Wpa2Eap;
+    config.radios[0].bss[0].security.eap = Some(EapServerConfig::default());
+    assert!(config.validate().is_err(), "TLS needs certificate paths");
+
+    config.radios[0].bss[0].security.eap = Some(EapServerConfig {
+        method: EapMethod::Mschapv2,
+        users: Some("/tmp/eap-users".to_string()),
+        ..Default::default()
+    });
+    assert!(config.validate().is_ok());
+
+    config.radios[0].bss[0].security.eap = Some(EapServerConfig {
+        method: EapMethod::Md5,
+        users: Some("/tmp/eap-users".to_string()),
+        ..Default::default()
+    });
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn example_apd_config_parses() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/apd_config.yml");
+    ApConfig::load(&path).expect("example AP config");
 }

@@ -2,7 +2,8 @@
 # Example shuli-apd configuration.
 #
 # Security modes: open, wpa2-psk, wpa2-psk-sha256, sae, owe, wpa2-eap,
-# wpa3-eap, ft-psk, ft-sae.
+# wpa3-eap, ft-psk, ft-sae.  Supported SAE groups are 19 (P-256), 20
+# (P-384), and 21 (P-521).
 # Secondary BSSes need a bssid (or an explicit interface name); the
 # primary BSS uses the radio interface and its MAC as the BSSID.
 control_socket: /run/shuli-apd.sock
@@ -28,7 +29,13 @@ radios:
         security:
           mode: ft-sae
           sae_password: "12345678"
+          sae_groups: [19, 20, 21]
           pmf: required
+          ocv: true
+          beacon_prot: true
+          pairwise_cipher: ccmp
+          group_cipher: ccmp
+          group_mgmt_cipher: bip-cmac-128
           ft:
             mobility_domain: a1b2
             pmk_r1_push: true
@@ -50,6 +57,7 @@ radios:
       #     mode: wpa3-eap
       #     pmf: required
       #     eap:
+      #       method: tls          # tls (default) or mschapv2
       #       ca_cert: /etc/shuli/ca.pem
       #       server_cert: /etc/shuli/server.pem
       #       private_key: /etc/shuli/server.key

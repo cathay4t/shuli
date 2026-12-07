@@ -241,3 +241,30 @@ fn test_tls_method_type_is_tls() {
     let config = server_config(None);
     assert_eq!(config.new_method().unwrap().method_type(), TYPE_TLS);
 }
+
+#[test]
+fn eap_user_parser_selects_methods_and_passwords() {
+    let text = "\
+        \"tls-user\" TLS\n\"chap-user\" MD5 \"chap-pass\"\n\"mschap-user\" \
+                MSCHAPV2 \"mschap-pass\"\n";
+    let md5 = crate::eap_server::parse_eap_credentials(text, "MD5")
+        .expect("MD5 users");
+    assert_eq!(
+        md5,
+        vec![crate::eap_server::EapUser {
+            identity: "chap-user".to_string(),
+            password: Some("chap-pass".to_string()),
+        }]
+    );
+    let mschap = crate::eap_server::parse_eap_credentials(text, "mschapv2")
+        .expect("MSCHAPv2 users");
+    assert_eq!(mschap[0].identity, "mschap-user");
+    assert_eq!(mschap[0].password.as_deref(), Some("mschap-pass"));
+    assert!(
+        crate::eap_server::parse_eap_credentials(
+            "\"missing-password\" MSCHAPV2\n",
+            "MSCHAPV2"
+        )
+        .is_err()
+    );
+}

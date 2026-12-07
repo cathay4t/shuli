@@ -10,10 +10,11 @@ use shuli_core::{
         ft::{PmkR1, derive_ft_ptk},
         handshake4::{MicAlg, aes_cmac, aes_key_wrap},
         kdf,
+        ocv::verify_oci,
     },
 };
 use subtle::ConstantTimeEq;
-use wl_nl80211::Ieee80211EapolKeyFrame;
+use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
 use crate::config::{BssConfig, Cipher, SecurityMode};
 
@@ -26,14 +27,13 @@ const KEY_INFO_ENCRYPTED_DATA: u16 = 0x1000;
 
 const KCK_LEN: usize = 16;
 const KEK_LEN: usize = 16;
-const TK_LEN: usize = 16;
-const PTK_LEN: usize = KCK_LEN + KEK_LEN + TK_LEN;
 
 const KDE_OUI_IEEE: [u8; 3] = [0x00, 0x0f, 0xac];
 const KDE_OUI_WFA: [u8; 3] = [0x50, 0x6f, 0x9a];
 const KDE_TYPE_GTK: u8 = 1;
 const KDE_TYPE_IGTK: u8 = 9;
 const KDE_TYPE_KEY_ID: u8 = 10;
+const KDE_TYPE_BIGTK: u8 = 14;
 const WFA_KDE_TYPE_TRANSITION_DISABLE: u8 = 0x20;
 
 /// Group keys installed for every station of a BSS.
@@ -43,6 +43,8 @@ pub(crate) struct GroupKeys {
     pub(crate) gtk_index: u8,
     pub(crate) igtk: Vec<u8>,
     pub(crate) igtk_index: u8,
+    pub(crate) bigtk: Vec<u8>,
+    pub(crate) bigtk_index: u8,
 }
 
 impl GroupKeys {
@@ -51,19 +53,21 @@ impl GroupKeys {
     /// station would install a new default key on the interface and
     /// silently break the group traffic of the stations already joined.
     pub(crate) fn new(security: &crate::config::SecurityConfig) -> Self {
-        let igtk_len = match security.group_mgmt_cipher {
-            Cipher::BipGmac256 => 32,
-            _ => 16,
-        };
-        let mut gtk = vec![0u8; 16];
+        let gtk_len = security.group_cipher.key_len() as usize;
+        let igtk_len = security.group_mgmt_cipher.key_len() as usize;
+        let mut gtk = vec![0u8; gtk_len];
         let mut igtk = vec![0u8; igtk_len];
+        let mut bigtk = vec![0u8; igtk_len];
         getrandom::fill(&mut gtk).expect("RNG");
         getrandom::fill(&mut igtk).expect("RNG");
+        getrandom::fill(&mut bigtk).expect("RNG");
         Self {
             gtk,
             gtk_index: 1,
             igtk,
             igtk_index: 4,
+            bigtk,
+            bigtk_index: 6,
         }
     }
 
@@ -77,6 +81,7 @@ impl GroupKeys {
         let mut next = Self::new(security);
         next.gtk_index = if self.gtk_index == 1 { 2 } else { 1 };
         next.igtk_index = if self.igtk_index == 4 { 5 } else { 4 };
+        next.bigtk_index = if self.bigtk_index == 6 { 7 } else { 6 };
         next
     }
 }
@@ -97,15 +102,18 @@ pub(crate) struct PskAuth {
     pub(crate) rsnxe: Vec<u8>,
     pub(crate) ft_pmk_r1: Option<PmkR1>,
     pub(crate) pairwise_key_len: u16,
+    /// Whether the peer negotiated management frame protection.
+    pub(crate) ocv: bool,
+    /// Our OCI, when OCV is active for this station.
+    pub(crate) oci: Option<Ieee80211Oci>,
+    /// BSS frequency used to validate the peer's OCI.
+    pub(crate) freq_mhz: u32,
+    /// Whether this BSS enables beacon protection.
+    pub(crate) beacon_prot: bool,
 }
 
 fn cipher_key_len(cipher: Cipher) -> u16 {
-    match cipher {
-        Cipher::Ccmp128 => 16,
-        Cipher::Tkip => 32,
-        Cipher::BipCmac128 => 16,
-        Cipher::BipGmac256 => 32,
-    }
+    cipher.key_len()
 }
 
 /// Derive the WPA2-PSK PMK from the configured passphrase, or decode
@@ -254,6 +262,10 @@ impl PskAuth {
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
+            ocv: false,
+            oci: None,
+            freq_mhz: 0,
+            beacon_prot: security.beacon_prot,
         })
     }
 
@@ -282,7 +294,34 @@ impl PskAuth {
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
+            ocv: false,
+            oci: None,
+            freq_mhz: 0,
+            beacon_prot: security.beacon_prot,
         }
+    }
+
+    /// Apply the peer's negotiated PMF/OCV capabilities to this
+    /// station. `oci` is `Some` only when the peer advertised OCVC.
+    pub(crate) fn configure_peer(
+        &mut self,
+        peer_mfp: bool,
+        peer_ocv: bool,
+        freq_mhz: u32,
+    ) {
+        self.mfp = peer_mfp;
+        self.freq_mhz = freq_mhz;
+        let oci = peer_ocv
+            .then(|| Ieee80211Oci::from_freq(freq_mhz))
+            .flatten();
+        if peer_ocv && oci.is_none() {
+            log::warn!(
+                "OCV: cannot map BSS frequency {freq_mhz} MHz to an OCI; \
+                 proceeding without OCV"
+            );
+        }
+        self.ocv = oci.is_some();
+        self.oci = oci;
     }
 
     pub(crate) fn from_pmk(
@@ -310,6 +349,10 @@ impl PskAuth {
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: None,
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
+            ocv: false,
+            oci: None,
+            freq_mhz: 0,
+            beacon_prot: security.beacon_prot,
         })
     }
 
@@ -338,6 +381,10 @@ impl PskAuth {
             rsnxe: super::ies::rsnxe(bss),
             ft_pmk_r1: Some(pmk_r1),
             pairwise_key_len: cipher_key_len(security.pairwise_cipher),
+            ocv: false,
+            oci: None,
+            freq_mhz: 0,
+            beacon_prot: security.beacon_prot,
         }
     }
 }
@@ -400,14 +447,14 @@ impl StaHandshake {
         self.ptk.as_ref().map(|ptk| &ptk[..KCK_LEN])
     }
 
-    pub(crate) fn tk(&self) -> Option<[u8; TK_LEN]> {
-        let ptk = self.ptk.as_ref()?;
-        let mut tk = [0u8; TK_LEN];
-        tk.copy_from_slice(&ptk[KCK_LEN + KEK_LEN..]);
-        Some(tk)
+    pub(crate) fn tk(&self) -> Option<Vec<u8>> {
+        self.ptk
+            .as_ref()
+            .map(|ptk| ptk[KCK_LEN + KEK_LEN..].to_vec())
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn derive_ptk(
     pmk: &[u8; 32],
     ft_pmk_r1: Option<&PmkR1>,
@@ -416,9 +463,27 @@ pub(crate) fn derive_ptk(
     anonce: &[u8; 32],
     snonce: &[u8; 32],
     mic_alg: MicAlg,
+    tk_len: usize,
 ) -> Vec<u8> {
     if let Some(pmk_r1) = ft_pmk_r1 {
-        return derive_ft_ptk(pmk_r1, snonce, anonce, bssid, sta).to_vec();
+        let mut ptk =
+            derive_ft_ptk(pmk_r1, snonce, anonce, bssid, sta).to_vec();
+        if tk_len > 16 {
+            // FT-PTK is derived with the same KDF; extend it for 256-bit
+            // pairwise ciphers instead of truncating a 48-octet key.
+            let (mac1, mac2) = if bssid < sta {
+                (bssid, sta)
+            } else {
+                (sta, bssid)
+            };
+            let mut context = Vec::with_capacity(76);
+            context.extend_from_slice(&mac1);
+            context.extend_from_slice(&mac2);
+            context.extend_from_slice(snonce);
+            context.extend_from_slice(anonce);
+            ptk = kdf::kdf(&pmk_r1.key, "FT-PTK", &context, 16 + 16 + tk_len);
+        }
+        return ptk;
     }
     let (mac1, mac2) = if bssid < sta {
         (bssid, sta)
@@ -436,10 +501,15 @@ pub(crate) fn derive_ptk(
     context.extend_from_slice(&nonce1);
     context.extend_from_slice(&nonce2);
     match mic_alg {
-        MicAlg::HmacSha1 => {
-            kdf::prf_sha1(pmk, "Pairwise key expansion", &context, PTK_LEN)
+        MicAlg::HmacSha1 => kdf::prf_sha1(
+            pmk,
+            "Pairwise key expansion",
+            &context,
+            16 + 16 + tk_len,
+        ),
+        _ => {
+            kdf::kdf(pmk, "Pairwise key expansion", &context, 16 + 16 + tk_len)
         }
-        _ => kdf::kdf(pmk, "Pairwise key expansion", &context, PTK_LEN),
     }
 }
 
@@ -484,6 +554,17 @@ fn igtk_kde(igtk: &[u8], index: u8) -> Vec<u8> {
     out
 }
 
+fn bigtk_kde(bigtk: &[u8], index: u8) -> Vec<u8> {
+    let mut data = Vec::with_capacity(8 + bigtk.len());
+    data.push(index);
+    data.push(0);
+    data.extend_from_slice(&[0u8; 6]); // BIPN
+    data.extend_from_slice(bigtk);
+    let mut out = Vec::new();
+    add_kde(&mut out, KDE_OUI_IEEE, KDE_TYPE_BIGTK, &data);
+    out
+}
+
 fn key_id_kde(key_id: u8) -> Vec<u8> {
     let mut out = Vec::new();
     add_kde(&mut out, KDE_OUI_IEEE, KDE_TYPE_KEY_ID, &[key_id, 0]);
@@ -525,12 +606,23 @@ fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
             &auth.group.igtk,
             auth.group.igtk_index,
         ));
+        if auth.beacon_prot {
+            plain.extend_from_slice(&bigtk_kde(
+                &auth.group.bigtk,
+                auth.group.bigtk_index,
+            ));
+        }
     }
     if let Some(bitmap) = auth.transition_disable {
         plain.extend_from_slice(&transition_disable_kde(bitmap));
     }
     if auth.extended_key_id {
         plain.extend_from_slice(&key_id_kde(0));
+    }
+    if auth.ocv
+        && let Some(oci) = auth.oci
+    {
+        plain.extend_from_slice(&wl_nl80211::build_oci_kde(oci));
     }
     pad_key_data(plain)
 }
@@ -542,6 +634,17 @@ fn group_key_data(auth: &PskAuth) -> Vec<u8> {
             &auth.group.igtk,
             auth.group.igtk_index,
         ));
+        if auth.beacon_prot {
+            plain.extend_from_slice(&bigtk_kde(
+                &auth.group.bigtk,
+                auth.group.bigtk_index,
+            ));
+        }
+    }
+    if auth.ocv
+        && let Some(oci) = auth.oci
+    {
+        plain.extend_from_slice(&wl_nl80211::build_oci_kde(oci));
     }
     pad_key_data(plain)
 }
@@ -613,6 +716,9 @@ pub(crate) fn process_group_msg2(
             ),
         ));
     }
+    if auth.ocv {
+        verify_oci(&frame.key_data, auth.freq_mhz)?;
+    }
     let (kck, _) = ptk_parts(ptk)?;
     let expected = compute_mic(
         auth.mic_alg,
@@ -674,6 +780,7 @@ pub(crate) fn process_msg2(
         &state.anonce,
         &frame.key_nonce,
         auth.mic_alg,
+        auth.pairwise_key_len as usize,
     );
     let (kck, kek) = ptk_parts(&ptk)?;
     let expected = compute_mic(
@@ -689,6 +796,9 @@ pub(crate) fn process_msg2(
     }
     if duplicate {
         return Ok(state.msg3.clone().expect("checked above"));
+    }
+    if auth.ocv {
+        verify_oci(&frame.key_data, auth.freq_mhz)?;
     }
 
     state.snonce = Some(frame.key_nonce);

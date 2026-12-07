@@ -15,14 +15,16 @@ use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
     BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
-    NL80211_ATTR_AP_ISOLATE, NeighborBand, SaeSession, Station, akm_suite,
-    ap_isolate_attr, assoc_response_replay, bind_control_socket,
-    build_eap_config, channel_number, deleted_station_attrs, ft_assoc_ies,
-    handle_control_client, inactivity_timeout, neighbor_operating_class,
-    neighbor_phy_type, nl80211_hidden_ssid_mode, ok, remember_sae_commit,
-    run_control_server, sae_commit_body, sae_commit_replay,
-    sae_h2e_token_matches, should_answer_probe, start_ap_security_attrs,
-    start_bss, station_blocks_group_rekey, station_inactive_time, stop_bss,
+    NL80211_ATTR_AP_ISOLATE, NeighborBand, SaeSession, Station,
+    WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION, akm_suite, ap_isolate_attr,
+    assoc_response_replay, bind_control_socket, build_eap_config,
+    channel_number, deleted_station_attrs, ft_assoc_ies, handle_control_client,
+    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
+    nl80211_hidden_ssid_mode, ok, remember_sae_commit, run_control_server,
+    sae_commit_body, sae_commit_replay, sae_h2e_token_matches,
+    should_answer_probe, start_ap_security_attrs, start_bss,
+    station_blocks_group_rekey, station_inactive_time, stop_bss,
+    validate_peer_security,
 };
 use crate::{
     config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
@@ -536,6 +538,8 @@ fn group_rekey_waits_for_station_key_handshakes() {
             }),
             last_assoc_request: Vec::new(),
             last_assoc_response: Vec::new(),
+            peer_mfp: false,
+            peer_ocv: false,
         }
     };
 
@@ -702,6 +706,8 @@ fn test_station(aid: u16) -> Station {
         group_rekey: None,
         last_assoc_request: Vec::new(),
         last_assoc_response: Vec::new(),
+        peer_mfp: false,
+        peer_ocv: false,
     }
 }
 
@@ -931,11 +937,12 @@ fn sae_anti_clogging_tokens_are_checked_without_crypto() {
     hnp.extend_from_slice(&[0xbb; 64]);
     hnp.extend_from_slice(&[0xcc, 0xdd]);
     let (scalar, element, elements) =
-        sae_commit_body(&hnp, false, true, &token).expect("valid HnP token");
+        sae_commit_body(&hnp, 32, 64, false, true, &token)
+            .expect("valid HnP token");
     assert_eq!(scalar, &[0xaa; 32]);
     assert_eq!(element, &[0xbb; 64]);
     assert_eq!(elements, &[0xcc, 0xdd]);
-    assert!(sae_commit_body(&hnp, false, true, &[0; 4]).is_none());
+    assert!(sae_commit_body(&hnp, 32, 64, false, true, &[0; 4]).is_none());
 
     let mut h2e = Vec::new();
     h2e.extend_from_slice(&19u16.to_le_bytes());
@@ -945,15 +952,15 @@ fn sae_anti_clogging_tokens_are_checked_without_crypto() {
     h2e.push(1 + token.len() as u8);
     h2e.push(93);
     h2e.extend_from_slice(&token);
-    let (_, _, elements) =
-        sae_commit_body(&h2e, true, true, &token).expect("valid H2E token");
+    let (_, _, elements) = sae_commit_body(&h2e, 32, 64, true, true, &token)
+        .expect("valid H2E token");
     assert!(sae_h2e_token_matches(elements, &token));
     assert!(!sae_h2e_token_matches(elements, &[0; 4]));
-    assert!(sae_commit_body(&h2e, true, true, &[0; 4]).is_none());
+    assert!(sae_commit_body(&h2e, 32, 64, true, true, &[0; 4]).is_none());
 
     let mut missing = h2e.clone();
     missing.truncate(98);
-    assert!(sae_commit_body(&missing, true, true, &token).is_none());
+    assert!(sae_commit_body(&missing, 32, 64, true, true, &token).is_none());
 }
 
 #[tokio::test]
@@ -976,4 +983,46 @@ async fn bss_create_delete_soak_clears_per_cycle_station_state() {
     assert_eq!(io.starts.len(), CYCLES);
     assert_eq!(io.stops.len(), CYCLES);
     assert!(io.starts.iter().all(|(_, attrs)| *attrs > 0));
+}
+
+#[test]
+fn pmf_required_rejects_station_rsne_without_mfpc() {
+    let mut bss = test_bss("pmf-required", "wlan0", 7);
+    bss.config.security.mode = SecurityMode::Wpa2Psk;
+    bss.config.security.passphrase = Some("12345678".to_string());
+    bss.config.security.pmf = crate::config::Pmf::Required;
+
+    let mut client = crate::config::BssConfig::new("pmf-required");
+    client.security.mode = SecurityMode::Wpa2Psk;
+    client.security.passphrase = Some("12345678".to_string());
+    client.security.pmf = crate::config::Pmf::Disabled;
+    let rsne = ies::rsne(&client).expect("RSNE");
+    assert_eq!(
+        validate_peer_security(&bss, &rsne).unwrap_err(),
+        WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION
+    );
+
+    bss.config.security.pmf = crate::config::Pmf::Optional;
+    let peer = validate_peer_security(&bss, &rsne).unwrap();
+    assert!(!peer.mfp, "PMF is only used when the client selects it");
+}
+
+#[test]
+fn ocv_rejects_ocvc_without_management_frame_protection() {
+    let mut bss = test_bss("ocv", "wlan0", 7);
+    bss.config.security.mode = SecurityMode::Wpa2Psk;
+    bss.config.security.passphrase = Some("12345678".to_string());
+    bss.config.security.pmf = crate::config::Pmf::Required;
+    bss.config.security.ocv = true;
+
+    let mut client = crate::config::BssConfig::new("ocv");
+    client.security.mode = SecurityMode::Wpa2Psk;
+    client.security.passphrase = Some("12345678".to_string());
+    client.security.pmf = crate::config::Pmf::Disabled;
+    let mut rsne = ies::rsne(&client).expect("RSNE");
+    wl_nl80211::rsne_set_ocvc(&mut rsne, true);
+    assert_eq!(
+        validate_peer_security(&bss, &rsne).unwrap_err(),
+        WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION
+    );
 }

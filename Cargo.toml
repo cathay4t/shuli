@@ -47,6 +47,8 @@ wl-nl80211 = "1.0.0-rc1"
 netlink-packet-xfrm = { git = "https://github.com/rust-netlink/netlink-packet-xfrm.git" }
 mozim = { version = "0.3.2", default-features = false, features = ["netlink"] }
 p256 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }
+p384 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }
+p521 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 sha2 = "0.11"
 sha1 = "0.11"
@@ -57,6 +59,10 @@ cmac = "0.8"
 aes = "0.9"
 aes-kw = "0.3"
 cbc = "0.2"
+md-5 = "0.11"
+md4 = "0.11"
+des = "0.9"
+cipher = "0.5"
 subtle = "2"
 crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
 ring = "0.17"

@@ -571,6 +571,7 @@ fn station_config(interface: &str, station: &Value) -> WifiConfig {
     network.hidden = protocol::field_bool(station, "hidden");
     network.roaming = false;
     network.ext_key_id = protocol::field_bool(station, "ext_key_id");
+    network.ocv = protocol::field_bool(station, "ocv");
     network.sae_pwe = match protocol::field_str(station, "sae_pwe") {
         Some("h2e") => StaSaePwe::H2E,
         Some("hnp") => StaSaePwe::HnP,
@@ -578,6 +579,9 @@ fn station_config(interface: &str, station: &Value) -> WifiConfig {
     };
     network.sae_password_id =
         protocol::field_str(station, "sae_password_id").map(str::to_string);
+    if let Some(group) = protocol::field_u64(station, "sae_group") {
+        network.sae_group = group as u16;
+    }
     if let Some(eap) = protocol::field_value(station, "eap") {
         let mut config = EapConfig::default();
         config.identity = protocol::field_str(eap, "identity")

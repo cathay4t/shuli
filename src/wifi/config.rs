@@ -363,6 +363,9 @@ pub struct NetworkConfig {
     /// the SAE commit, and never falls back to hunting-and-pecking
     /// (password identifiers are H2E-only).
     pub sae_password_id: Option<String>,
+    /// SAE finite-cyclic group selected for the commit. Supported groups
+    /// are 19 (P-256), 20 (P-384) and 21 (P-521); defaults to group 19.
+    pub sae_group: u16,
     /// Operating Channel Validation (OCV): when `true`,
     /// the STA advertises the OCVC RSN capability, sends its OCI in
     /// 4-way Message 2, and verifies the AP's OCI in Message 3 and
@@ -391,6 +394,7 @@ impl NetworkConfig {
             eap: None,
             sae_pwe: SaePwe::Auto,
             sae_password_id: None,
+            sae_group: 19,
             ocv: false,
             ext_key_id: false,
         }
@@ -454,6 +458,13 @@ impl NetworkConfig {
     /// Set the optional SAE password identifier (WPA3-Personal).
     pub fn set_sae_password_id(&mut self, id: Option<&str>) -> &mut Self {
         self.sae_password_id = id.map(str::to_string);
+        self
+    }
+
+    /// Select the SAE finite-cyclic group (19 = P-256, 20 = P-384,
+    /// 21 = P-521).
+    pub fn set_sae_group(&mut self, group: u16) -> &mut Self {
+        self.sae_group = group;
         self
     }
 

@@ -20,8 +20,12 @@ pub const CODE_FAILURE: u8 = 4;
 pub const TYPE_IDENTITY: u8 = 1;
 pub const TYPE_NOTIFICATION: u8 = 2;
 pub const TYPE_NAK: u8 = 3;
+/// EAP-MD5 (RFC 3748 §5.4).
+pub const TYPE_MD5: u8 = 4;
 /// EAP-TLS (RFC 5216) / EAP-TLS 1.3 (RFC 9190).
 pub const TYPE_TLS: u8 = 13;
+/// EAP-MSCHAPv2 (draft-kamath-pppext-eap-mschapv2 / RFC 2759).
+pub const TYPE_MSCHAPV2: u8 = 26;
 
 /// Minimum EAP packet size: code(1) + identifier(1) + length(2).
 pub const EAP_HDR_LEN: usize = 4;

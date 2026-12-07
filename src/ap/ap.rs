@@ -15,7 +15,12 @@ use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use shuli_core::{
     ErrorKind, WifiError,
     eap::EapPacket,
-    eap_server::{EapServer, EapServerAction, parse_eap_users},
+    eap_md5_server::EapMd5ServerConfig,
+    eap_mschapv2_server::EapMschapv2ServerConfig,
+    eap_server::{
+        EapServer, EapServerAction, EapServerMethod, parse_eap_credentials,
+        parse_eap_users,
+    },
     eap_tls_server::EapTlsServerConfig,
     eapol::EapolEapFrame,
     wifi_crypto::{
@@ -24,7 +29,7 @@ use shuli_core::{
         },
         handshake4::{MicAlg, aes_key_wrap},
         owe::{OweAuth, find_owe_dh_element},
-        sae::SaeAuth,
+        sae::{SaeAuth, sae_group_lengths},
     },
 };
 use tokio::{
@@ -43,8 +48,8 @@ use wl_nl80211::{
 use crate::{
     acl,
     config::{
-        ApConfig, BssConfig, IgnoreBroadcastSsid, RadioConfig, SecurityConfig,
-        SecurityMode,
+        ApConfig, BssConfig, EapMethod, IgnoreBroadcastSsid, Pmf, RadioConfig,
+        SecurityConfig, SecurityMode,
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, EapolPacketType, RawEapol},
@@ -82,6 +87,32 @@ const WLAN_STATUS_ASSOC_DENIED_NO_HT: u16 = 27;
 const WLAN_STATUS_ASSOC_DENIED_NO_VHT: u16 = 104;
 const WLAN_STATUS_ASSOC_DENIED_NO_HE: u16 = 124;
 const WLAN_STATUS_ASSOC_DENIED_NO_EHT: u16 = 135;
+const WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION: u16 = 31;
+
+/// Runtime EAP authenticator selected by the BSS configuration.
+enum BssEapConfig {
+    Tls(EapTlsServerConfig),
+    Mschapv2(EapMschapv2ServerConfig),
+    Md5(EapMd5ServerConfig),
+}
+
+impl BssEapConfig {
+    fn new_method(&self) -> Result<Box<dyn EapServerMethod>, WifiError> {
+        match self {
+            Self::Tls(config) => Ok(Box::new(config.new_method()?)),
+            Self::Mschapv2(config) => Ok(Box::new(config.new_method())),
+            Self::Md5(config) => Ok(Box::new(config.new_method())),
+        }
+    }
+
+    fn identities(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Tls(config) => config.users(),
+            Self::Mschapv2(config) => Some(config.identities()),
+            Self::Md5(config) => Some(config.identities()),
+        }
+    }
+}
 
 struct RadioRuntime {
     wiphy: u32,
@@ -117,6 +148,9 @@ struct Station {
     /// the same request must not replace an in-progress EAP/4-way handshake.
     last_assoc_request: Vec<u8>,
     last_assoc_response: Vec<u8>,
+    /// PMF/OCV capabilities negotiated by the station's association RSNE.
+    peer_mfp: bool,
+    peer_ocv: bool,
 }
 
 struct PtkRekeyPending {
@@ -224,7 +258,7 @@ struct BssRuntime {
     acl: acl::MacAcl,
     psk_auth: Option<wpa::PskAuth>,
     psk_file: Option<wpa::PskFile>,
-    eap_config: Option<EapTlsServerConfig>,
+    eap_config: Option<BssEapConfig>,
     eapol: Option<RawEapol>,
 }
 
@@ -1912,7 +1946,7 @@ impl ApDaemon {
             );
             return self.send_auth_response(index, sta, 1, 1, &[]).await;
         }
-        if payload.len() < 98 {
+        if payload.len() < 2 {
             log::warn!(
                 "SAE commit from {} too short: {} bytes",
                 format_mac(sta),
@@ -1929,6 +1963,21 @@ impl ApDaemon {
                 security.sae_groups
             );
             return self.send_auth_response(index, sta, 1, 77, &[]).await;
+        }
+        let Some((scalar_len, elem_len)) = sae_group_lengths(group) else {
+            log::warn!(
+                "SAE commit from {} selects unsupported group {group}",
+                format_mac(sta)
+            );
+            return self.send_auth_response(index, sta, 1, 77, &[]).await;
+        };
+        if payload.len() < 2 + scalar_len + elem_len {
+            log::warn!(
+                "SAE commit from {} in group {group} too short: {} bytes",
+                format_mac(sta),
+                payload.len()
+            );
+            return self.send_auth_response(index, sta, 1, 1, &[]).await;
         }
         let mut session =
             self.bss[index]
@@ -1950,7 +1999,7 @@ impl ApDaemon {
         }
         let challenge_required = security.anti_clogging_threshold == Some(0);
         if challenge_required && !session.challenged {
-            let reply = build_sae_challenge(&mut session, h2e);
+            let reply = build_sae_challenge(&mut session, h2e, group);
             remember_sae_commit(&mut session, payload, 76, &reply);
             self.bss[index].sae_sessions.insert(sta, session);
             return self.send_auth_response(index, sta, 1, 76, &reply).await;
@@ -1959,10 +2008,15 @@ impl ApDaemon {
         // an extended element after the commit-element for H2E. A new
         // commit that does not echo our token (or a stale one) restarts
         // the challenge instead of being parsed with the wrong offsets.
-        let Some((peer_scalar, peer_elem, elements)) =
-            sae_commit_body(payload, h2e, session.challenged, &session.token)
-        else {
-            let reply = build_sae_challenge(&mut session, h2e);
+        let Some((peer_scalar, peer_elem, elements)) = sae_commit_body(
+            payload,
+            scalar_len,
+            elem_len,
+            h2e,
+            session.challenged,
+            &session.token,
+        ) else {
+            let reply = build_sae_challenge(&mut session, h2e, group);
             remember_sae_commit(&mut session, payload, 76, &reply);
             self.bss[index].sae_sessions.insert(sta, session);
             return self.send_auth_response(index, sta, 1, 76, &reply).await;
@@ -1972,7 +2026,8 @@ impl ApDaemon {
             .clone()
             .or_else(|| security.passphrase.clone())
             .unwrap_or_default();
-        let mut auth = SaeAuth::new_with_password_id(
+        let mut auth = SaeAuth::new_with_group(
+            group,
             &password,
             &self.bss[index].config.ssid,
             sta,
@@ -1995,7 +2050,7 @@ impl ApDaemon {
         session.pmkid = pmkid;
         session.h2e = h2e;
         let mut reply = Vec::new();
-        reply.extend_from_slice(&19u16.to_le_bytes());
+        reply.extend_from_slice(&group.to_le_bytes());
         reply.extend_from_slice(&scalar);
         reply.extend_from_slice(&elem);
         if let Some(id) = &security.sae_password_id {
@@ -2176,6 +2231,30 @@ impl ApDaemon {
             return Ok(());
         }
         let aid = self.bss[index].aid();
+        let peer = match validate_peer_security(&self.bss[index], assoc_ies) {
+            Ok(peer) => peer,
+            Err(status) => {
+                log::warn!(
+                    "{}: rejecting association from {}: security policy \
+                     violation (status={status})",
+                    self.bss[index].iface,
+                    format_mac(sta)
+                );
+                let bss = &self.bss[index];
+                send_assoc_response(
+                    &mut self.handle,
+                    bss,
+                    sta,
+                    resp_subtype,
+                    capability,
+                    aid,
+                    status,
+                    &[],
+                )
+                .await?;
+                return Ok(());
+            }
+        };
         // A new (re)association supersedes any SA Query in flight.
         self.bss[index].sa_queries.remove(sta);
         if reassoc
@@ -2190,6 +2269,7 @@ impl ApDaemon {
                     aid,
                     assoc_ies,
                     session,
+                    peer,
                 )
                 .await;
         }
@@ -2456,10 +2536,8 @@ impl ApDaemon {
             };
             match eap_config.new_method() {
                 Ok(method) => {
-                    eap_server = Some(EapServer::new(
-                        Box::new(method),
-                        eap_config.users(),
-                    ));
+                    eap_server =
+                        Some(EapServer::new(method, eap_config.identities()));
                 }
                 Err(e) => {
                     log::warn!(
@@ -2503,6 +2581,13 @@ impl ApDaemon {
             .await?;
             return Ok(());
         }
+        if let Some(auth) = psk_auth.as_mut() {
+            auth.configure_peer(
+                peer.mfp,
+                self.bss[index].config.security.ocv && peer.ocv,
+                self.bss[index].freq,
+            );
+        }
         // The RSNE belongs after rates and RM capabilities in every secured
         // BSS. The FT branch already built the RSNE/MDIE/FTIE sequence;
         // OWE's DH element follows the RSNE.
@@ -2520,15 +2605,7 @@ impl ApDaemon {
         let if_index = self.bss[index].if_index;
         let bssid = self.bss[index].bssid;
         let freq = self.bss[index].freq;
-        let eap_mfp = match self.bss[index].config.security.mode {
-            SecurityMode::Wpa3Eap => true,
-            SecurityMode::Wpa2Eap => {
-                self.bss[index].config.security.pmf
-                    != crate::config::Pmf::Disabled
-            }
-            _ => false,
-        };
-        let mfp = psk_auth.as_ref().is_some_and(|auth| auth.mfp) || eap_mfp;
+        let mfp = peer.mfp;
         let authorized = open;
         if let Err(e) = nl::add_station(
             &mut self.handle,
@@ -2600,6 +2677,8 @@ impl ApDaemon {
                 group_rekey: None,
                 last_assoc_request: raw.to_vec(),
                 last_assoc_response: frame,
+                peer_mfp: peer.mfp,
+                peer_ocv: peer.ocv,
             },
         );
         let identity = self.bss[index]
@@ -2632,6 +2711,7 @@ impl ApDaemon {
         aid: u16,
         assoc_ies: &[u8],
         session: FtSession,
+        peer: mlme::PeerSecurity,
     ) -> Result<(), WifiError> {
         let previous_replay = self
             .bss
@@ -2728,6 +2808,11 @@ impl ApDaemon {
         .into() else {
             unreachable!()
         };
+        auth.configure_peer(
+            peer.mfp,
+            self.bss[index].config.security.ocv && peer.ocv,
+            self.bss[index].freq,
+        );
         let kek: [u8; 16] = ptk[16..32].try_into().unwrap();
         let mut key_subelems = Vec::new();
         let wrapped_gtk =
@@ -2752,6 +2837,26 @@ impl ApDaemon {
             sub.extend_from_slice(&igtk);
             sub
         });
+        if self.bss[index].config.security.beacon_prot {
+            let wrapped_bigtk =
+                aes_key_wrap(&kek, &auth.group.bigtk).unwrap_or_default();
+            let mut bigtk = vec![auth.group.bigtk_index, 0];
+            bigtk.extend_from_slice(&[0u8; 6]);
+            bigtk.push(auth.group.bigtk.len() as u8);
+            bigtk.extend_from_slice(&wrapped_bigtk);
+            key_subelems.push({
+                let mut sub = vec![6, bigtk.len() as u8];
+                sub.extend_from_slice(&bigtk);
+                sub
+            });
+        }
+        if let Some(oci) = auth.oci.filter(|_| auth.ocv) {
+            key_subelems.push({
+                let mut sub = vec![5, 3];
+                sub.extend_from_slice(&oci.to_bytes());
+                sub
+            });
+        }
         let mut resp_rsne = ies::rsne_with_pmkid(
             &self.bss[index].config,
             Some(session.pmk_r1.name),
@@ -2798,27 +2903,46 @@ impl ApDaemon {
             &station_phy,
         )
         .await?;
-        nl::install_ptk(&mut self.handle, if_index, sta, &ptk[32..48]).await?;
+        let pairwise_cipher =
+            cipher_suite(self.bss[index].config.security.pairwise_cipher);
+        let group_cipher =
+            cipher_suite(self.bss[index].config.security.group_cipher);
+        nl::install_ptk(
+            &mut self.handle,
+            if_index,
+            sta,
+            &ptk[32..],
+            pairwise_cipher,
+        )
+        .await?;
         nl::install_gtk(
             &mut self.handle,
             if_index,
             &auth.group.gtk,
             auth.group.gtk_index,
+            group_cipher,
         )
         .await?;
+        let mgmt_cipher =
+            cipher_suite(self.bss[index].config.security.group_mgmt_cipher);
         nl::install_igtk(
             &mut self.handle,
             if_index,
             &auth.group.igtk,
             auth.group.igtk_index,
-            match self.bss[index].config.security.group_mgmt_cipher {
-                crate::config::Cipher::BipGmac256 => {
-                    wl_nl80211::Ieee80211CipherSuite::BipGmac256
-                }
-                _ => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
-            },
+            mgmt_cipher,
         )
         .await?;
+        if self.bss[index].config.security.beacon_prot {
+            nl::install_bigtk(
+                &mut self.handle,
+                if_index,
+                &auth.group.bigtk,
+                auth.group.bigtk_index,
+                mgmt_cipher,
+            )
+            .await?;
+        }
         let body = ies::assoc_resp_body(
             ies::capability_info(
                 &self.bss[index].config.security,
@@ -2845,6 +2969,8 @@ impl ApDaemon {
                 group_rekey: None,
                 last_assoc_request: Vec::new(),
                 last_assoc_response: Vec::new(),
+                peer_mfp: peer.mfp,
+                peer_ocv: peer.ocv,
             },
         );
         self.schedule_ptk_rekey(index, sta);
@@ -2974,36 +3100,49 @@ impl ApDaemon {
             if !keys_installed {
                 if let Some(tk) = tk {
                     if !rekeying {
-                        nl::install_ptk(&mut self.handle, if_index, sta, &tk)
-                            .await?;
+                        nl::install_ptk(
+                            &mut self.handle,
+                            if_index,
+                            sta,
+                            &tk,
+                            cipher_suite(
+                                self.bss[index].config.security.pairwise_cipher,
+                            ),
+                        )
+                        .await?;
                     }
                     nl::install_gtk(
                         &mut self.handle,
                         if_index,
                         &auth.group.gtk,
                         auth.group.gtk_index,
+                        cipher_suite(
+                            self.bss[index].config.security.group_cipher,
+                        ),
                     )
                     .await?;
                     if auth.mfp {
+                        let mgmt_cipher = cipher_suite(
+                            self.bss[index].config.security.group_mgmt_cipher,
+                        );
                         nl::install_igtk(
                             &mut self.handle,
                             if_index,
                             &auth.group.igtk,
                             auth.group.igtk_index,
-                            match self.bss[index]
-                                .config
-                                .security
-                                .group_mgmt_cipher
-                            {
-                                crate::config::Cipher::BipGmac256 => {
-                                    wl_nl80211::Ieee80211CipherSuite::BipGmac256
-                                }
-                                _ => {
-                                    wl_nl80211::Ieee80211CipherSuite::BipCmac128
-                                }
-                            },
+                            mgmt_cipher,
                         )
                         .await?;
+                        if self.bss[index].config.security.beacon_prot {
+                            nl::install_bigtk(
+                                &mut self.handle,
+                                if_index,
+                                &auth.group.bigtk,
+                                auth.group.bigtk_index,
+                                mgmt_cipher,
+                            )
+                            .await?;
+                        }
                     }
                 }
                 if let Some(station) = self.bss[index].stations.get_mut(&sta)
@@ -3060,8 +3199,16 @@ impl ApDaemon {
             if authorized {
                 let mode = self.bss[index].config.security.mode;
                 if rekeyed && let Some(tk) = tk {
-                    nl::install_ptk(&mut self.handle, if_index, sta, &tk)
-                        .await?;
+                    nl::install_ptk(
+                        &mut self.handle,
+                        if_index,
+                        sta,
+                        &tk,
+                        cipher_suite(
+                            self.bss[index].config.security.pairwise_cipher,
+                        ),
+                    )
+                    .await?;
                     if let Some(station) =
                         self.bss[index].stations.get_mut(&sta)
                         && let Some(state) = station.wpa.as_mut()
@@ -3229,13 +3376,23 @@ impl ApDaemon {
                 };
                 let mut pmk = [0u8; 32];
                 pmk.copy_from_slice(&msk[..32]);
-                let auth = wpa::PskAuth::from_parts(
+                let (peer_mfp, peer_ocv) = self.bss[index]
+                    .stations
+                    .get(&sta)
+                    .map(|station| (station.peer_mfp, station.peer_ocv))
+                    .unwrap_or((mfp, false));
+                let mut auth = wpa::PskAuth::from_parts(
                     &self.bss[index].config,
                     pmk,
                     mic_alg,
                     desc_version,
-                    mfp,
+                    peer_mfp,
                     &self.bss[index].group,
+                );
+                auth.configure_peer(
+                    peer_mfp,
+                    self.bss[index].config.security.ocv && peer_ocv,
+                    self.bss[index].freq,
                 );
                 let bssid = self.bss[index].bssid;
                 let handshake = wpa::StaHandshake::new(&auth, bssid, sta)?;
@@ -3434,27 +3591,39 @@ impl ApDaemon {
         let security = self.bss[index].config.security.clone();
         let next = self.bss[index].group.rotate(&security);
         let if_index = self.bss[index].if_index;
-        nl::install_gtk(&mut self.handle, if_index, &next.gtk, next.gtk_index)
-            .await?;
+        nl::install_gtk(
+            &mut self.handle,
+            if_index,
+            &next.gtk,
+            next.gtk_index,
+            cipher_suite(security.group_cipher),
+        )
+        .await?;
         let mfp = security.pmf == crate::config::Pmf::Required
             || self.bss[index]
                 .stations
                 .values()
                 .any(|station| station.auth.as_ref().is_some_and(|a| a.mfp));
         if mfp {
+            let mgmt_cipher = cipher_suite(security.group_mgmt_cipher);
             nl::install_igtk(
                 &mut self.handle,
                 if_index,
                 &next.igtk,
                 next.igtk_index,
-                match security.group_mgmt_cipher {
-                    crate::config::Cipher::BipGmac256 => {
-                        wl_nl80211::Ieee80211CipherSuite::BipGmac256
-                    }
-                    _ => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
-                },
+                mgmt_cipher,
             )
             .await?;
+            if security.beacon_prot {
+                nl::install_bigtk(
+                    &mut self.handle,
+                    if_index,
+                    &next.bigtk,
+                    next.bigtk_index,
+                    mgmt_cipher,
+                )
+                .await?;
+            }
         }
         self.bss[index].group = next.clone();
         self.bss[index].group_rekey_at = if security.mode == SecurityMode::Open
@@ -4006,11 +4175,15 @@ fn remember_sae_commit(
     session.commit_status = status;
 }
 
-fn build_sae_challenge(session: &mut SaeSession, h2e: bool) -> Vec<u8> {
+fn build_sae_challenge(
+    session: &mut SaeSession,
+    h2e: bool,
+    group: u16,
+) -> Vec<u8> {
     let mut token = vec![0u8; 16];
     getrandom::fill(&mut token).expect("RNG");
     let mut reply = Vec::new();
-    reply.extend_from_slice(&19u16.to_le_bytes());
+    reply.extend_from_slice(&group.to_le_bytes());
     if h2e {
         reply.push(255);
         reply.push((1 + token.len()) as u8);
@@ -4027,8 +4200,11 @@ fn build_sae_challenge(session: &mut SaeSession, h2e: bool) -> Vec<u8> {
 
 /// Split a SAE commit payload into (scalar, element, trailing elements),
 /// validating an anti-clogging token when the exchange was challenged.
+#[allow(clippy::too_many_arguments)]
 fn sae_commit_body<'a>(
     payload: &'a [u8],
+    scalar_len: usize,
+    element_len: usize,
     h2e: bool,
     challenged: bool,
     token: &[u8],
@@ -4038,10 +4214,10 @@ fn sae_commit_body<'a>(
     } else {
         2
     };
-    if payload.len() < offset + 96 {
+    if payload.len() < offset + scalar_len + element_len {
         return None;
     }
-    let elements = &payload[offset + 96..];
+    let elements = &payload[offset + scalar_len + element_len..];
     if challenged && h2e && !sae_h2e_token_matches(elements, token) {
         return None;
     }
@@ -4050,8 +4226,8 @@ fn sae_commit_body<'a>(
         return None;
     }
     Some((
-        &payload[offset..offset + 32],
-        &payload[offset + 32..offset + 96],
+        &payload[offset..offset + scalar_len],
+        &payload[offset + scalar_len..offset + scalar_len + element_len],
         elements,
     ))
 }
@@ -4162,7 +4338,7 @@ fn err(message: &str) -> ApControlResponse {
 
 fn build_eap_config(
     bss: &BssConfig,
-) -> Result<Option<EapTlsServerConfig>, WifiError> {
+) -> Result<Option<BssEapConfig>, WifiError> {
     if !matches!(
         bss.security.mode,
         SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
@@ -4175,26 +4351,81 @@ fn build_eap_config(
             format!("SSID {} uses an EAP AKM without an eap section", bss.ssid),
         ));
     };
-    let users = match &eap.users {
-        Some(path) => {
+    match eap.method {
+        EapMethod::Tls => {
+            let users = match &eap.users {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::InvalidConfig,
+                            format!("read EAP user file {path}: {e}"),
+                        )
+                    })?;
+                    Some(parse_eap_users(&text))
+                }
+                None => None,
+            };
+            let config = EapTlsServerConfig::from_files(
+                std::path::Path::new(&eap.ca_cert),
+                std::path::Path::new(&eap.server_cert),
+                std::path::Path::new(&eap.private_key),
+                users,
+            )?;
+            Ok(Some(BssEapConfig::Tls(config)))
+        }
+        EapMethod::Mschapv2 => {
+            let path = eap.users.as_deref().ok_or_else(|| {
+                WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("SSID {} EAP-MSCHAPv2 needs a user file", bss.ssid),
+                )
+            })?;
             let text = std::fs::read_to_string(path).map_err(|e| {
                 WifiError::new(
                     ErrorKind::InvalidConfig,
                     format!("read EAP user file {path}: {e}"),
                 )
             })?;
-            Some(parse_eap_users(&text))
+            let users = parse_eap_credentials(&text, "MSCHAPV2")?;
+            if users.is_empty() {
+                return Err(WifiError::new(
+                    ErrorKind::InvalidConfig,
+                    format!("EAP user file {path} has no MSCHAPV2 users"),
+                ));
+            }
+            let users = users.into_iter().filter_map(|user| {
+                user.password.map(|password| (user.identity, password))
+            });
+            Ok(Some(BssEapConfig::Mschapv2(
+                EapMschapv2ServerConfig::from_users(users),
+            )))
         }
-        None => None,
-    };
-    let config = EapTlsServerConfig::from_files(
-        std::path::Path::new(&eap.ca_cert),
-        std::path::Path::new(&eap.server_cert),
-        std::path::Path::new(&eap.private_key),
-        users,
-    )?;
-    Ok(Some(config))
+        EapMethod::Md5 => {
+            // MD5 has no keying material and is rejected during config
+            // validation for WPA AKMs.
+            let text = eap
+                .users
+                .as_deref()
+                .map(std::fs::read_to_string)
+                .transpose()
+                .map_err(|e| {
+                    WifiError::new(
+                        ErrorKind::InvalidConfig,
+                        format!("read EAP user file: {e}"),
+                    )
+                })?
+                .unwrap_or_default();
+            let users = parse_eap_credentials(&text, "MD5")?;
+            let users = users.into_iter().filter_map(|user| {
+                user.password.map(|password| (user.identity, password))
+            });
+            Ok(Some(BssEapConfig::Md5(EapMd5ServerConfig::from_users(
+                users,
+            ))))
+        }
+    }
 }
+
 // coverage: integration-only-start
 async fn prepare_bsses(
     handle: &mut Nl80211Handle,
@@ -4442,8 +4673,13 @@ async fn register_frames(
 fn cipher_suite(cipher: crate::config::Cipher) -> Ieee80211CipherSuite {
     match cipher {
         crate::config::Cipher::Ccmp128 => Ieee80211CipherSuite::Ccmp128,
+        crate::config::Cipher::Ccmp256 => Ieee80211CipherSuite::Ccmp256,
+        crate::config::Cipher::Gcmp128 => Ieee80211CipherSuite::Gcmp128,
+        crate::config::Cipher::Gcmp256 => Ieee80211CipherSuite::Gcmp256,
         crate::config::Cipher::Tkip => Ieee80211CipherSuite::Tkip,
         crate::config::Cipher::BipCmac128 => Ieee80211CipherSuite::BipCmac128,
+        crate::config::Cipher::BipCmac256 => Ieee80211CipherSuite::BipCmac256,
+        crate::config::Cipher::BipGmac128 => Ieee80211CipherSuite::BipGmac128,
         crate::config::Cipher::BipGmac256 => Ieee80211CipherSuite::BipGmac256,
     }
 }
@@ -4460,6 +4696,73 @@ fn akm_suite(mode: SecurityMode) -> Ieee80211AkmSuite {
         SecurityMode::FtPsk => Ieee80211AkmSuite::FtPsk,
         SecurityMode::FtSae => Ieee80211AkmSuite::FtSae,
     }
+}
+
+/// Validate the station's RSNE against the AP's security policy and
+/// return the negotiated PMF/OCV capabilities.
+fn validate_peer_security(
+    bss: &BssRuntime,
+    ies: &[u8],
+) -> Result<mlme::PeerSecurity, u16> {
+    let security = &bss.config.security;
+    if security.mode == SecurityMode::Open {
+        return Ok(mlme::PeerSecurity::default());
+    }
+    let Some(mut peer) = mlme::peer_security(ies) else {
+        return Err(1);
+    };
+    if !peer.akm_suites.contains(&akm_suite(security.mode))
+        || !peer
+            .pairwise_ciphers
+            .contains(&cipher_suite(security.pairwise_cipher))
+        || peer.group_cipher != Some(cipher_suite(security.group_cipher))
+    {
+        log::warn!(
+            "{}: station RSNE does not select the configured AKM or ciphers",
+            bss.iface
+        );
+        return Err(1);
+    }
+    let pmf_required = matches!(
+        security.mode,
+        SecurityMode::Sae
+            | SecurityMode::Owe
+            | SecurityMode::Wpa3Eap
+            | SecurityMode::FtSae
+    );
+    let pmf_enabled = security.pmf != Pmf::Disabled || pmf_required;
+    if (security.pmf == Pmf::Required || pmf_required) && !peer.mfp {
+        log::warn!(
+            "{}: association without management frame protection is not \
+             allowed",
+            bss.iface
+        );
+        return Err(WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION);
+    }
+    if pmf_enabled && peer.mfp {
+        if peer.group_mgmt_cipher
+            != Some(cipher_suite(security.group_mgmt_cipher))
+        {
+            log::warn!(
+                "{}: station selected an unsupported group management cipher",
+                bss.iface
+            );
+            return Err(WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION);
+        }
+        if security.pairwise_cipher == crate::config::Cipher::Tkip
+            || security.group_cipher == crate::config::Cipher::Tkip
+        {
+            return Err(WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION);
+        }
+    }
+    if security.ocv && peer.ocv && !peer.mfp {
+        return Err(WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION);
+    }
+    // A PMF-disabled BSS must not install management keys even when a
+    // station copied MFPC from another BSS (hostapd behaves the same).
+    peer.mfp &= pmf_enabled;
+    peer.ocv &= peer.mfp && security.ocv;
+    Ok(peer)
 }
 
 fn start_ap_security_attrs(security: &SecurityConfig) -> Vec<Nl80211Attr> {
@@ -4550,6 +4853,10 @@ async fn start_bss(
     io.start_ap(bss.if_index, attrs).await.map_err(|e| {
         WifiError::new(e.kind, format!("START_AP on {}: {}", bss.iface, e.msg))
     })?;
+    if bss.config.security.mode != SecurityMode::Open {
+        io.configure_group_keys(bss.if_index, &bss.config.security, &bss.group)
+            .await?;
+    }
     if let Some((policy, macs)) = bss.acl.kernel_acl()
         && let Err(e) = io.set_mac_acl(bss.if_index, policy, &macs).await
     {

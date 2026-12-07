@@ -11,6 +11,11 @@
  - Wired MACsec: derive the CAK/CKN from a completed EAP-TLS exchange
    and start MKA when both `eap` and `macsec` are configured.
    `macsec.eap_cak_bits` selects a 128-bit (default) or 256-bit CAK.
+ - WiFi AP security parity: SAE groups 20 (P-384) and 21 (P-521),
+   CCMP-256/GCMP-128/GCMP-256 and BIP-CMAC-256/BIP-GMAC-128 group
+   suites, AP-side OCV and beacon protection (BIGTK), PMF enforcement,
+   and EAP-MSCHAPv2 alongside EAP-TLS.  Add negative tests for missing
+   PMF/OCV KDEs and beacon protection without PMF.
  - Add `shuli-ap`, `shuli-apd`, and `shuli-apctl`: a native WiFi access
    point stack with userspace AP MLME, beacon/IE construction, WPA2/WPA3
    Personal (PSK, SAE), OWE, WPA2/WPA3-Enterprise (EAP-TLS), 802.11r fast

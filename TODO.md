@@ -19,8 +19,4 @@
 
 ## WiFi AP and test-bed improvement tasks
 
-- Close remaining AP security parity gaps: add AP-side OCV and beacon
-  protection, more EAP methods, valid 256-bit and other missing cipher
-  suites, and SAE groups beyond P-256 group 19; add PMF and beacon
-  protection negative tests.
 - Document the FullMAC SAE/OWE limitations more clearly.

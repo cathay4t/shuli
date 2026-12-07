@@ -152,17 +152,28 @@ block applies to one BSS:
 .B passphrase
 WPA-PSK passphrase (8 to 63 ASCII characters) or 64 hex digits.
 .TP
-.B sae_password / sae_password_id / sae_pwe
-SAE password, optional password identifier, and PWE mode
-(\fBauto\fR, \fBh2e\fR, or \fBhnp\fR).
-.B anti_clogging_threshold: 0
-requires an anti-clogging token for every SAE commit.
+.B sae_password / sae_password_id / sae_pwe / sae_groups
+SAE password, optional password identifier, PWE mode (\fBauto\fR,
+\fBh2e\fR, or \fBhnp\fR), and accepted finite-cyclic groups.  Groups
+19 (P-256), 20 (P-384), and 21 (P-521) are supported; group 19 is the
+default.  \fBanti_clogging_threshold: 0\fR requires an anti-clogging
+token for every SAE commit.
 .TP
 .B pmf
-\fBdisabled\fR, \fBoptional\fR, or \fBrequired\fR.
+\fBdisabled\fR, \fBoptional\fR, or \fBrequired\fR.  SAE, OWE,
+WPA3-Enterprise, and FT-SAE require PMF.
+.TP
+.B ocv / beacon_prot
+Enable Operating Channel Validation (OCVC and OCI KDEs) and beacon
+protection (BIGTK delivery/installation).  Both require PMF;
+beacon protection is advertised with Extended Capabilities bit 84.
 .TP
 .B pairwise_cipher / group_cipher / group_mgmt_cipher
-\fBccmp\fR, \fBtkip\fR, \fBbip-cmac-128\fR, or \fBbip-gmac-256\fR.
+\fBccmp\fR (CCMP-128), \fBccmp-256\fR, \fBgcmp-128\fR,
+\fBgcmp-256\fR, \fBtkip\fR, \fBbip-cmac-128\fR,
+\fBbip-cmac-256\fR, \fBbip-gmac-128\fR, or \fBbip-gmac-256\fR.
+BIP suites are valid only for \fBgroup_mgmt_cipher\fR; TKIP cannot be
+combined with PMF.
 .TP
 .B transition_disable / extended_key_id
 Transition Disable KDE bitmap (e.g. \fB0x08\fR) and Extended Key ID.
@@ -173,10 +184,14 @@ Fast BSS Transition settings: \fBmobility_domain\fR (2 hex octets),
 \fBr1kh\fR key-holder entries.
 .TP
 .B eap
-Internal EAP-TLS server credentials for the Enterprise AKMs:
-\fBca_cert\fR, \fBserver_cert\fR, \fBprivate_key\fR, and an optional
-\fBusers\fR file (hostapd-style \fB"identity" TLS\fR lines).  TLS 1.3
-and a CA-signed client certificate are required.
+Internal EAP server for the Enterprise AKMs.  \fBmethod\fR selects
+\fBtls\fR (default) or \fBmschapv2\fR.  EAP-TLS uses \fBca_cert\fR,
+\fBserver_cert\fR, \fBprivate_key\fR, and an optional hostapd-style
+\fB"identity" TLS\fR user file; TLS 1.3 and a CA-signed client
+certificate are required.  EAP-MSCHAPv2 uses
+\fB"identity" MSCHAPV2 "password"\fR user lines.  EAP-MD5 exists in
+the shared core but is rejected for WPA AKMs because it does not derive
+keying material.
 .SH CONTROL
 .B shuli-apctl
 connects to the control socket and sends one command per invocation:

@@ -59,6 +59,7 @@ pub(crate) enum AuthMethod {
 }
 
 impl AuthMethod {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new_sae(
         password: &str,
         ssid: &str,
@@ -68,7 +69,31 @@ impl AuthMethod {
         hnp_fallback: bool,
         password_id: Option<&str>,
     ) -> Result<Self, WifiError> {
-        Ok(AuthMethod::Sae(SaeAuth::new_with_password_id(
+        Self::new_sae_group(
+            19,
+            password,
+            ssid,
+            sta_mac,
+            bssid,
+            h2e,
+            hnp_fallback,
+            password_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_sae_group(
+        group: u16,
+        password: &str,
+        ssid: &str,
+        sta_mac: [u8; ETH_ALEN],
+        bssid: [u8; ETH_ALEN],
+        h2e: bool,
+        hnp_fallback: bool,
+        password_id: Option<&str>,
+    ) -> Result<Self, WifiError> {
+        Ok(AuthMethod::Sae(SaeAuth::new_with_group(
+            group,
             password,
             ssid,
             sta_mac,
@@ -233,9 +258,9 @@ fn process_sae_frame(
     }
 
     match auth_seq {
-        // AP commit: body is group(2 LE) || scalar(32) || element(64).
+        // AP commit: body is group(2 LE) || scalar || element.
         1 => {
-            if payload.len() < 2 + 32 + 64 {
+            if payload.len() < 2 {
                 return Err(WifiError::new(
                     ErrorKind::AuthFailed,
                     format!("SAE commit too short: {} bytes", payload.len()),
@@ -248,10 +273,26 @@ fn process_sae_frame(
                     format!("unsupported SAE group {group}"),
                 ));
             }
+            let Some((scalar_len, element_len)) =
+                crate::crypto::sae::sae_group_lengths(group)
+            else {
+                return Err(WifiError::new(
+                    ErrorKind::AuthFailed,
+                    format!("unsupported SAE group {group}"),
+                ));
+            };
+            if payload.len() < 2 + scalar_len + element_len {
+                return Err(WifiError::new(
+                    ErrorKind::AuthFailed,
+                    format!("SAE commit too short: {} bytes", payload.len()),
+                ));
+            }
+            let scalar_end = 2 + scalar_len;
+            let element_end = scalar_end + element_len;
             let confirm = sae.process_commit_with_elements(
-                &payload[2..34],
-                &payload[34..98],
-                &payload[98..],
+                &payload[2..scalar_end],
+                &payload[scalar_end..element_end],
+                &payload[element_end..],
             )?;
             Ok(AuthAction::SendConfirm(confirm))
         }
@@ -515,7 +556,8 @@ impl WifiIface {
             self.link.bss_info.security,
             SecurityType::SaeExtKey | SecurityType::FtSaeExtKey
         );
-        let mut method = AuthMethod::new_sae(
+        let mut method = AuthMethod::new_sae_group(
+            self.link.network.sae_group,
             password,
             &self.link.network.ssid,
             self.core.nl.mac,

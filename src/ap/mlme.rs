@@ -164,6 +164,39 @@ pub(crate) fn sae_group_allowed(groups: &[u16], group: u16) -> bool {
     groups.contains(&group)
 }
 
+/// PMF/OCV capabilities and negotiated suites from a station RSNE.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PeerSecurity {
+    pub(crate) mfp: bool,
+    pub(crate) pmf_required: bool,
+    pub(crate) ocv: bool,
+    pub(crate) group_cipher: Option<wl_nl80211::Ieee80211CipherSuite>,
+    pub(crate) pairwise_ciphers: Vec<wl_nl80211::Ieee80211CipherSuite>,
+    pub(crate) akm_suites: Vec<wl_nl80211::Ieee80211AkmSuite>,
+    pub(crate) group_mgmt_cipher: Option<wl_nl80211::Ieee80211CipherSuite>,
+}
+
+/// Parse the station's RSNE from an association request. Returns `None`
+/// for an open association without an RSNE or a malformed element.
+pub(crate) fn peer_security(ies: &[u8]) -> Option<PeerSecurity> {
+    let pos = wl_nl80211::find_ie_pos(ies, wl_nl80211::ELEMENT_ID_RSN)?;
+    let element = wl_nl80211::ie_at(ies, pos);
+    if element.len() < 2 {
+        return None;
+    }
+    let rsn = wl_nl80211::Ieee80211ElementRsn::parse(&element[2..]).ok()?;
+    let caps = rsn.rsn_capabilities.unwrap_or_default();
+    Some(PeerSecurity {
+        mfp: caps.contains(wl_nl80211::Ieee80211RsnCapabilities::Mfpc),
+        pmf_required: caps.contains(wl_nl80211::Ieee80211RsnCapabilities::Mfpr),
+        ocv: caps.contains(wl_nl80211::Ieee80211RsnCapabilities::Ocvc),
+        group_cipher: rsn.group_cipher,
+        pairwise_ciphers: rsn.pairwise_ciphers,
+        akm_suites: rsn.akm_suites,
+        group_mgmt_cipher: rsn.group_mgmt_cipher,
+    })
+}
+
 /// Validate the key holders named by an FT reassociation request.
 pub(crate) fn ft_key_holders_match(
     ftie: &wl_nl80211::Ieee80211FtIe,

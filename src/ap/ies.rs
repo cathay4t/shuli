@@ -361,8 +361,11 @@ pub(crate) fn beacon_tail(
     }
     out.extend_from_slice(&ft_mdie(bss));
     phy.append_to(&mut out);
-    if bss.bss_transition {
-        out.extend_from_slice(&extended_capabilities(true));
+    if bss.bss_transition || bss.security.beacon_prot {
+        out.extend_from_slice(&extended_capabilities(
+            bss.bss_transition,
+            bss.security.beacon_prot,
+        ));
     }
     out.extend_from_slice(&rsnxe(bss));
     if bss.wmm_enabled {
@@ -398,12 +401,31 @@ pub(crate) fn probe_resp_body(
     body
 }
 
-fn cipher_selector(cipher: Cipher) -> [u8; 4] {
+pub(crate) fn cipher_suite(cipher: Cipher) -> wl_nl80211::Ieee80211CipherSuite {
+    match cipher {
+        Cipher::Ccmp128 => wl_nl80211::Ieee80211CipherSuite::Ccmp128,
+        Cipher::Ccmp256 => wl_nl80211::Ieee80211CipherSuite::Ccmp256,
+        Cipher::Gcmp128 => wl_nl80211::Ieee80211CipherSuite::Gcmp128,
+        Cipher::Gcmp256 => wl_nl80211::Ieee80211CipherSuite::Gcmp256,
+        Cipher::Tkip => wl_nl80211::Ieee80211CipherSuite::Tkip,
+        Cipher::BipCmac128 => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
+        Cipher::BipCmac256 => wl_nl80211::Ieee80211CipherSuite::BipCmac256,
+        Cipher::BipGmac128 => wl_nl80211::Ieee80211CipherSuite::BipGmac128,
+        Cipher::BipGmac256 => wl_nl80211::Ieee80211CipherSuite::BipGmac256,
+    }
+}
+
+pub(crate) fn cipher_selector(cipher: Cipher) -> [u8; 4] {
     let suite = match cipher {
         Cipher::Ccmp128 => 4,
+        Cipher::Ccmp256 => 10,
+        Cipher::Gcmp128 => 8,
+        Cipher::Gcmp256 => 9,
         Cipher::Tkip => 2,
         Cipher::BipCmac128 => 6,
+        Cipher::BipGmac128 => 11,
         Cipher::BipGmac256 => 12,
+        Cipher::BipCmac256 => 13,
     };
     [0x00, 0x0f, 0xac, suite]
 }
@@ -446,16 +468,29 @@ pub(crate) fn rsne_with_pmkid(
     body.extend_from_slice(&akm_selector(security.mode));
     let mut capabilities = 0u16;
     if security.pmf != Pmf::Disabled
-        || security.mode == SecurityMode::Sae
-        || security.mode == SecurityMode::Owe
+        || matches!(
+            security.mode,
+            SecurityMode::Sae
+                | SecurityMode::Owe
+                | SecurityMode::Wpa3Eap
+                | SecurityMode::FtSae
+        )
     {
         capabilities |= 0x0080; // MFPC
     }
     if security.pmf == Pmf::Required
-        || security.mode == SecurityMode::Sae
-        || security.mode == SecurityMode::Owe
+        || matches!(
+            security.mode,
+            SecurityMode::Sae
+                | SecurityMode::Owe
+                | SecurityMode::Wpa3Eap
+                | SecurityMode::FtSae
+        )
     {
         capabilities |= 0x0040; // MFPR
+    }
+    if security.ocv {
+        capabilities |= 0x4000; // OCVC
     }
     body.extend_from_slice(&capabilities.to_le_bytes());
     body.extend_from_slice(&u16::from(pmkid.is_some()).to_le_bytes());
@@ -557,8 +592,11 @@ pub(crate) fn management_ies_for(
     }
     out.extend_from_slice(&ft_mdie(bss));
     phy.append_to(&mut out);
-    if bss.bss_transition {
-        out.extend_from_slice(&extended_capabilities(true));
+    if bss.bss_transition || bss.security.beacon_prot {
+        out.extend_from_slice(&extended_capabilities(
+            bss.bss_transition,
+            bss.security.beacon_prot,
+        ));
     }
     out.extend_from_slice(&rsnxe(bss));
     if bss.wmm_enabled {
@@ -581,8 +619,11 @@ pub(crate) fn association_tail(
     }
     out.extend_from_slice(security_ies);
     phy.append_to(&mut out);
-    if bss.bss_transition {
-        out.extend_from_slice(&extended_capabilities(true));
+    if bss.bss_transition || bss.security.beacon_prot {
+        out.extend_from_slice(&extended_capabilities(
+            bss.bss_transition,
+            bss.security.beacon_prot,
+        ));
     }
     out.extend_from_slice(&rsnxe(bss));
     if bss.wmm_enabled {
@@ -591,13 +632,17 @@ pub(crate) fn association_tail(
     out
 }
 
-fn extended_capabilities(btm: bool) -> Vec<u8> {
+fn extended_capabilities(btm: bool, beacon_prot: bool) -> Vec<u8> {
     // 802.11-2020 Extended Capabilities element: bit 19 is BSS
-    // Transition. Radio Measurement is advertised in the separate RM
-    // Enabled Capabilities element (ID 70), not here.
-    let mut bits = [0u8; 3];
+    // Transition; bit 84 is beacon protection. Radio Measurement is
+    // advertised in the separate RM Enabled Capabilities element (ID
+    // 70), not here.
+    let mut bits = [0u8; 11];
     if btm {
         bits[2] |= 1 << 3; // bit 19
+    }
+    if beacon_prot {
+        bits[10] |= 1 << 4; // bit 84
     }
     ie(EID_EXT_CAPAB, &bits)
 }

@@ -10,11 +10,14 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
 ## Features
 
 * **WPA3-Personal** - SAE with hash-to-element and hunting-and-pecking
-  fallback, anti-clogging tokens, and optional SAE password identifiers.
+  fallback, anti-clogging tokens, optional SAE password identifiers, and
+  NIST P-256/P-384/P-521 groups (SAE groups 19/20/21).
 * **WPA2-Personal** - PSK (AKM 2) and PSK-SHA256 (AKM 6).
 * **WPA3-OWE** - WPA3 open networks.
 * **WPA2-Enterprise and WPA3-Enterprise** - 802.1X / EAP-TLS (rustls,
-  TLS 1.3, RFC 9190 MSK), mandatory PMF for WPA3.
+  TLS 1.3, RFC 9190 MSK), mandatory PMF for WPA3. The native AP also
+  implements EAP-MSCHAPv2; EAP-MD5 is available in the shared core but
+  is rejected for WPA AKMs because it derives no keying material.
 * **SoftMAC and FullMAC drivers** - SoftMAC (mac80211) uses
   `NL80211_CMD_AUTHENTICATE`/`ASSOCIATE`; FullMAC drivers use
   `NL80211_CMD_CONNECT` for open, WPA2-PSK/PSK-SHA256 and
@@ -31,12 +34,14 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
   interfaces, Child SA rekeying, NAT-T, DPD, and ownership-scoped XFRM
   cleanup.  No libreswan or strongSwan runtime dependency.
 * **Hardening** - WoWLAN (opt-in), OCV, Extended Key ID, Transition
-  Disable, BIP cipher negotiation (GMAC-256/CMAC-256/GMAC-128/
-  CMAC-128), and rejection of DHCP Classless Static Routes to mitigate
-  TunnelVision (CVE-2024-3661).
+  Disable, beacon protection (BIGTK), BIP cipher negotiation
+  (GMAC-256/CMAC-256/GMAC-128/CMAC-128), CCMP-128/CCMP-256/GCMP-128/
+  GCMP-256/TKIP data ciphers, and rejection of DHCP Classless Static
+  Routes to mitigate TunnelVision (CVE-2024-3661).
 * **WiFi access point** - `shuli-apd` creates AP/BSS interfaces and runs
-  the userspace AP MLME, WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS),
-  802.11r FT, 802.11k/v, and a `shuli-apctl` control CLI.
+  the userspace AP MLME, WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS
+  and EAP-MSCHAPv2), 802.11r FT, 802.11k/v, OCV, beacon protection,
+  128/256-bit cipher suites, and a `shuli-apctl` control CLI.
 * **Rust crates** - Async `shuli-wifi`, `shuli-ap`, and `shuli-wired`
   libraries with a shared `shuli-core` EAP engine.
 * **shulid daemon** - YAML configuration, one client per network
@@ -155,7 +160,8 @@ ethernets:
 `shuli-apd` is the AP counterpart of `shulid`.  It reads a YAML file
 describing one or more radios and the BSSes served by each radio, creates
 missing AP/BSS interfaces itself, and runs the userspace AP MLME,
-WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS), FT and 802.11k/v.  See
+WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS/EAP-MSCHAPv2), FT,
+802.11k/v, OCV, and beacon protection.  See
 [`examples/apd_config.yml`](examples/apd_config.yml) and
 `man/shuli-apd.8` for the complete schema.
 
@@ -206,7 +212,13 @@ radios:
         security:
           mode: sae
           sae_password: "12345678"
+          sae_groups: [19, 20, 21]
           pmf: required
+          ocv: true
+          beacon_prot: true
+          pairwise_cipher: ccmp-256
+          group_cipher: gcmp-256
+          group_mgmt_cipher: bip-gmac-256
 ```
 
 Start the daemon and drive it through `shuli-apctl` over the control

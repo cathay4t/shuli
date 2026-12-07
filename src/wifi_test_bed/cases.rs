@@ -79,6 +79,8 @@ pub(crate) struct Security {
     pub sae_pwe: Option<&'static str>,
     pub sae_groups: Option<Vec<u16>>,
     pub pmf: Option<&'static str>,
+    pub ocv: bool,
+    pub beacon_prot: bool,
     pub pairwise_cipher: Option<&'static str>,
     pub group_cipher: Option<&'static str>,
     pub group_mgmt_cipher: Option<&'static str>,
@@ -102,6 +104,8 @@ impl Default for Security {
             sae_pwe: None,
             sae_groups: None,
             pmf: None,
+            ocv: false,
+            beacon_prot: false,
             pairwise_cipher: None,
             group_cipher: None,
             group_mgmt_cipher: None,
@@ -129,6 +133,8 @@ pub(crate) struct Station {
     pub hidden: bool,
     pub sae_pwe: Option<&'static str>,
     pub sae_password_id: Option<&'static str>,
+    pub sae_group: Option<u16>,
+    pub ocv: bool,
     pub ext_key_id: bool,
     pub eap: bool,
     pub expect_rejection: bool,
@@ -327,6 +333,12 @@ impl Case {
         if let Some(value) = station.sae_password_id {
             object.insert("sae_password_id".to_string(), json!(value));
         }
+        if let Some(value) = station.sae_group {
+            object.insert("sae_group".to_string(), json!(value));
+        }
+        if station.ocv {
+            object.insert("ocv".to_string(), Value::Bool(true));
+        }
         if station.ext_key_id {
             object.insert("ext_key_id".to_string(), Value::Bool(true));
         }
@@ -490,6 +502,8 @@ impl Security {
             sae_pwe: self.sae_pwe.map(sae_pwe).unwrap_or_default(),
             sae_groups: self.sae_groups.clone().unwrap_or_else(|| vec![19]),
             pmf: self.pmf.map(pmf).unwrap_or_default(),
+            ocv: self.ocv,
+            beacon_prot: self.beacon_prot,
             pairwise_cipher: self
                 .pairwise_cipher
                 .map(cipher)
@@ -506,6 +520,7 @@ impl Security {
             okc: self.okc,
             ft: self.ft.as_ref().map(ft_config),
             eap: self.eap.then(|| EapServerConfig {
+                method: shuli_ap::EapMethod::Tls,
                 ca_cert: eap_paths.ca_cert.display().to_string(),
                 server_cert: eap_paths.server_cert.display().to_string(),
                 private_key: eap_paths.server_key.display().to_string(),
@@ -581,6 +596,18 @@ fn all_cases() -> Vec<Case> {
             "sae-group-19",
             "WPA3-SAE restricted to P-256 group 19",
             sae_group_19(),
+        ),
+        named("sae-group-20", "WPA3-SAE P-384 group 20", sae_group(20)),
+        named("sae-group-21", "WPA3-SAE P-521 group 21", sae_group(21)),
+        named(
+            "sae-ocv",
+            "WPA3-SAE with Operating Channel Validation",
+            sae_ocv(),
+        ),
+        named(
+            "sae-beacon-prot",
+            "WPA3-SAE with beacon protection",
+            sae_beacon_prot(),
         ),
         named(
             "sae-password-id",
@@ -881,8 +908,26 @@ fn sae(
 }
 
 fn sae_group_19() -> Case {
+    sae_group(19)
+}
+
+fn sae_group(group: u16) -> Case {
     let mut case = sae("h2e", None, false, None, None, false);
-    case.bsses[0].security.sae_groups = Some(vec![19]);
+    case.bsses[0].security.sae_groups = Some(vec![group]);
+    case.station.sae_group = Some(group);
+    case
+}
+
+fn sae_ocv() -> Case {
+    let mut case = sae("h2e", None, false, None, None, false);
+    case.bsses[0].security.ocv = true;
+    case.station.ocv = true;
+    case
+}
+
+fn sae_beacon_prot() -> Case {
+    let mut case = sae("h2e", None, false, None, None, false);
+    case.bsses[0].security.beacon_prot = true;
     case
 }
 
@@ -1042,6 +1087,8 @@ fn okc_roam() -> Case {
             hidden: false,
             sae_pwe: None,
             sae_password_id: None,
+            sae_group: None,
+            ocv: false,
             ext_key_id: false,
             eap: false,
             expect_rejection: false,
@@ -1138,6 +1185,8 @@ fn ft(mode: &'static str, pmf: &'static str) -> Case {
             hidden: false,
             sae_pwe: (mode == "FtSae").then_some("auto"),
             sae_password_id: None,
+            sae_group: None,
+            ocv: false,
             ext_key_id: false,
             eap: false,
             expect_rejection: false,
@@ -1165,6 +1214,8 @@ struct StationSpec {
     hidden: bool,
     sae_pwe: Option<&'static str>,
     sae_password_id: Option<&'static str>,
+    sae_group: Option<u16>,
+    ocv: bool,
     ext_key_id: bool,
     eap: bool,
     expect_rejection: bool,
@@ -1177,6 +1228,8 @@ impl StationSpec {
             hidden: false,
             sae_pwe: None,
             sae_password_id: None,
+            sae_group: None,
+            ocv: false,
             ext_key_id: false,
             eap: false,
             expect_rejection: false,
@@ -1236,6 +1289,8 @@ fn single(
             hidden: station.hidden,
             sae_pwe: station.sae_pwe,
             sae_password_id: station.sae_password_id,
+            sae_group: station.sae_group,
+            ocv: station.ocv,
             ext_key_id: station.ext_key_id,
             eap: station.eap,
             expect_rejection: station.expect_rejection,
@@ -1317,8 +1372,13 @@ fn sae_pwe(value: &str) -> ApSaePwe {
 fn cipher(value: &str) -> Cipher {
     match value {
         "ccmp" => Cipher::Ccmp128,
+        "ccmp-256" => Cipher::Ccmp256,
+        "gcmp-128" => Cipher::Gcmp128,
+        "gcmp-256" => Cipher::Gcmp256,
         "tkip" => Cipher::Tkip,
         "bip-cmac-128" => Cipher::BipCmac128,
+        "bip-cmac-256" => Cipher::BipCmac256,
+        "bip-gmac-128" => Cipher::BipGmac128,
         "bip-gmac-256" => Cipher::BipGmac256,
         other => panic!("unsupported cipher {other}"),
     }

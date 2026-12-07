@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! EAP-MD5 authenticator method (RFC 3748 §5.4).
+//!
+//! EAP-MD5 does not derive keying material. It is intended for
+//! deployments that use 802.1X without a link-layer cipher and is not
+//! usable for WPA/WPA2/WPA3 key derivation.
+
+use std::{collections::HashMap, sync::Arc};
+
+use md5::{Digest, Md5};
+use subtle::ConstantTimeEq;
+
+use crate::{
+    ErrorKind, WifiError,
+    eap::{MSK_LEN, TYPE_MD5},
+    eap_server::{EapServerMethod, EapServerMethodAction},
+};
+
+const CHALLENGE_LEN: usize = 16;
+
+#[derive(Clone, Debug)]
+pub struct EapMd5ServerConfig {
+    users: Arc<HashMap<String, String>>,
+}
+
+impl EapMd5ServerConfig {
+    pub fn from_users(
+        users: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        Self {
+            users: Arc::new(users.into_iter().collect()),
+        }
+    }
+
+    pub fn identities(&self) -> Vec<String> {
+        self.users.keys().cloned().collect()
+    }
+
+    pub fn new_method(&self) -> EapMd5Server {
+        EapMd5Server {
+            users: self.users.clone(),
+            identity: None,
+            challenge: [0u8; CHALLENGE_LEN],
+            started: false,
+            done: false,
+        }
+    }
+}
+
+pub struct EapMd5Server {
+    users: Arc<HashMap<String, String>>,
+    identity: Option<String>,
+    challenge: [u8; CHALLENGE_LEN],
+    started: bool,
+    done: bool,
+}
+
+impl EapServerMethod for EapMd5Server {
+    fn method_type(&self) -> u8 {
+        TYPE_MD5
+    }
+
+    fn start_request(&mut self, _identifier: u8) -> Vec<u8> {
+        getrandom::fill(&mut self.challenge).expect("RNG");
+        self.started = true;
+        let name = b"shuli";
+        let mut body = Vec::with_capacity(1 + CHALLENGE_LEN + name.len());
+        body.push(CHALLENGE_LEN as u8);
+        body.extend_from_slice(&self.challenge);
+        body.extend_from_slice(name);
+        body
+    }
+
+    fn set_identity(&mut self, identity: &str) {
+        self.identity = Some(identity.to_string());
+    }
+
+    fn handle_response(
+        &mut self,
+        identifier: u8,
+        body: &[u8],
+    ) -> Result<EapServerMethodAction, WifiError> {
+        if !self.started || self.done {
+            return Err(WifiError::new(
+                ErrorKind::HandshakeFailed,
+                "unexpected EAP-MD5 response",
+            ));
+        }
+        if body.len() < 1 + CHALLENGE_LEN || body[0] as usize != CHALLENGE_LEN {
+            return Err(WifiError::new(
+                ErrorKind::HandshakeFailed,
+                "malformed EAP-MD5 response",
+            ));
+        }
+        let username = self.identity.as_deref().ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::HandshakeFailed,
+                "EAP-MD5 response without an identity",
+            )
+        })?;
+        let password = self.users.get(username).ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::HandshakeFailed,
+                format!("unknown EAP-MD5 user {username:?}"),
+            )
+        })?;
+        let mut hash = Md5::new();
+        hash.update([identifier]);
+        hash.update(password.as_bytes());
+        hash.update(self.challenge);
+        let expected: [u8; CHALLENGE_LEN] = hash.finalize().into();
+        if !bool::from(expected.ct_eq(&body[1..1 + CHALLENGE_LEN])) {
+            return Err(WifiError::new(
+                ErrorKind::WrongPassword,
+                "EAP-MD5 challenge response mismatch",
+            ));
+        }
+        self.done = true;
+        Ok(EapServerMethodAction::Complete)
+    }
+
+    fn msk(&self) -> Option<[u8; MSK_LEN]> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eap_server::{EapServer, EapServerAction};
+
+    #[test]
+    fn md5_challenge_accepts_the_matching_response() {
+        let config = EapMd5ServerConfig::from_users([(
+            "user".to_string(),
+            "password".to_string(),
+        )]);
+        let mut server = EapServer::new(
+            Box::new(config.new_method()),
+            Some(config.identities()),
+        );
+        let identity = server.start();
+        assert_eq!(identity[0], crate::eap::CODE_REQUEST);
+        let identity_response = crate::eap::EapPacket::build(
+            crate::eap::CODE_RESPONSE,
+            1,
+            Some(crate::eap::TYPE_IDENTITY),
+            b"user",
+        );
+        let action = server
+            .handle_packet(
+                &crate::eap::EapPacket::parse(&identity_response).unwrap(),
+            )
+            .unwrap();
+        let EapServerAction::Respond(request) = action else {
+            panic!("expected MD5 challenge");
+        };
+        let request = crate::eap::EapPacket::parse(&request).unwrap();
+        assert_eq!(request.type_, Some(crate::eap::TYPE_MD5));
+        assert_eq!(request.body[0] as usize, CHALLENGE_LEN);
+        let challenge = &request.body[1..1 + CHALLENGE_LEN];
+        let mut hash = Md5::new();
+        hash.update([request.identifier]);
+        hash.update(b"password");
+        hash.update(challenge);
+        let digest: [u8; 16] = hash.finalize().into();
+        let mut body = vec![CHALLENGE_LEN as u8];
+        body.extend_from_slice(&digest);
+        let response = crate::eap::EapPacket::build(
+            crate::eap::CODE_RESPONSE,
+            request.identifier,
+            Some(crate::eap::TYPE_MD5),
+            &body,
+        );
+        assert_eq!(
+            server
+                .handle_packet(
+                    &crate::eap::EapPacket::parse(&response).unwrap()
+                )
+                .unwrap(),
+            EapServerAction::Success(crate::eap::EapPacket::build(
+                crate::eap::CODE_SUCCESS,
+                request.identifier,
+                None,
+                b"",
+            ))
+        );
+        assert!(server.msk().is_none(), "EAP-MD5 has no keying material");
+    }
+}

@@ -50,8 +50,18 @@ TEST_BED_EQUIVALENTS = {
     "sae-h2e": Equivalent(hwsim=("wifi_client_sae_h2e_connect",)),
     "sae-hnp": Equivalent(hwsim=("wifi_client_sae_hnp_fallback",)),
     "sae-group-19": Equivalent(hwsim=("wifi_client_sae_group_configuration",)),
+    "sae-group-20": Equivalent(
+        hwsim=("wifi_client_sae_group_p384_p521",)
+    ),
+    "sae-group-21": Equivalent(
+        hwsim=("wifi_client_sae_group_p384_p521",)
+    ),
     "sae-password-id": Equivalent(
         hwsim=("wifi_client_sae_password_identifier",)
+    ),
+    "sae-ocv": Equivalent(hwsim=("wifi_client_sae_ocv_connect",)),
+    "sae-beacon-prot": Equivalent(
+        hwsim=("wifi_client_sae_beacon_protection_connect",)
     ),
     "sae-anti-clogging": Equivalent(
         hwsim=("wifi_client_sae_anti_clogging",)

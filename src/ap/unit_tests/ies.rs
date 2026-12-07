@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::config::SecurityConfig;
 
 const G_RATES: [u8; 12] = [
     0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c,
@@ -439,7 +440,13 @@ fn generated_rsne_builders_parse_for_every_security_mode() {
                 assert!(!parsed.pairwise_ciphers.is_empty());
                 assert!(!parsed.akm_suites.is_empty());
                 let pmf_required = pmf != Pmf::Disabled
-                    || matches!(mode, SecurityMode::Sae | SecurityMode::Owe);
+                    || matches!(
+                        mode,
+                        SecurityMode::Sae
+                            | SecurityMode::Owe
+                            | SecurityMode::Wpa3Eap
+                            | SecurityMode::FtSae
+                    );
                 assert_eq!(
                     parsed.group_mgmt_cipher.is_some(),
                     pmf_required,
@@ -447,5 +454,49 @@ fn generated_rsne_builders_parse_for_every_security_mode() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn ocv_and_beacon_protection_are_advertised_in_rsne_and_ext_capabilities() {
+    let mut bss = BssConfig::new("hardening");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        pmf: Pmf::Optional,
+        ocv: true,
+        beacon_prot: true,
+        ..Default::default()
+    };
+    let rsne = rsne(&bss).expect("RSNE");
+    assert!(wl_nl80211::ap_rsne_supports_ocv(&rsne));
+    let tail = beacon_tail(
+        &bss,
+        &[0x82],
+        LegacyBand::from_hw_mode("g"),
+        None,
+        &PhyIes::default(),
+    );
+    let pos = wl_nl80211::find_ie_pos(&tail, EID_EXT_CAPAB)
+        .expect("Extended Capabilities element");
+    let ext = wl_nl80211::ie_at(&tail, pos);
+    assert_eq!(ext[1], 11);
+    assert_ne!(ext[2 + 10] & (1 << 4), 0, "beacon protection bit 84");
+}
+
+#[test]
+fn every_cipher_selector_matches_its_ieee_suite_type() {
+    for (cipher, suite) in [
+        (Cipher::Ccmp128, 4),
+        (Cipher::Ccmp256, 10),
+        (Cipher::Gcmp128, 8),
+        (Cipher::Gcmp256, 9),
+        (Cipher::Tkip, 2),
+        (Cipher::BipCmac128, 6),
+        (Cipher::BipGmac128, 11),
+        (Cipher::BipGmac256, 12),
+        (Cipher::BipCmac256, 13),
+    ] {
+        assert_eq!(cipher_selector(cipher), [0x00, 0x0f, 0xac, suite]);
     }
 }

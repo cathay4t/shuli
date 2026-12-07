@@ -411,8 +411,8 @@ fn test_full_sae_exchange() {
         SaeAuth::new(password, ssid, mac_ap, mac_sta, true, false).unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
 
-    let supp_pwe_x = affine_x_bytes(&supp.pwe.to_affine());
-    let ap_pwe_x = affine_x_bytes(&ap.pwe.to_affine());
+    let supp_pwe_x = supp.pwe_public_key();
+    let ap_pwe_x = ap.pwe_public_key();
     assert_eq!(supp_pwe_x, ap_pwe_x, "PWE x must match");
 
     let supp_confirm = supp.process_commit(&ap_scalar, &ap_elem).unwrap();
@@ -528,4 +528,47 @@ fn test_sae_wrong_password_confirm_mismatch() {
         err.to_string().contains("wrong password"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn test_sae_groups_20_and_21_complete_h2e_and_hnp() {
+    let mut rng = getrandom::SysRng;
+    let (mac_sta, mac_ap) = test_macs();
+    let password = "12345678";
+    let ssid = "Test-WIFI";
+    for group in [19, 20, 21] {
+        let (scalar_len, element_len) =
+            crate::crypto::sae::sae_group_lengths(group).unwrap();
+        for h2e in [true, false] {
+            let mut supp = SaeAuth::new_with_group(
+                group, password, ssid, mac_sta, mac_ap, h2e, false, None,
+            )
+            .unwrap();
+            let mut ap = SaeAuth::new_with_group(
+                group, password, ssid, mac_ap, mac_sta, h2e, false, None,
+            )
+            .unwrap();
+            assert_eq!(supp.group_id(), group);
+            assert_eq!(supp.pwe_public_key().len(), element_len);
+            let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
+            let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
+            assert_eq!(supp_scalar.len(), scalar_len);
+            assert_eq!(supp_elem.len(), element_len);
+            assert_eq!(supp.pwe_public_key(), ap.pwe_public_key());
+
+            let supp_confirm =
+                supp.process_commit(&ap_scalar, &ap_elem).unwrap();
+            let ap_confirm =
+                ap.process_commit(&supp_scalar, &supp_elem).unwrap();
+            assert_eq!(supp.pmk(), ap.pmk(), "group {group} h2e={h2e}");
+            assert_eq!(supp.pmkid(), ap.pmkid(), "group {group} h2e={h2e}");
+
+            let mut body = vec![1u8, 0u8];
+            body.extend_from_slice(&ap_confirm);
+            supp.process_confirm(&body).unwrap();
+            body.truncate(2);
+            body.extend_from_slice(&supp_confirm);
+            ap.process_confirm(&body).unwrap();
+        }
+    }
 }

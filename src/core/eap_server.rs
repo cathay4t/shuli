@@ -4,10 +4,11 @@
 //! the wired 802.1X authenticator.
 //!
 //! The state machine handles the Identity exchange and delegates the
-//! selected method (currently EAP-TLS) to an [`EapServerMethod`].
+//! selected method (EAP-TLS, EAP-MSCHAPv2 or EAP-MD5) to an
+//! [`EapServerMethod`].
 
 use crate::{
-    WifiError,
+    ErrorKind, WifiError,
     eap::{
         CODE_FAILURE, CODE_REQUEST, CODE_RESPONSE, CODE_SUCCESS, EapPacket,
         MSK_LEN, TYPE_IDENTITY, TYPE_NAK,
@@ -35,6 +36,16 @@ pub enum EapServerAction {
 pub trait EapServerMethod: Send {
     /// This method's EAP Type (e.g. [`TYPE_TLS`]).
     fn method_type(&self) -> u8;
+
+    /// The initial method request body. The authenticator allocates the
+    /// EAP identifier, so methods that mirror it in their own header
+    /// (EAP-MSCHAPv2) receive it here.
+    fn start_request(&mut self, _identifier: u8) -> Vec<u8> {
+        vec![EAP_TLS_FLAG_START]
+    }
+
+    /// Notify the method of the EAP identity selected by the peer.
+    fn set_identity(&mut self, _identity: &str) {}
 
     /// Handle an EAP-Response of this method's type.
     fn handle_response(
@@ -172,9 +183,18 @@ impl EapServer {
             log::warn!("EAP identity {identity:?} is not in the user file");
             return Ok(self.failure(packet.identifier));
         }
-        self.identity = Some(identity);
+        self.identity = Some(identity.clone());
+        self.method.set_identity(&identity);
         self.state = State::Method;
-        Ok(self.request(self.method.method_type(), &[EAP_TLS_FLAG_START]))
+        let identifier = self.next_identifier;
+        self.next_identifier = self.next_identifier.wrapping_add(1);
+        let body = self.method.start_request(identifier);
+        Ok(EapServerAction::Respond(EapPacket::build(
+            CODE_REQUEST,
+            identifier,
+            Some(self.method.method_type()),
+            &body,
+        )))
     }
 
     fn handle_method(
@@ -219,6 +239,60 @@ impl EapServer {
             b"",
         ))
     }
+}
+
+/// One EAP user entry with an optional plaintext password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EapUser {
+    pub identity: String,
+    pub password: Option<String>,
+}
+
+/// Parse hostapd-style EAP users for one method. The method field is
+/// matched case-insensitively; password-bearing methods (`MD5`,
+/// `MSCHAPV2`) require a quoted or unquoted password field.
+pub fn parse_eap_credentials(
+    text: &str,
+    method: &str,
+) -> Result<Vec<EapUser>, WifiError> {
+    let mut users = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let Some(raw_user) = fields.next() else {
+            continue;
+        };
+        let line_method = fields.next().unwrap_or("TLS");
+        if !line_method.eq_ignore_ascii_case(method) {
+            continue;
+        }
+        let identity = raw_user.trim_matches('"');
+        if identity.is_empty() {
+            continue;
+        }
+        let password = fields
+            .next()
+            .map(|value| value.trim_matches('"').to_string());
+        if matches!(method.to_ascii_uppercase().as_str(), "MD5" | "MSCHAPV2")
+            && password.is_none()
+        {
+            return Err(WifiError::new(
+                ErrorKind::InvalidConfig,
+                format!(
+                    "EAP user file line {} has no password for method {method}",
+                    index + 1
+                ),
+            ));
+        }
+        users.push(EapUser {
+            identity: identity.to_string(),
+            password,
+        });
+    }
+    Ok(users)
 }
 
 /// Parse a minimal hostapd-style EAP user file: one user per line,

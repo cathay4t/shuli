@@ -78,6 +78,9 @@ radios:
   `shuli-core`; the AP runs EAP-TLS over EAPOL and starts the 4-way
   handshake from the MSK. WPA2/WPA3-Enterprise tests run against
   `shuli-apd`.
+- **Security parity**: AP-side OCV, beacon protection, PMF policy
+  enforcement, EAP-MSCHAPv2, 128/256-bit CCMP/GCMP and BIP suites, and
+  SAE groups 19/20/21 are implemented with negative coverage.
 - **Done for M9**: the Rust WiFi integration suite no longer uses
   hostapd, and `shuli-apd` has a man page, example config, systemd unit,
   README and CHANGELOG entries.
