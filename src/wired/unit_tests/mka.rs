@@ -43,6 +43,7 @@ struct FakeMkaIo {
     fail_random: bool,
     sent: Vec<Vec<u8>>,
     incoming: VecDeque<crate::eap::EapolFrame>,
+    receive_advance: Option<Duration>,
     ops: Vec<MacsecOp>,
 }
 
@@ -55,6 +56,7 @@ impl FakeMkaIo {
             fail_random: false,
             sent: Vec::new(),
             incoming: VecDeque::new(),
+            receive_advance: None,
             ops: Vec::new(),
         }
     }
@@ -93,6 +95,9 @@ impl MkaIo for FakeMkaIo {
         &mut self,
         _timeout: Duration,
     ) -> Result<Option<crate::eap::EapolFrame>, WifiError> {
+        if let Some(duration) = self.receive_advance.take() {
+            self.now += duration;
+        }
         Ok(self.incoming.pop_front())
     }
 
@@ -671,6 +676,22 @@ async fn expired_peer_removal_is_applied_to_macsec() {
     let mut peer = live_peer(0x51, sci);
     peer.last_seen = session.io.now() - Duration::from_secs(MKA_LIFE_SECS + 1);
     session.peers.push(peer);
+
+    session.run().await.unwrap();
+
+    assert!(session.peers.is_empty());
+    assert!(session.io.ops.contains(&MacsecOp::RemoveRxSc(sci)));
+}
+
+#[tokio::test]
+async fn peer_expiring_during_receive_wait_is_removed_from_macsec() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let sci = [0x52, 0, 0, 0, 0, 1, 0, 1];
+    let mut peer = live_peer(0x52, sci);
+    peer.last_seen = session.io.now() - Duration::from_secs(MKA_LIFE_SECS - 1);
+    session.peers.push(peer);
+    session.io.receive_advance = Some(Duration::from_secs(2));
 
     session.run().await.unwrap();
 

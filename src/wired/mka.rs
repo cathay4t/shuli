@@ -1120,10 +1120,7 @@ impl<I: MkaIo> MkaSession<I> {
 
     pub(crate) async fn run(&mut self) -> Result<bool, WifiError> {
         self.ensure_macsec().await?;
-        let expired_scis = self.expire_peers();
-        for sci in &expired_scis {
-            self.io.remove_rx_sc(sci).await?;
-        }
+        self.remove_expired_peers().await?;
         self.drop_unsecure_sak().await?;
 
         let now = self.io.now();
@@ -1138,7 +1135,7 @@ impl<I: MkaIo> MkaSession<I> {
             self.handle_frame(frame).await?;
         }
 
-        self.expire_peers();
+        self.remove_expired_peers().await?;
         self.drop_unsecure_sak().await?;
         if self.is_key_server {
             self.ensure_sak().await?;
@@ -1534,6 +1531,14 @@ impl<I: MkaIo> MkaSession<I> {
             self.elect_key_server();
         }
         expired_scis
+    }
+
+    /// Drop expired peers and remove their RX secure channels.
+    async fn remove_expired_peers(&mut self) -> Result<(), WifiError> {
+        for sci in self.expire_peers() {
+            self.io.remove_rx_sc(&sci).await?;
+        }
+        Ok(())
     }
 
     fn has_live_peer(&self) -> bool {
