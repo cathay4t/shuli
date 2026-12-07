@@ -304,20 +304,22 @@ fn route_message(
     };
     let message = match (destination, gateway) {
         (IpAddr::V4(destination), IpAddr::V4(gateway)) => {
-            let mut builder = rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new()
-                .destination_prefix(*destination, *prefix_length)
-                .gateway(*gateway)
-                .output_interface(*if_index);
+            let mut builder =
+                rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new_static()
+                    .destination_prefix(*destination, *prefix_length)
+                    .gateway(*gateway)
+                    .output_interface(*if_index);
             if let Some(metric) = metric {
                 builder = builder.priority(*metric);
             }
             builder.build()
         }
         (IpAddr::V6(destination), IpAddr::V6(gateway)) => {
-            let mut builder = rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new()
-                .destination_prefix(*destination, *prefix_length)
-                .gateway(*gateway)
-                .output_interface(*if_index);
+            let mut builder =
+                rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new_static()
+                    .destination_prefix(*destination, *prefix_length)
+                    .gateway(*gateway)
+                    .output_interface(*if_index);
             if let Some(metric) = metric {
                 builder = builder.priority(*metric);
             }
@@ -443,13 +445,13 @@ async fn current_default_routes(
 ) -> Result<Vec<(IpAddr, Option<u32>, u32)>, WifiError> {
     use futures_util::TryStreamExt;
     use rtnetlink::packet_route::route::{
-        RouteAddress, RouteAttribute, RouteMessage, RouteType,
+        RouteAddress, RouteAttribute, RouteType,
     };
 
-    let mut routes = handle.route().get(RouteMessage::default()).execute();
+    let mut routes = handle.route().dump().execute();
     let mut result = Vec::new();
     while let Some(msg) = routes.try_next().await.map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("route get: {e}"))
+        WifiError::new(ErrorKind::Nl80211, format!("route dump: {e}"))
     })? {
         // The kernel only emits RTA_TABLE for non-main tables; a
         // missing attribute means the main table (RT_TABLE_MAIN=254).

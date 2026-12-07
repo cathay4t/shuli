@@ -320,13 +320,13 @@ async fn add_route(
     tokio::spawn(conn);
     let message = match network.address {
         IpAddr::V4(address) => {
-            rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new()
+            rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new_static()
                 .destination_prefix(address, network.prefix_len)
                 .output_interface(if_index)
                 .build()
         }
         IpAddr::V6(address) => {
-            rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new()
+            rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new_static()
                 .destination_prefix(address, network.prefix_len)
                 .output_interface(if_index)
                 .build()
@@ -359,13 +359,13 @@ async fn remove_routes(if_index: u32, routes: &[(IpAddr, u8, u32)]) {
         }
         let message = match address {
             IpAddr::V4(address) => {
-                rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new()
+                rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new_static()
                     .destination_prefix(*address, *prefix_len)
                     .output_interface(*index)
                     .build()
             }
             IpAddr::V6(address) => {
-                rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new()
+                rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new_static()
                     .destination_prefix(*address, *prefix_len)
                     .output_interface(*index)
                     .build()
