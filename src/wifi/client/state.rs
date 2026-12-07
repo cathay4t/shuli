@@ -434,6 +434,10 @@ pub(crate) struct Link {
     /// response, while the nl80211 control port still rejects frames with
     /// `-ENOTCONN` until the connection result has been processed.
     pub(crate) pending_msg1: Option<Vec<u8>>,
+    /// An EAP request that arrived before the association-success event.
+    /// EAP responses also use the nl80211 control port and would otherwise
+    /// fail with `-ENOTCONN`.
+    pub(crate) pending_eap: Option<Vec<u8>>,
     /// Number of association-response failures that were already handled
     /// by continuing the attempt (PMKSA fallback or a transient status
     /// retry). The kernel reports every association response twice - the
@@ -696,6 +700,7 @@ impl Link {
         self.pmksa_in_use = None;
         self.ft = None;
         self.pending_msg1 = None;
+        self.pending_eap = None;
         self.pending_connect_failures = 0;
         self.ptk_rekey = false;
         self.pending_fourway = None;

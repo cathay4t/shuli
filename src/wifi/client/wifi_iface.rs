@@ -261,6 +261,7 @@ impl WifiIface {
             pmksa_in_use: None,
             ft: None,
             pending_msg1: None,
+            pending_eap: None,
             pending_connect_failures: 0,
             ptk_rekey: false,
             pending_fourway: None,

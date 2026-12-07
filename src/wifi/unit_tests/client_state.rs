@@ -21,6 +21,7 @@ fn reset_for_update_clears_the_ptk_rekey_marker() {
         pmksa_in_use: None,
         ft: None,
         pending_msg1: None,
+        pending_eap: None,
         pending_connect_failures: 0,
         ptk_rekey: true,
         pending_fourway: None,

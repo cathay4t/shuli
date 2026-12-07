@@ -341,6 +341,7 @@ impl WifiIface {
         self.auth.psk_pmk = None;
         self.link.pmksa_in_use = None;
         self.link.pending_msg1 = None;
+        self.link.pending_eap = None;
         self.roam.ft_roam = None;
         self.auth.sae_commit_sent = false;
         self.auth.sae_sync = 0;

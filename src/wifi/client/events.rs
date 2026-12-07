@@ -229,6 +229,16 @@ fn is_authentication_progress(event: &Nl80211Event) -> bool {
     )
 }
 
+/// Whether an EAP request arrived before the association result has reached
+/// userspace. EAP responses use the nl80211 control port, which stays
+/// disconnected (`-ENOTCONN`) until that result is processed.
+fn eap_request_waits_for_association(
+    state: WifiState,
+    assoc_done: bool,
+) -> bool {
+    !assoc_done && state == WifiState::Authenticating
+}
+
 /// Whether a key installation failed only because the kernel already
 /// holds that key.
 ///
@@ -1016,7 +1026,7 @@ impl WifiIface {
             Nl80211Event::ControlPortFrame(frame) => match frame {
                 #[cfg(feature = "enterprise")]
                 Ieee80211EapolFrame::Eap(eap) => {
-                    self.handle_eap_frame(&eap.payload).await;
+                    self.handle_eap_request(&eap.payload).await;
                 }
                 #[cfg(not(feature = "enterprise"))]
                 Ieee80211EapolFrame::Eap(_) => {
@@ -1234,9 +1244,15 @@ impl WifiIface {
             log::info!("ASSOCIATED - waiting for 4-way handshake");
         }
 
-        // Answer a Message 1 that raced ahead of this event only now:
-        // the association result has reached userspace (so the nl80211
-        // control port is connected) and any FT/OWE context is ready.
+        // Answer EAP and Message 1 frames that raced ahead of this event
+        // only now: the association result has reached userspace (so the
+        // nl80211 control port is connected) and any FT/OWE context is ready.
+        if self.state == WifiState::Authenticating
+            && let Some(payload) = self.link.pending_eap.take()
+        {
+            log::debug!("processing the buffered EAP request");
+            self.handle_eap_frame(&payload).await;
+        }
         if self.state == WifiState::Authenticating
             && let Some(frame) = self.link.pending_msg1.take()
         {
@@ -2005,12 +2021,13 @@ impl WifiIface {
         let parsed = match parse_control_port_payload(frame) {
             ParsedControlFrame::Eap(payload) => {
                 #[cfg(feature = "enterprise")]
-                self.handle_eap_frame(&payload).await;
+                self.handle_eap_request(&payload).await;
                 #[cfg(not(feature = "enterprise"))]
                 {
                     let _ = payload;
                     log::debug!(
-                        "ignoring EAPOL-EAP frame without the enterprise                          feature"
+                        "ignoring EAPOL-EAP frame without the enterprise \
+                         feature"
                     );
                 }
                 return;
@@ -2552,6 +2569,27 @@ impl WifiIface {
             self.try_offload_rekey().await;
         } else {
             log::debug!("unhandled EAPOL-Key frame type");
+        }
+    }
+
+    /// Handle an EAP request delivered by either EAPOL transport.
+    ///
+    /// EAP responses use the same control port as EAPOL-Key frames, which
+    /// stays disconnected (`-ENOTCONN`) until the association result has
+    /// reached userspace. Buffer a request that wins that race and answer
+    /// it from [`Self::handle_association_success`].
+    #[cfg(feature = "enterprise")]
+    async fn handle_eap_request(&mut self, payload: &[u8]) {
+        if eap_request_waits_for_association(self.state, self.link.assoc_done) {
+            log::debug!("buffered EAP request until association completes");
+            self.link.pending_eap = Some(payload.to_vec());
+        } else if self.link.assoc_done {
+            self.handle_eap_frame(payload).await;
+        } else {
+            log::debug!(
+                "ignoring EAP request before association in state {:?}",
+                self.state
+            );
         }
     }
 

@@ -43,6 +43,22 @@ fn assoc_comeback_ignores_other_timeout_types_and_malformed_ies() {
 }
 
 #[test]
+fn eap_requests_wait_until_association_reaches_userspace() {
+    assert!(eap_request_waits_for_association(
+        WifiState::Authenticating,
+        false
+    ));
+    assert!(!eap_request_waits_for_association(
+        WifiState::Authenticating,
+        true
+    ));
+    assert!(!eap_request_waits_for_association(
+        WifiState::ConnectedWithoutOffloadRekey,
+        false
+    ));
+}
+
+#[test]
 fn explicit_rejection_errors_preserve_the_status_code() {
     let status = Ieee80211StatusCode::AssocDeniedListenIntervalTooLarge;
     let auth = authentication_rejection_error(status);
