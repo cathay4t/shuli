@@ -1540,13 +1540,12 @@ impl WifiIface {
             None
         };
 
+        let hidden_probe = ssids.iter().any(|ssid| !ssid.is_empty());
         let mut attrs = vec![
             Nl80211Attr::IfIndex(self.core.nl.if_index),
             // Active probe for this chunk's hidden SSIDs plus the
             // wildcard entry for visible networks...
-            Nl80211Attr::ScanSsids(
-                ssids.iter().map(|ssid| ssid.as_str().into()).collect(),
-            ),
+            crate::nl80211::scan_ssids_attr(&ssids),
             Nl80211Attr::SchedScanPlans(vec![Nl80211SchedScanPlan(vec![
                 Nl80211SchedScanPlanAttr::Interval(
                     self.scan.sched_scan_interval_sec,
@@ -1556,6 +1555,9 @@ impl WifiIface {
             // dies without a chance to clean up.
             Nl80211Attr::SocketOwner,
         ];
+        if hidden_probe {
+            attrs.insert(1, crate::nl80211::hidden_scan_ies_attr());
+        }
         if let Some(match_sets) = match_sets {
             attrs.insert(2, Nl80211Attr::SchedScanMatch(match_sets));
         }

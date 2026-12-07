@@ -2,14 +2,15 @@
 
 use futures_util::{TryStream, TryStreamExt};
 use netlink_packet_core::{
-    DefaultNla, EthernetProtocol, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage,
-    NetlinkPayload,
+    DefaultNla, EthernetProtocol, NLA_F_NESTED, NLM_F_ACK, NLM_F_REQUEST,
+    NetlinkMessage, NetlinkPayload,
 };
 use netlink_packet_generic::GenlMessage;
 use wl_nl80211::{
     Ieee80211CapabilityInfo, Ieee80211Element, Ieee80211Elements, Nl80211Attr,
     Nl80211BssInfo, Nl80211Command, Nl80211ConnectionHandle,
     Nl80211ControlPortFrame, Nl80211Error, Nl80211Handle, Nl80211Message,
+    Nl80211ScanFlags,
 };
 
 use crate::{ETH_ALEN, ErrorKind, WifiError};
@@ -22,6 +23,8 @@ const NL80211_ATTR_STA_FLAGS2: u16 = 67;
 pub(crate) const NL80211_ATTR_CONTROL_PORT: u16 = 68;
 /// `BIT(NL80211_STA_FLAG_AUTHORIZED)`.
 const NL80211_STA_FLAG_AUTHORIZED: u32 = 1 << 1;
+/// `NL80211_ATTR_SCAN_SSIDS`: nested list of per-scan SSIDs.
+const NL80211_ATTR_SCAN_SSIDS: u16 = 45;
 
 /// Drain a nl80211 request stream until the kernel ACK/response is
 /// consumed, converting errors into [`WifiError`].
@@ -134,7 +137,17 @@ impl ShuliNl80211Connection {
         let mut builder = wl_nl80211::Nl80211Scan::new(self.if_index);
         match ssids {
             Some(ssids) if !ssids.is_empty() => {
-                builder = builder.ssids(ssids.to_vec());
+                // `Nl80211Scan::new()` seeds a non-nested `ScanSsids`
+                // attribute. Replace both forms; the builder keys its map by
+                // the full attribute kind, including `NLA_F_NESTED`.
+                builder = builder
+                    .remove(NL80211_ATTR_SCAN_SSIDS)
+                    .remove(NL80211_ATTR_SCAN_SSIDS | NLA_F_NESTED)
+                    .replace(scan_ssids_attr(ssids))
+                    .scan_flags(Nl80211ScanFlags::Colocated6Ghz);
+                if ssids.iter().any(|ssid| !ssid.is_empty()) {
+                    builder = builder.replace(Nl80211Attr::Ie(scan_ies()));
+                }
             }
             _ => builder = builder.passive(true),
         }
@@ -555,6 +568,50 @@ async fn get_if_index_and_mac(
     Err(WifiError::new(
         ErrorKind::InterfaceNotFound,
         format!("interface {ifname} not found"),
+    ))
+}
+
+/// IEs used when a scan asks the driver to send directed probes.
+///
+/// The MT7921U firmware only emits directed probe requests during a hardware
+/// scan when the scan IE buffer contains a P2P Capability attribute. Keep the
+/// capability at zero: this is a probe-template workaround, not an
+/// advertisement that shuli implements Wi-Fi Direct. Also carry the extended
+/// capabilities wpa_supplicant uses in its probe requests.
+fn scan_ies() -> Vec<u8> {
+    vec![
+        0x7f, 0x0b, 0x04, 0x00, 0x0a, 0x02, 0x01, 0x00, 0x40, 0x40, 0x00, 0x00,
+        0x20, // Extended Capabilities
+        0xdd, 0x08, 0x50, 0x6f, 0x9a, 0x09, 0x02, 0x02, 0x00,
+        0x00, // P2P Capability (device 0, group 0)
+    ]
+}
+
+pub(crate) fn hidden_scan_ies_attr() -> Nl80211Attr {
+    Nl80211Attr::Ie(scan_ies())
+}
+
+/// Build `NL80211_ATTR_SCAN_SSIDS` with the nested flag the kernel
+/// expects for the list of per-scan SSIDs.
+///
+/// `netlink-packet-nl80211`'s `Nl80211Attr::ScanSsids` emits the same child
+/// attributes without `NLA_F_NESTED`. cfg80211 accepts the request but
+/// ignores the SSID list, which turns a hidden-network scan into a passive
+/// scan. Emit the attribute ourselves until the crate marks it nested.
+pub(crate) fn scan_ssids_attr(ssids: &[String]) -> Nl80211Attr {
+    let mut value = Vec::new();
+    for (index, ssid) in ssids.iter().enumerate() {
+        let length = 4 + ssid.len();
+        value.extend_from_slice(&(length as u16).to_ne_bytes());
+        value.extend_from_slice(&((index as u16 + 1).to_ne_bytes()));
+        value.extend_from_slice(ssid.as_bytes());
+        while !value.len().is_multiple_of(4) {
+            value.push(0);
+        }
+    }
+    Nl80211Attr::Other(DefaultNla::new(
+        NL80211_ATTR_SCAN_SSIDS | NLA_F_NESTED,
+        value,
     ))
 }
 
