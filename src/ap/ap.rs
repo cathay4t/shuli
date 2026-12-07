@@ -3954,9 +3954,30 @@ async fn recv_signal(signal: &mut Option<Signal>) {
 }
 
 fn assoc_response_replay(station: &Station, request: &[u8]) -> Option<Vec<u8>> {
+    // Once EAP or the 4-way handshake has started, the stored response
+    // belongs to that session. Replacing the authenticator on an
+    // association retransmission would restart EAP and duplicate the TLS
+    // flights already exchanged with the station.
+    let handshake_in_progress = station.eap.is_some()
+        || station
+            .wpa
+            .as_ref()
+            .is_some_and(|handshake| !handshake.authorized);
     (!station.last_assoc_response.is_empty()
-        && station.last_assoc_request == request)
-        .then(|| station.last_assoc_response.clone())
+        && (handshake_in_progress
+            || assoc_request_matches(&station.last_assoc_request, request)))
+    .then(|| station.last_assoc_response.clone())
+}
+
+/// Compare association requests while ignoring the 802.11 sequence-control
+/// field. A retransmitted association request can be submitted with a fresh
+/// sequence number, so a byte-for-byte comparison misses the retransmission.
+fn assoc_request_matches(stored: &[u8], request: &[u8]) -> bool {
+    const SEQ_CTRL: std::ops::Range<usize> = 22..24;
+    stored.len() == request.len()
+        && stored.len() >= SEQ_CTRL.end
+        && stored[..SEQ_CTRL.start] == request[..SEQ_CTRL.start]
+        && stored[SEQ_CTRL.end..] == request[SEQ_CTRL.end..]
 }
 
 fn sae_commit_replay(

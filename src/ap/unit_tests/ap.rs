@@ -114,17 +114,45 @@ fn sae_commit_retransmission_replays_the_original_response() {
 }
 
 #[test]
-fn identical_association_retransmission_replays_the_response() {
+fn association_retransmission_replays_the_response() {
     let mut station = test_station(1);
-    assert_eq!(assoc_response_replay(&station, b"assoc"), None);
+    let request = [0x55; 32];
+    assert_eq!(assoc_response_replay(&station, &request), None);
 
-    station.last_assoc_request = b"assoc".to_vec();
+    station.last_assoc_request = request.to_vec();
     station.last_assoc_response = b"response".to_vec();
     assert_eq!(
-        assoc_response_replay(&station, b"assoc"),
+        assoc_response_replay(&station, &request),
         Some(b"response".to_vec())
     );
-    assert_eq!(assoc_response_replay(&station, b"other"), None);
+
+    let mut retransmitted = request;
+    retransmitted[22..24].fill(0xaa);
+    assert_eq!(
+        assoc_response_replay(&station, &retransmitted),
+        Some(b"response".to_vec())
+    );
+
+    let mut changed = request;
+    changed[30] = 0;
+    assert_eq!(assoc_response_replay(&station, &changed), None);
+
+    station.wpa = Some(wpa::StaHandshake {
+        anonce: [0; 32],
+        snonce: None,
+        replay: 1,
+        ptk: None,
+        msg1: Vec::new(),
+        msg3: None,
+        authorized: false,
+        keys_installed: false,
+    });
+    assert_eq!(
+        assoc_response_replay(&station, &changed),
+        Some(b"response".to_vec())
+    );
+    station.wpa.as_mut().unwrap().authorized = true;
+    assert_eq!(assoc_response_replay(&station, &changed), None);
 }
 
 #[tokio::test]
