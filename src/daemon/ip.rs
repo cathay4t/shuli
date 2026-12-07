@@ -130,8 +130,12 @@ async fn apply_static_ip(
         })?;
         handle
             .address()
-            .add_ip(if_index, ip, addr.prefix_length)
-            .replace()
+            .replace(
+                rtnetlink::AddressMessageBuilder::<IpAddr>::new()
+                    .ifindex(if_index)
+                    .address(ip, addr.prefix_length)
+                    .build(),
+            )
             .execute()
             .await
             .map_err(|e| {

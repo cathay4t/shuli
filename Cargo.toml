@@ -41,7 +41,7 @@ netlink-packet-generic = "1.0.0-rc2"
 genetlink = "1.0.0-rc2"
 netlink-proto = "1.0.0-rc2"
 netlink-sys = "1.0.0-rc2"
-rtnetlink = { git = "https://github.com/rust-netlink/rtnetlink.git" }
+rtnetlink = "1.0.0-rc1"
 nl-macsec = { git = "https://github.com/rust-netlink/nl-macsec.git" }
 wl-nl80211 = "1.0.0-rc1"
 netlink-packet-xfrm = { git = "https://github.com/rust-netlink/netlink-packet-xfrm.git" }

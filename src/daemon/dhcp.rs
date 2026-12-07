@@ -384,8 +384,12 @@ async fn apply_dhcpv4_lease(
     let ip = IpAddr::V4(lease.yiaddr);
     handle
         .address()
-        .add_ip(if_index, ip, lease.prefix_length())
-        .replace()
+        .replace(
+            rtnetlink::AddressMessageBuilder::<IpAddr>::new()
+                .ifindex(if_index)
+                .address(ip, lease.prefix_length())
+                .build(),
+        )
         .execute()
         .await
         .map_err(|e| {
