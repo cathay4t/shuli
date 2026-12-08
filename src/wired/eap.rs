@@ -280,7 +280,6 @@ pub struct EapClient {
     peer_mac: Option<[u8; 6]>,
     session: EapSession,
 }
-// coverage: integration-only-start
 impl EapClient {
     /// Open the raw EAPOL socket on `iface_name` and prepare the EAP
     /// peer with the given credentials.
@@ -599,7 +598,6 @@ fn read_sysfs_mac(iface: &str) -> Result<[u8; 6], WifiError> {
 fn io_err(e: io::Error) -> WifiError {
     WifiError::new(ErrorKind::Io, e.to_string())
 }
-// coverage: integration-only-end
 
 #[cfg(test)]
 #[path = "unit_tests/eap.rs"]

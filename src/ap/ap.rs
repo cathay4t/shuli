@@ -898,7 +898,6 @@ fn parse_hex(value: &str) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-// coverage: integration-only-start
 impl ApDaemon {
     /// Create the daemon, create/configure its BSSes and start beaconing.
     pub async fn start(config: ApConfig) -> Result<Self, WifiError> {
@@ -4043,7 +4042,6 @@ impl ApDaemon {
         ok("disassociated")
     }
 }
-// coverage: integration-only-end
 /// First PMKID from the RSNE of an association request, if any.
 fn assoc_pmkid(assoc_ies: &[u8]) -> Option<[u8; 16]> {
     let rsne = wl_nl80211::find_ie(assoc_ies, wl_nl80211::ELEMENT_ID_RSN)?;
@@ -4389,7 +4387,6 @@ fn build_eap_config(
     }
 }
 
-// coverage: integration-only-start
 async fn prepare_bsses(
     handle: &mut Nl80211Handle,
     mgmt_handle: &mut Nl80211Handle,
@@ -4540,7 +4537,6 @@ async fn prepare_bsses(
     }
     Ok(())
 }
-// coverage: integration-only-end
 async fn create_interface_without_mac(
     handle: &mut Nl80211Handle,
     wiphy: u32,
@@ -4955,7 +4951,6 @@ async fn stop_bss(
     log::info!("stopped BSS {}", bss.iface);
     Ok(())
 }
-// coverage: integration-only-start
 #[allow(clippy::too_many_arguments)]
 async fn send_assoc_response(
     handle: &mut Nl80211Handle,
@@ -4979,7 +4974,6 @@ async fn send_assoc_response(
     frame.extend_from_slice(&body);
     nl::send_frame(handle, bss.if_index, bss.freq, frame).await
 }
-// coverage: integration-only-end
 fn bind_control_socket(path: &Path) -> Result<UnixListener, WifiError> {
     let listener = UnixListener::bind(path).map_err(|e| {
         WifiError::new(
@@ -5002,7 +4996,6 @@ fn bind_control_socket(path: &Path) -> Result<UnixListener, WifiError> {
         })?;
     Ok(listener)
 }
-// coverage: integration-only-start
 async fn run_control_server(
     listener: UnixListener,
     control_tx: mpsc::UnboundedSender<ControlCall>,
@@ -5134,7 +5127,6 @@ pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
     let mut daemon = ApDaemon::start(config).await?;
     daemon.run().await
 }
-// coverage: integration-only-end
 #[cfg(test)]
 #[path = "unit_tests/ap.rs"]
 mod unit_tests;

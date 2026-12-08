@@ -52,5 +52,3 @@ impl WifiIface {
         self.core.nl.connect(plan.attrs).await
     }
 }
-
-// coverage: integration-only

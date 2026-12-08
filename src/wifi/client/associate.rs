@@ -66,7 +66,6 @@ impl WifiIface {
         true
     }
 
-    // coverage: integration-only-start
     /// Send `NL80211_CMD_ASSOCIATE` for the selected BSS.
     ///
     /// `ie` carries the RSN element built for the network's security mode
@@ -102,7 +101,6 @@ impl WifiIface {
         self.link.assoc_wpa_ie = plan.assoc_wpa_ie;
         self.core.nl.associate(plan.attrs).await
     }
-    // coverage: integration-only-end
 }
 
 impl WifiIface {
@@ -266,7 +264,6 @@ impl WifiIface {
         self.pmksa_cache.insert(entry);
     }
 
-    // coverage: integration-only-start
     /// Hand a PMKSA entry to the driver/firmware cache
     /// (`NL80211_CMD_SET_PMKSA`). Best effort: mac80211-based drivers
     /// (including mac80211_hwsim) return `-EOPNOTSUPP`, and the
@@ -285,7 +282,6 @@ impl WifiIface {
             Err(e) => log::debug!("driver PMKSA cache not available: {e}"),
         }
     }
-    // coverage: integration-only-end
 
     /// Drop every cached PMKSA for `ssid` from both the userspace and
     /// the driver/firmware cache, e.g. because the network's password or

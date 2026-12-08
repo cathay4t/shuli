@@ -290,7 +290,6 @@ impl Drop for AddInterfaceGuard {
             .remove(&self.name);
     }
 }
-// coverage: integration-only-start
 impl WifiClient {
     /// Create an empty manager. Interfaces can be added as they appear.
     pub async fn new() -> Result<Self, WifiError> {
@@ -692,8 +691,6 @@ impl WifiClient {
         let _ = self.service.events_tx.send(Arc::new(event));
     }
 }
-// coverage: integration-only-end
-// coverage: integration-only-start
 impl Drop for WifiService {
     fn drop(&mut self) {
         if let Some(task) = self
@@ -726,8 +723,6 @@ impl Drop for WifiService {
         }
     }
 }
-// coverage: integration-only-end
-// coverage: integration-only-start
 async fn perform_shutdown(service: &WifiService) {
     let workers = {
         let mut registration = service
@@ -779,8 +774,6 @@ async fn perform_shutdown(service: &WifiService) {
         .events_tx
         .send(Arc::new(WifiSubscriptionEvent::ClientShutdown));
 }
-// coverage: integration-only-end
-// coverage: integration-only-start
 impl WifiInterface {
     /// Return the manager that owns this interface.
     pub fn client(&self) -> WifiClient {
@@ -960,8 +953,6 @@ impl WifiInterface {
         }
     }
 }
-// coverage: integration-only-end
-// coverage: integration-only-start
 async fn run_interface_worker(
     mut iface: WifiIface,
     id: WifiInterfaceId,
@@ -1033,7 +1024,6 @@ async fn run_interface_worker(
         }
     }
 }
-// coverage: integration-only-end
 fn build_state(
     iface: &WifiIface,
     id: WifiInterfaceId,
@@ -1079,7 +1069,6 @@ fn build_state(
     }
 }
 
-// coverage: integration-only-start
 async fn shutdown_worker(mut worker: WorkerRecord) {
     let (reply, result) = oneshot::channel();
     let sent = worker.event_tx.control(IfaceControl::Shutdown { reply });
@@ -1114,7 +1103,6 @@ fn mark_interface_unavailable(worker: &WorkerRecord) {
     unavailable.revision = unavailable.revision.wrapping_add(1);
     let _ = worker.state_tx.send(Arc::new(unavailable));
 }
-// coverage: integration-only-end
 
 fn interface_gone(name: &str) -> WifiError {
     WifiError::new(

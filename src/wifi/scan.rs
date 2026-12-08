@@ -483,7 +483,6 @@ pub(crate) fn best_retry_candidate(
         .max_by(|a, b| a.0.cmp(&b.0))
         .cloned()
 }
-// coverage: integration-only-start
 impl WifiIface {
     /// Why `security` cannot be joined on the detected MLME path.
     pub(crate) fn mlme_security_unsupported(
@@ -1112,7 +1111,6 @@ impl WifiIface {
         Ok(())
     }
 }
-// coverage: integration-only-end
 /// Element ID of a vendor specific element; the WPA IE below uses it.
 const IE_ID_VENDOR: u8 = 0xDD;
 /// WPA vendor IE OUI (Microsoft): 00:50:F2, type 1 = WPA (WPA1/TKIP).

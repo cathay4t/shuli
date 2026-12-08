@@ -134,7 +134,6 @@ pub struct WiredClient {
 }
 
 impl WiredClient {
-    // coverage: integration-only-start
     /// Create a wired 802.1X/EAP client (compatibility constructor).
     pub fn init(iface_name: &str, eap: &EapConfig) -> Result<Self, WifiError> {
         Self::init_with_auth(iface_name, WiredAuth::Eap(eap.clone()))
@@ -167,7 +166,6 @@ impl WiredClient {
             state: WiredState::Init,
         })
     }
-    // coverage: integration-only-end
 
     pub fn state(&self) -> WiredState {
         self.state
@@ -244,7 +242,6 @@ impl WiredClient {
         Ok(self.state)
     }
 
-    // coverage: integration-only-start
     /// Release resources: remove the MACsec netdev and its SAs.
     pub async fn shutdown(&mut self) -> Result<(), WifiError> {
         match &mut self.mode {
@@ -256,9 +253,7 @@ impl WiredClient {
             Mode::Macsec(session) => session.shutdown().await,
         }
     }
-    // coverage: integration-only-end
 
-    // coverage: integration-only-start
     /// Advance the wired authentication flow by one step.
     pub async fn run(&mut self) -> Result<WiredState, WifiError> {
         self.state = match &mut self.mode {
@@ -274,5 +269,4 @@ impl WiredClient {
         };
         Ok(self.state)
     }
-    // coverage: integration-only-end
 }

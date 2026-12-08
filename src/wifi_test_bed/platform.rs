@@ -78,7 +78,6 @@ pub(crate) fn phy_name(interface: &str) -> Result<String, String> {
         })
 }
 
-// coverage: integration-only-start
 /// Maximum number of AP interfaces the wiphy advertises in any valid
 /// interface combination. `None` means the driver did not report a
 /// combination containing AP mode.
@@ -99,7 +98,6 @@ pub(crate) fn max_ap_interfaces(phy: &str) -> Result<Option<usize>, String> {
     }
     Ok(ap_interface_limit(&String::from_utf8_lossy(&output.stdout)))
 }
-// coverage: integration-only-end
 
 fn ap_interface_limit(info: &str) -> Option<usize> {
     let section = info

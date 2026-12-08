@@ -15,7 +15,6 @@
 - Implement outbound multi-peer selection and failover for connections
   with multiple configured peers.
 - Add responder-side stateless COOKIE challenge generation.
-- Measure and record changed-line coverage for the new IPsec code.
 
 ## WiFi AP and test-bed improvement tasks
 

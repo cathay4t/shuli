@@ -112,5 +112,3 @@ impl ApIo for NetlinkApIo<'_> {
         Ok(())
     }
 }
-
-// coverage: integration-only

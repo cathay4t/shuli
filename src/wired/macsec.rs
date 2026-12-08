@@ -167,7 +167,6 @@ fn validate_macsec_link(
         Err(mismatches.join("; "))
     }
 }
-// coverage: integration-only-start
 async fn link_by_name(
     handle: &rtnetlink::Handle,
     name: &str,
@@ -178,7 +177,6 @@ async fn link_by_name(
         .await
         .map_err(|e| macsec_err(format!("read link {name}: {e}")))
 }
-// coverage: integration-only-end
 /// Drop the initial packet number from a TX SA after it reached the
 /// kernel.  `nl-macsec` re-applies the configured PN on every call, so
 /// keeping it would rewind the live SA (and the peer's replay window)
@@ -210,7 +208,6 @@ pub(crate) struct MacsecDevice {
     macsec: MacsecHandle,
     desired: NlMacsecConfig,
 }
-// coverage: integration-only-start
 impl MacsecDevice {
     /// Create (or reuse) a MACsec netdev on `base_iface` with `sci`.
     pub(crate) async fn create(
@@ -514,7 +511,6 @@ impl MacsecDevice {
         Ok(())
     }
 }
-// coverage: integration-only-end
 fn libc_if_nametoindex(name: &str) -> Option<u32> {
     let name = CString::new(name).ok()?;
     let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
