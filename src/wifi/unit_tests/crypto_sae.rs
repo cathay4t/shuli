@@ -572,3 +572,118 @@ fn test_sae_groups_20_and_21_complete_h2e_and_hnp() {
         }
     }
 }
+
+#[test]
+fn test_sae_rejects_unsupported_groups_and_bad_peer_values() {
+    let (mac_sta, mac_ap) = test_macs();
+    let err = SaeAuth::new_with_group(
+        99,
+        "12345678",
+        "Test-WIFI",
+        mac_sta,
+        mac_ap,
+        true,
+        false,
+        None,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unsupported SAE group"));
+    assert!(crate::crypto::sae::sae_group_lengths(99).is_none());
+
+    let new = || {
+        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+            .unwrap()
+    };
+
+    let mut auth = new();
+    assert!(
+        auth.process_commit(&[], &[])
+            .unwrap_err()
+            .to_string()
+            .contains("too short")
+    );
+    assert!(
+        auth.process_commit(&[0xff; 32], &[0u8; 64])
+            .unwrap_err()
+            .to_string()
+            .contains("out of range")
+    );
+    assert!(
+        auth.process_commit(&[0u8; 32], &[0u8; 64])
+            .unwrap_err()
+            .to_string()
+            .contains("zero")
+    );
+    let mut scalar = [0u8; 32];
+    scalar[31] = 1;
+    assert!(
+        auth.process_commit(&scalar, &[0x99; 64])
+            .unwrap_err()
+            .to_string()
+            .contains("reconstruct peer element")
+    );
+    let confirm = [1u8, 0u8];
+    let mut confirm_body = confirm.to_vec();
+    confirm_body.extend_from_slice(&[0u8; 32]);
+    assert!(
+        auth.process_confirm(&confirm_body)
+            .unwrap_err()
+            .to_string()
+            .contains("no KCK")
+    );
+    assert!(
+        auth.retransmit_confirm()
+            .unwrap_err()
+            .to_string()
+            .contains("no KCK")
+    );
+    assert!(auth.pmk().is_none());
+    assert!(auth.pmkid().is_none());
+}
+
+#[test]
+fn test_commit_with_token_generates_a_commit_when_none_was_sent() {
+    let (mac_sta, mac_ap) = test_macs();
+    let mut auth =
+        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+            .unwrap();
+    let token = [0x55u8; 16];
+    let auth_data = auth.build_commit_with_token(&token).unwrap();
+    let body = &auth_data[4..];
+    assert_eq!(&body[..2], &19u16.to_le_bytes());
+    assert_eq!(body.len(), 2 + 32 + 64 + 3 + token.len());
+    assert_eq!(&body[98..101], &[0xff, 1 + token.len() as u8, 0x5d]);
+}
+
+#[test]
+fn test_auth_method_rejects_bad_commit_payloads() {
+    let (mac_sta, mac_ap) = test_macs();
+    let mut auth = AuthMethod::new_sae(
+        "12345678",
+        "Test-WIFI",
+        mac_sta,
+        mac_ap,
+        true,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(
+        auth.process_frame(1, 0, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("too short")
+    );
+    assert!(
+        auth.process_frame(1, 0, &20u16.to_le_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported SAE group")
+    );
+    assert!(
+        auth.process_frame(1, 0, &19u16.to_le_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("too short")
+    );
+}

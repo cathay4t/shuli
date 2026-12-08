@@ -416,3 +416,113 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    fn response_body(
+        challenge_id: u8,
+        peer_challenge: &[u8; 16],
+        nt_response: &[u8; 24],
+        name: &[u8],
+    ) -> Vec<u8> {
+        let mut body = vec![OP_RESPONSE, challenge_id, 0, 0, 49];
+        body.extend_from_slice(peer_challenge);
+        body.extend_from_slice(&[0u8; 8]);
+        body.extend_from_slice(nt_response);
+        body.push(0);
+        body.extend_from_slice(name);
+        let length = body.len() as u16;
+        body[2..4].copy_from_slice(&length.to_be_bytes());
+        body
+    }
+
+    #[test]
+    fn mschapv2_reports_state_size_and_credential_failures() {
+        let config = EapMschapv2ServerConfig::from_users([(
+            "user".to_string(),
+            "password".to_string(),
+        )]);
+        let mut initial = config.new_method();
+        assert!(
+            initial
+                .handle_response(1, &[])
+                .unwrap_err()
+                .msg
+                .contains("unexpected")
+        );
+
+        let mut malformed = config.new_method();
+        malformed.start_request(1);
+        assert!(
+            malformed
+                .handle_response(1, &[])
+                .unwrap_err()
+                .msg
+                .contains("malformed")
+        );
+
+        let mut anonymous = config.new_method();
+        anonymous.start_request(1);
+        let peer = [0x42u8; 16];
+        let response = response_body(1, &peer, &[0u8; 24], b"");
+        assert!(
+            anonymous
+                .handle_response(1, &response)
+                .unwrap_err()
+                .msg
+                .contains("without an identity")
+        );
+
+        let mut unknown = config.new_method();
+        unknown.start_request(1);
+        let response = response_body(1, &peer, &[0u8; 24], b"unknown");
+        assert!(
+            unknown
+                .handle_response(1, &response)
+                .unwrap_err()
+                .msg
+                .contains("unknown EAP-MSCHAPv2 user")
+        );
+
+        let mut wrong = config.new_method();
+        wrong.set_identity("user");
+        let request = wrong.start_request(3);
+        let auth_challenge: [u8; 16] = request[5..21].try_into().unwrap();
+        let challenge = challenge_hash(&peer, &auth_challenge, b"user");
+        let nt_response =
+            challenge_response(&challenge, &nt_password_hash("wrong"));
+        let response = response_body(3, &peer, &nt_response, b"user");
+        let err = wrong.handle_response(3, &response).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::WrongPassword);
+    }
+
+    #[test]
+    fn mschapv2_success_ack_must_use_the_success_opcode() {
+        let config = EapMschapv2ServerConfig::from_users([(
+            "user".to_string(),
+            "password".to_string(),
+        )]);
+        let mut server = config.new_method();
+        server.set_identity("user");
+        let request = server.start_request(7);
+        let auth_challenge: [u8; 16] = request[5..21].try_into().unwrap();
+        let peer = [0x42u8; 16];
+        let challenge = challenge_hash(&peer, &auth_challenge, b"user");
+        let nt_response =
+            challenge_response(&challenge, &nt_password_hash("password"));
+        let response = response_body(7, &peer, &nt_response, b"user");
+        assert!(matches!(
+            server.handle_response(7, &response).unwrap(),
+            EapServerMethodAction::Respond(_)
+        ));
+        assert!(
+            server
+                .handle_response(7, &[OP_RESPONSE])
+                .unwrap_err()
+                .msg
+                .contains("rejected")
+        );
+    }
+}

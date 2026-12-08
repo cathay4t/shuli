@@ -262,9 +262,7 @@ pub fn parse_eap_credentials(
             continue;
         }
         let mut fields = line.split_whitespace();
-        let Some(raw_user) = fields.next() else {
-            continue;
-        };
+        let raw_user = fields.next().expect("non-empty line has a user");
         let line_method = fields.next().unwrap_or("TLS");
         if !line_method.eq_ignore_ascii_case(method) {
             continue;
@@ -305,9 +303,7 @@ pub fn parse_eap_users(text: &str) -> Vec<String> {
             continue;
         }
         let mut fields = line.split_whitespace();
-        let Some(raw_user) = fields.next() else {
-            continue;
-        };
+        let raw_user = fields.next().expect("non-empty line has a user");
         let method = fields.next().unwrap_or("TLS");
         if !method.eq_ignore_ascii_case("TLS") {
             continue;

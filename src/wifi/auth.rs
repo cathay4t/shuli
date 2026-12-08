@@ -28,6 +28,7 @@ use crate::{
 };
 
 /// What the client should do after processing an authentication frame.
+#[derive(Debug)]
 pub(crate) enum AuthAction {
     /// Keep waiting for more authentication frames.
     Continue,

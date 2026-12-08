@@ -189,3 +189,74 @@ mod tests {
         assert!(server.msk().is_none(), "EAP-MD5 has no keying material");
     }
 }
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    fn digest(identifier: u8, password: &[u8], challenge: &[u8]) -> [u8; 16] {
+        let mut hash = Md5::new();
+        hash.update([identifier]);
+        hash.update(password);
+        hash.update(challenge);
+        hash.finalize().into()
+    }
+
+    #[test]
+    fn md5_reports_state_size_and_credential_failures() {
+        let config = EapMd5ServerConfig::from_users([(
+            "user".to_string(),
+            "password".to_string(),
+        )]);
+        let mut unstarted = config.new_method();
+        assert!(
+            unstarted
+                .handle_response(1, &[])
+                .unwrap_err()
+                .msg
+                .contains("unexpected")
+        );
+
+        let mut malformed = config.new_method();
+        malformed.start_request(1);
+        assert!(
+            malformed
+                .handle_response(1, &[])
+                .unwrap_err()
+                .msg
+                .contains("malformed")
+        );
+
+        let mut anonymous = config.new_method();
+        anonymous.start_request(1);
+        let mut response = vec![CHALLENGE_LEN as u8];
+        response.extend_from_slice(&[0u8; CHALLENGE_LEN]);
+        assert!(
+            anonymous
+                .handle_response(1, &response)
+                .unwrap_err()
+                .msg
+                .contains("without an identity")
+        );
+
+        let mut unknown = config.new_method();
+        unknown.set_identity("unknown");
+        unknown.start_request(1);
+        assert!(
+            unknown
+                .handle_response(1, &response)
+                .unwrap_err()
+                .msg
+                .contains("unknown EAP-MD5 user")
+        );
+
+        let mut wrong = config.new_method();
+        wrong.set_identity("user");
+        let request = wrong.start_request(3);
+        let challenge = &request[1..1 + CHALLENGE_LEN];
+        let mut response = vec![CHALLENGE_LEN as u8];
+        response.extend_from_slice(&digest(3, b"wrong", challenge));
+        let err = wrong.handle_response(3, &response).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::WrongPassword);
+    }
+}

@@ -566,3 +566,93 @@ fn pairwise_256_cipher_derives_and_delivers_a_256_bit_tk() {
     assert_eq!(gtk.len(), 32);
     assert_eq!(kdes.igtk.expect("IGTK").key.len(), 32);
 }
+
+#[test]
+fn peer_configuration_without_an_oci_mapping_falls_back_to_no_ocv() {
+    let (mut auth, _) = setup();
+    auth.configure_peer(true, true, 6000);
+    assert!(!auth.ocv);
+    assert!(auth.oci.is_none());
+}
+
+#[test]
+fn cached_pmk_and_ft_constructors_keep_the_configured_security() {
+    let mut bss = BssConfig::new("Cached");
+    bss.security = SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        pmf: crate::config::Pmf::Optional,
+        beacon_prot: true,
+        pairwise_cipher: Cipher::Ccmp256,
+        ..Default::default()
+    };
+    let group = GroupKeys::new(&bss.security);
+    let cached = PskAuth::from_pmk(&bss, [0x11; 32], &group).expect("PSK auth");
+    assert_eq!(cached.pmk, [0x11; 32]);
+    assert_eq!(cached.desc_version, 2);
+    assert_eq!(cached.pairwise_key_len, 32);
+    assert!(cached.beacon_prot);
+
+    bss.security.mode = SecurityMode::Wpa2Eap;
+    assert!(PskAuth::from_pmk(&bss, [0x11; 32], &group).is_none());
+
+    bss.security.mode = SecurityMode::FtSae;
+    let pmk_r1 = PmkR1 {
+        key: [0x22; 32],
+        name: [0x33; 16],
+    };
+    let ft = PskAuth::from_ft(&bss, pmk_r1, MicAlg::AesCmac, 0, &group);
+    assert!(ft.mfp);
+    assert!(ft.ft_pmk_r1.is_some());
+    assert_eq!(ft.pairwise_key_len, 32);
+}
+
+#[test]
+fn ft_ptk_derivation_extends_to_256_bit_ciphers() {
+    let pmk_r1 = PmkR1 {
+        key: [0x22; 32],
+        name: [0x33; 16],
+    };
+    let ptk = derive_ptk(
+        &[0u8; 32],
+        Some(&pmk_r1),
+        [0x02, 0, 0, 0, 1, 0],
+        [0x02, 0, 0, 0, 0, 1],
+        &[0x44; 32],
+        &[0x55; 32],
+        MicAlg::AesCmac,
+        32,
+    );
+    assert_eq!(ptk.len(), 64);
+}
+
+#[test]
+fn group_rekey_delivers_bigtk_and_oci_and_rejects_missing_oci() {
+    let (mut auth, ptk) = setup();
+    auth.beacon_prot = true;
+    auth.configure_peer(true, true, 2412);
+    let msg1 = build_group_msg1(&auth, &ptk, 3).unwrap();
+    let frame = parse_key_frame(&msg1).unwrap();
+    let kek: [u8; KEK_LEN] =
+        ptk[KCK_LEN..KCK_LEN + KEK_LEN].try_into().unwrap();
+    let plain = aes_key_unwrap(&kek, &frame.key_data).unwrap();
+    let kdes = parse_key_data_kdes(&plain);
+    assert_eq!(kdes.bigtk.expect("BIGTK").key, auth.group.bigtk);
+    assert_eq!(wl_nl80211::parse_oci_kde(&plain).expect("OCI").channel, 1);
+    assert!(
+        build_group_msg1(&auth, &[0u8; 16], 3)
+            .unwrap_err()
+            .msg
+            .contains("PTK is too short")
+    );
+
+    let mut pdu = Ieee80211EapolKeyFrame::build_group_message_2(
+        4,
+        &[0u8; 8],
+        auth.desc_version,
+    );
+    Ieee80211EapolKeyFrame::set_mic(&mut pdu, &[0u8; 16]);
+    let msg2 = Ieee80211EapolKeyFrame::parse(&pdu).unwrap();
+    let err = process_group_msg2(&auth, &ptk, 4, &msg2).unwrap_err();
+    assert!(err.to_string().contains("OCI"), "{err}");
+}

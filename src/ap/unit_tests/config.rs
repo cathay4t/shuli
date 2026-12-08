@@ -894,3 +894,87 @@ fn example_apd_config_parses() {
         .join("../../examples/apd_config.yml");
     ApConfig::load(&path).expect("example AP config");
 }
+
+fn config_with_security(security: SecurityConfig) -> ApConfig {
+    let mut bss = bss("test");
+    bss.security = security;
+    ApConfig {
+        control_socket: None,
+        radios: vec![RadioConfig {
+            interface: Some("wlan0".to_string()),
+            bss: vec![bss],
+            ..Default::default()
+        }],
+    }
+}
+
+#[test]
+fn security_validation_rejects_every_invalid_hardening_combination() {
+    let base = || SecurityConfig {
+        mode: SecurityMode::Wpa2Psk,
+        passphrase: Some("12345678".to_string()),
+        pmf: Pmf::Optional,
+        ..Default::default()
+    };
+
+    let mut security = base();
+    security.group_cipher = Cipher::BipCmac128;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = base();
+    security.pairwise_cipher = Cipher::Tkip;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = base();
+    security.mode = SecurityMode::Sae;
+    security.sae_password = Some("12345678".to_string());
+    security.pmf = Pmf::Disabled;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = base();
+    security.mode = SecurityMode::Wpa3Eap;
+    security.pmf = Pmf::Optional;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = base();
+    security.mode = SecurityMode::FtSae;
+    security.pmf = Pmf::Optional;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = base();
+    security.pmf = Pmf::Disabled;
+    security.ocv = true;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = base();
+    security.pmf = Pmf::Disabled;
+    security.beacon_prot = true;
+    assert!(config_with_security(security).validate().is_err());
+
+    let mut security = SecurityConfig {
+        mode: SecurityMode::Open,
+        eap: Some(EapServerConfig::default()),
+        ..Default::default()
+    };
+    assert!(config_with_security(security.clone()).validate().is_err());
+
+    security = base();
+    security.mode = SecurityMode::Wpa2Eap;
+    assert!(config_with_security(security.clone()).validate().is_err());
+
+    security.eap = Some(EapServerConfig::default());
+    assert!(config_with_security(security.clone()).validate().is_err());
+
+    security.eap = Some(EapServerConfig {
+        method: EapMethod::Mschapv2,
+        ..Default::default()
+    });
+    assert!(config_with_security(security.clone()).validate().is_err());
+
+    security.eap = Some(EapServerConfig {
+        method: EapMethod::Md5,
+        users: Some("/tmp/eap-users".to_string()),
+        ..Default::default()
+    });
+    assert!(config_with_security(security).validate().is_err());
+}

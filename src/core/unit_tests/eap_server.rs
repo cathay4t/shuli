@@ -267,4 +267,10 @@ fn eap_user_parser_selects_methods_and_passwords() {
         )
         .is_err()
     );
+    let skipped = crate::eap_server::parse_eap_credentials(
+        "\n# comment\n\"\" MD5 \"password\"\n",
+        "MD5",
+    )
+    .expect("skipped users");
+    assert!(skipped.is_empty());
 }

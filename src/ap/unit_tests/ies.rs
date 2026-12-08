@@ -500,3 +500,21 @@ fn every_cipher_selector_matches_its_ieee_suite_type() {
         assert_eq!(cipher_selector(cipher), [0x00, 0x0f, 0xac, suite]);
     }
 }
+
+#[test]
+fn cipher_suite_maps_every_configured_cipher() {
+    use wl_nl80211::Ieee80211CipherSuite as Suite;
+    for (cipher, suite) in [
+        (Cipher::Ccmp128, Suite::Ccmp128),
+        (Cipher::Ccmp256, Suite::Ccmp256),
+        (Cipher::Gcmp128, Suite::Gcmp128),
+        (Cipher::Gcmp256, Suite::Gcmp256),
+        (Cipher::Tkip, Suite::Tkip),
+        (Cipher::BipCmac128, Suite::BipCmac128),
+        (Cipher::BipCmac256, Suite::BipCmac256),
+        (Cipher::BipGmac128, Suite::BipGmac128),
+        (Cipher::BipGmac256, Suite::BipGmac256),
+    ] {
+        assert_eq!(cipher_suite(cipher), suite, "{cipher:?}");
+    }
+}

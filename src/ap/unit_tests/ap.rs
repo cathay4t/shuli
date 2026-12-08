@@ -14,20 +14,23 @@ use wl_nl80211::Nl80211Attr;
 use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
-    BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
+    BssEapConfig, BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
     NL80211_ATTR_AP_ISOLATE, NeighborBand, SaeSession, Station,
     WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION, akm_suite, ap_isolate_attr,
     assoc_response_replay, bind_control_socket, build_eap_config,
-    channel_number, deleted_station_attrs, ft_assoc_ies, handle_control_client,
-    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
-    nl80211_hidden_ssid_mode, ok, remember_sae_commit, run_control_server,
-    sae_commit_body, sae_commit_replay, sae_h2e_token_matches,
-    should_answer_probe, start_ap_security_attrs, start_bss,
-    station_blocks_group_rekey, station_inactive_time, stop_bss,
+    channel_number, cipher_suite, deleted_station_attrs, ft_assoc_ies,
+    handle_control_client, inactivity_timeout, neighbor_operating_class,
+    neighbor_phy_type, nl80211_hidden_ssid_mode, ok, remember_sae_commit,
+    run_control_server, sae_commit_body, sae_commit_replay,
+    sae_h2e_token_matches, should_answer_probe, start_ap_security_attrs,
+    start_bss, station_blocks_group_rekey, station_inactive_time, stop_bss,
     validate_peer_security,
 };
 use crate::{
-    config::{IgnoreBroadcastSsid, SecurityConfig, SecurityMode},
+    config::{
+        EapMethod, EapServerConfig, IgnoreBroadcastSsid, SecurityConfig,
+        SecurityMode,
+    },
     control::{ApControlClient, ApControlRequest, ApControlResponse},
     ies,
     io::ApIo,
@@ -1025,4 +1028,113 @@ fn ocv_rejects_ocvc_without_management_frame_protection() {
         validate_peer_security(&bss, &rsne).unwrap_err(),
         WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION
     );
+}
+
+#[test]
+fn cipher_suite_maps_every_configured_cipher() {
+    use wl_nl80211::Ieee80211CipherSuite as Suite;
+
+    use crate::config::Cipher;
+    for (cipher, suite) in [
+        (Cipher::Ccmp128, Suite::Ccmp128),
+        (Cipher::Ccmp256, Suite::Ccmp256),
+        (Cipher::Gcmp128, Suite::Gcmp128),
+        (Cipher::Gcmp256, Suite::Gcmp256),
+        (Cipher::Tkip, Suite::Tkip),
+        (Cipher::BipCmac128, Suite::BipCmac128),
+        (Cipher::BipCmac256, Suite::BipCmac256),
+        (Cipher::BipGmac128, Suite::BipGmac128),
+        (Cipher::BipGmac256, Suite::BipGmac256),
+    ] {
+        assert_eq!(cipher_suite(cipher), suite, "{cipher:?}");
+    }
+}
+
+#[test]
+fn runtime_eap_config_exposes_methods_and_identities() {
+    use shuli_core::{
+        eap::{TYPE_MD5, TYPE_MSCHAPV2},
+        eap_md5_server::EapMd5ServerConfig,
+        eap_mschapv2_server::EapMschapv2ServerConfig,
+    };
+
+    let mschap =
+        BssEapConfig::Mschapv2(EapMschapv2ServerConfig::from_users([(
+            "mschap-user".to_string(),
+            "password".to_string(),
+        )]));
+    assert_eq!(mschap.new_method().unwrap().method_type(), TYPE_MSCHAPV2);
+    assert_eq!(mschap.identities(), Some(vec!["mschap-user".to_string()]));
+
+    let md5 = BssEapConfig::Md5(EapMd5ServerConfig::from_users([(
+        "md5-user".to_string(),
+        "password".to_string(),
+    )]));
+    assert_eq!(md5.new_method().unwrap().method_type(), TYPE_MD5);
+    assert_eq!(md5.identities(), Some(vec!["md5-user".to_string()]));
+}
+
+fn eap_bss(
+    method: EapMethod,
+    users: Option<PathBuf>,
+) -> crate::config::BssConfig {
+    let mut bss = crate::config::BssConfig::new("eap");
+    bss.security.mode = SecurityMode::Wpa2Eap;
+    bss.security.eap = Some(EapServerConfig {
+        method,
+        ca_cert: String::new(),
+        server_cert: String::new(),
+        private_key: String::new(),
+        users: users.map(|path| path.display().to_string()),
+    });
+    bss
+}
+
+#[test]
+fn build_eap_config_loads_mschapv2_and_md5_users() {
+    use shuli_core::eap::{TYPE_MD5, TYPE_MSCHAPV2};
+
+    let path = std::env::temp_dir()
+        .join(format!("shuli-ap-eap-users-{}", std::process::id()));
+    std::fs::write(
+        &path,
+        "\"tls-user\" TLS\n\"mschap-user\" MSCHAPV2 \
+         \"mschap-password\"\n\"md5-user\" MD5 \"md5-password\"\n",
+    )
+    .unwrap();
+
+    let mschap =
+        build_eap_config(&eap_bss(EapMethod::Mschapv2, Some(path.clone())))
+            .unwrap()
+            .expect("MSCHAPv2 config");
+    assert_eq!(mschap.new_method().unwrap().method_type(), TYPE_MSCHAPV2);
+    assert_eq!(mschap.identities(), Some(vec!["mschap-user".to_string()]));
+
+    let md5 = build_eap_config(&eap_bss(EapMethod::Md5, Some(path.clone())))
+        .unwrap()
+        .expect("MD5 config");
+    assert_eq!(md5.new_method().unwrap().method_type(), TYPE_MD5);
+    assert_eq!(md5.identities(), Some(vec!["md5-user".to_string()]));
+
+    let no_users = std::env::temp_dir()
+        .join(format!("shuli-ap-eap-no-users-{}", std::process::id()));
+    std::fs::write(&no_users, "\"tls-user\" TLS\n").unwrap();
+    assert!(
+        build_eap_config(
+            &eap_bss(EapMethod::Mschapv2, Some(no_users.clone()),)
+        )
+        .is_err()
+    );
+
+    let missing = std::env::temp_dir()
+        .join(format!("shuli-ap-eap-missing-{}", std::process::id()));
+    let err =
+        match build_eap_config(&eap_bss(EapMethod::Mschapv2, Some(missing))) {
+            Ok(_) => panic!("missing EAP user file must be rejected"),
+            Err(err) => err,
+        };
+    assert!(err.msg.contains("read EAP user file"));
+
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(no_users);
 }

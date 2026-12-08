@@ -1088,10 +1088,19 @@ pub(crate) async fn install_gtk(
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), WifiError> {
-    let attrs = wl_nl80211::Nl80211Key::new_gtk(if_index, gtk.to_vec(), index)
-        .cipher(cipher)
-        .build();
+    let attrs = gtk_attrs(if_index, gtk, index, cipher);
     drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+fn gtk_attrs(
+    if_index: u32,
+    gtk: &[u8],
+    index: u8,
+    cipher: wl_nl80211::Ieee80211CipherSuite,
+) -> Vec<Nl80211Attr> {
+    wl_nl80211::Nl80211Key::new_gtk(if_index, gtk.to_vec(), index)
+        .cipher(cipher)
+        .build()
 }
 
 /// Install the integrity group temporal key (IGTK) with `cipher`.
@@ -1124,6 +1133,16 @@ pub(crate) async fn install_bigtk(
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), WifiError> {
+    let attrs = bigtk_attrs(if_index, bigtk, index, cipher);
+    drain(handle.connection().new_key(attrs).execute().await).await
+}
+
+fn bigtk_attrs(
+    if_index: u32,
+    bigtk: &[u8],
+    index: u8,
+    cipher: wl_nl80211::Ieee80211CipherSuite,
+) -> Vec<Nl80211Attr> {
     use wl_nl80211::{Nl80211KeyAttr, Nl80211KeyDefaultType, Nl80211KeyType};
     const NL80211_KEY_DEFAULT_BEACON: u16 = 10;
     let key = vec![
@@ -1138,8 +1157,7 @@ pub(crate) async fn install_bigtk(
             Vec::new(),
         )),
     ];
-    let attrs = vec![Nl80211Attr::IfIndex(if_index), Nl80211Attr::Key(key)];
-    drain(handle.connection().new_key(attrs).execute().await).await
+    vec![Nl80211Attr::IfIndex(if_index), Nl80211Attr::Key(key)]
 }
 
 /// Authorize a station after the 4-way handshake.

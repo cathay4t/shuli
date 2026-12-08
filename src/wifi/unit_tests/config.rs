@@ -360,3 +360,13 @@ fn network_accepts_only_matching_security() {
     assert!(!open.accepts_security(SecurityType::Wpa2Psk));
     assert!(!open.accepts_security(SecurityType::Wpa2Ent));
 }
+
+#[test]
+fn sae_group_defaults_to_p256_and_can_be_changed() {
+    let mut network = NetworkConfig::new("SAE");
+    assert_eq!(network.sae_group, 19);
+    network.set_sae_group(20);
+    assert_eq!(network.sae_group, 20);
+    network.set_sae_group(21);
+    assert_eq!(network.sae_group, 21);
+}

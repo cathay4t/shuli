@@ -633,3 +633,7 @@ fn init_logger(path: &Path) -> Result<(), String> {
     .try_init();
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "unit_tests/station.rs"]
+mod unit_tests;
