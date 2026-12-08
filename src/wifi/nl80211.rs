@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use futures_util::{TryStream, TryStreamExt};
-use netlink_packet_core::{DefaultNla, EthernetProtocol, NLA_F_NESTED};
+use netlink_packet_core::EthernetProtocol;
 use netlink_packet_generic::GenlMessage;
 use wl_nl80211::{
     Ieee80211CapabilityInfo, Ieee80211Element, Ieee80211Elements, Nl80211Attr,
@@ -10,9 +10,6 @@ use wl_nl80211::{
 };
 
 use crate::{ETH_ALEN, ErrorKind, WifiError};
-
-/// `NL80211_ATTR_SCAN_SSIDS`: nested list of per-scan SSIDs.
-const NL80211_ATTR_SCAN_SSIDS: u16 = 45;
 
 /// Drain a nl80211 request stream until the kernel ACK/response is
 /// consumed, converting errors into [`WifiError`].
@@ -126,13 +123,8 @@ impl ShuliNl80211Connection {
         let mut builder = wl_nl80211::Nl80211Scan::new(self.if_index);
         match ssids {
             Some(ssids) if !ssids.is_empty() => {
-                // `Nl80211Scan::new()` seeds a non-nested `ScanSsids`
-                // attribute. Replace both forms; the builder keys its map by
-                // the full attribute kind, including `NLA_F_NESTED`.
                 builder = builder
-                    .remove(NL80211_ATTR_SCAN_SSIDS)
-                    .remove(NL80211_ATTR_SCAN_SSIDS | NLA_F_NESTED)
-                    .replace(scan_ssids_attr(ssids))
+                    .ssids(ssids.to_vec())
                     .scan_flags(Nl80211ScanFlags::Colocated6Ghz);
                 if ssids.iter().any(|ssid| !ssid.is_empty()) {
                     builder = builder.replace(Nl80211Attr::Ie(scan_ies()));
@@ -550,30 +542,6 @@ fn scan_ies() -> Vec<u8> {
 
 pub(crate) fn hidden_scan_ies_attr() -> Nl80211Attr {
     Nl80211Attr::Ie(scan_ies())
-}
-
-/// Build `NL80211_ATTR_SCAN_SSIDS` with the nested flag the kernel
-/// expects for the list of per-scan SSIDs.
-///
-/// `netlink-packet-nl80211`'s `Nl80211Attr::ScanSsids` emits the same child
-/// attributes without `NLA_F_NESTED`. cfg80211 accepts the request but
-/// ignores the SSID list, which turns a hidden-network scan into a passive
-/// scan. Emit the attribute ourselves until the crate marks it nested.
-pub(crate) fn scan_ssids_attr(ssids: &[String]) -> Nl80211Attr {
-    let mut value = Vec::new();
-    for (index, ssid) in ssids.iter().enumerate() {
-        let length = 4 + ssid.len();
-        value.extend_from_slice(&(length as u16).to_ne_bytes());
-        value.extend_from_slice(&((index as u16 + 1).to_ne_bytes()));
-        value.extend_from_slice(ssid.as_bytes());
-        while !value.len().is_multiple_of(4) {
-            value.push(0);
-        }
-    }
-    Nl80211Attr::Other(DefaultNla::new(
-        NL80211_ATTR_SCAN_SSIDS | NLA_F_NESTED,
-        value,
-    ))
 }
 
 /// The maximum number of SSIDs the wiphy accepts in one scan request

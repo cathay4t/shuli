@@ -1549,7 +1549,9 @@ impl WifiIface {
             Nl80211Attr::IfIndex(self.core.nl.if_index),
             // Active probe for this chunk's hidden SSIDs plus the
             // wildcard entry for visible networks...
-            crate::nl80211::scan_ssids_attr(&ssids),
+            Nl80211Attr::ScanSsids(
+                ssids.iter().map(|ssid| ssid.as_str().into()).collect(),
+            ),
             Nl80211Attr::SchedScanPlans(vec![Nl80211SchedScanPlan(vec![
                 Nl80211SchedScanPlanAttr::Interval(
                     self.scan.sched_scan_interval_sec,

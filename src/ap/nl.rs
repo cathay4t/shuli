@@ -5,7 +5,7 @@
 use std::{ffi::CString, path::Path, time::Duration};
 
 use futures_util::{TryStream, TryStreamExt};
-use netlink_packet_core::{DefaultNla, Parseable};
+use netlink_packet_core::Parseable;
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
@@ -17,7 +17,6 @@ use wl_nl80211::{
     Nl80211RegRuleAttr, Nl80211RegisterFrame,
 };
 
-const NL80211_ATTR_EHT_CAPABILITY: u16 = 310;
 const REGULATORY_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const REGULATORY_DB_PATHS: [&str; 3] = [
     "/lib/firmware/regulatory.db",
@@ -824,13 +823,10 @@ pub(crate) async fn add_station(
     if let Some(he) = &phy.he {
         builder = builder.he_capability(he.clone());
     }
-    let mut attrs = builder.build();
     if let Some(eht) = &phy.eht {
-        attrs.push(Nl80211Attr::Other(DefaultNla::new(
-            NL80211_ATTR_EHT_CAPABILITY,
-            eht.clone(),
-        )));
+        builder = builder.replace(Nl80211Attr::EhtCapability(eht.clone()));
     }
+    let attrs = builder.build();
     match drain(handle.station_add(attrs.clone()).execute().await).await {
         Ok(()) => Ok(()),
         Err(e) if e.msg.contains("File exists") => {
