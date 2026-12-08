@@ -42,7 +42,7 @@ use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
     Nl80211HtWiphyChannelType, Nl80211Message, Nl80211MulticastGroup,
-    Nl80211StartAp, Nl80211StationInfo, Nl80211WpaVersions,
+    Nl80211RadarEvent, Nl80211StartAp, Nl80211StationInfo, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -63,7 +63,6 @@ use crate::{
 };
 
 const AID_MAX: u16 = 2007;
-const NL80211_ATTR_AP_ISOLATE: u16 = 96;
 const MAX_CONTROL_LINE: usize = 4096;
 
 const FRAME_TYPE_MGMT: u16 = 0x0000;
@@ -1235,31 +1234,36 @@ impl ApDaemon {
         msg: NetlinkMessage<RawGenlMessage>,
     ) -> Result<(), WifiError> {
         let if_index = frame_ifindex(&msg);
-        if let Some((if_index, mac)) = deleted_station(&msg) {
-            self.handle_station_delete(if_index, mac).await;
-        }
-        if let Some(radar) = radar_event(&msg) {
-            match radar.kind {
-                nl::RadarEventKind::Detected => {
-                    self.recover_from_radar(radar.wiphy, radar.freq).await?;
-                }
-                kind => {
-                    log::debug!(
-                        "ignored DFS event {kind:?} on {} MHz",
-                        radar.freq
-                    );
-                }
+        match Nl80211Event::parse(msg) {
+            Ok(Nl80211Event::StationDeleted(event)) => {
+                self.handle_station_delete(event.if_index, event.mac).await;
+                Ok(())
             }
-            return Ok(());
-        }
-        if let Ok(event) = Nl80211Event::parse(msg) {
-            // A malformed or rejected frame must only drop the frame;
-            // tearing the daemon down would let any station (or a stray
-            // EAPOL frame) take the AP off the air.
-            self.handle_event(event, if_index).await
-        } else {
-            log::debug!("ignored nl80211 event that could not be parsed");
-            Ok(())
+            Ok(Nl80211Event::RadarDetect(event)) => {
+                match event.event {
+                    Nl80211RadarEvent::Detected => {
+                        self.recover_from_radar(event.wiphy, event.freq)
+                            .await?;
+                    }
+                    kind => {
+                        log::debug!(
+                            "ignored DFS event {kind:?} on {} MHz",
+                            event.freq
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Ok(event) => {
+                // A malformed or rejected frame must only drop the frame;
+                // tearing the daemon down would let any station (or a stray
+                // EAPOL frame) take the AP off the air.
+                self.handle_event(event, if_index).await
+            }
+            Err(_) => {
+                log::debug!("ignored nl80211 event that could not be parsed");
+                Ok(())
+            }
         }
     }
 
@@ -4046,16 +4050,6 @@ fn assoc_pmkid(assoc_ies: &[u8]) -> Option<[u8; 16]> {
     wl_nl80211::rsne_first_pmkid(rsne)
 }
 
-fn radar_event(
-    message: &NetlinkMessage<RawGenlMessage>,
-) -> Option<nl::RadarEvent> {
-    let NetlinkPayload::InnerMessage(raw) = &message.payload else {
-        return None;
-    };
-    let message = raw.parse_into_genlmsg::<Nl80211Message>().ok()?;
-    nl::radar_event(&message.payload)
-}
-
 /// Interface index of an `NL80211_CMD_FRAME` event, so broadcast probe
 /// requests can be attributed to the BSS that received them.
 fn frame_ifindex(msg: &NetlinkMessage<RawGenlMessage>) -> Option<u32> {
@@ -4070,37 +4064,6 @@ fn frame_ifindex(msg: &NetlinkMessage<RawGenlMessage>) -> Option<u32> {
         Nl80211Attr::IfIndex(index) => Some(*index),
         _ => None,
     })
-}
-
-/// Interface index and station MAC from a kernel `DEL_STATION`
-/// notification. The typed event layer intentionally leaves this command
-/// opaque, while the AP uses it to release an inactive station's slot.
-fn deleted_station(
-    msg: &NetlinkMessage<RawGenlMessage>,
-) -> Option<(Option<u32>, [u8; 6])> {
-    let NetlinkPayload::InnerMessage(raw) = &msg.payload else {
-        return None;
-    };
-    let genl = raw.parse_into_genlmsg::<Nl80211Message>().ok()?;
-    deleted_station_attrs(&genl.payload)
-}
-
-fn deleted_station_attrs(
-    message: &Nl80211Message,
-) -> Option<(Option<u32>, [u8; 6])> {
-    if message.cmd != Nl80211Command::DelStation {
-        return None;
-    }
-    let attrs = &message.attributes;
-    let mac = attrs.iter().find_map(|attr| match attr {
-        Nl80211Attr::Mac(mac) => Some(*mac),
-        _ => None,
-    })?;
-    let if_index = attrs.iter().find_map(|attr| match attr {
-        Nl80211Attr::IfIndex(if_index) => Some(*if_index),
-        _ => None,
-    });
-    Some((if_index, mac))
 }
 
 fn shutdown_signal(kind: SignalKind, name: &str) -> Option<Signal> {
@@ -4822,6 +4785,7 @@ async fn start_bss(
         .hidden_ssid(hidden)
         .privacy(bss.config.security.mode != SecurityMode::Open)
         .auth_type(Nl80211AuthType::OpenSystem)
+        .ap_isolate(bss.config.ap_isolate)
         .ie_probe_resp(response_ies.clone())
         .ie_assoc_resp(response_ies);
     if let Some(timeout) = inactivity_timeout(&bss.config)
@@ -4830,9 +4794,6 @@ async fn start_bss(
         attrs = attrs.inactivity_timeout(timeout);
     }
     for attr in start_ap_security_attrs(&bss.config.security) {
-        attrs = attrs.replace(attr);
-    }
-    if let Some(attr) = ap_isolate_attr(bss.config.ap_isolate) {
         attrs = attrs.replace(attr);
     }
     if let Some(channel_width) = bss.phy_ies.channel_width() {
@@ -4976,15 +4937,6 @@ fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
             wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
         }
     }
-}
-
-fn ap_isolate_attr(enabled: bool) -> Option<Nl80211Attr> {
-    enabled.then(|| {
-        Nl80211Attr::Other(netlink_packet_core::DefaultNla::new(
-            NL80211_ATTR_AP_ISOLATE,
-            vec![1],
-        ))
-    })
 }
 
 async fn stop_bss(

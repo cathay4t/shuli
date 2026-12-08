@@ -1,28 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use futures_util::{TryStream, TryStreamExt};
-use netlink_packet_core::{
-    DefaultNla, EthernetProtocol, NLA_F_NESTED, NLM_F_ACK, NLM_F_REQUEST,
-    NetlinkMessage, NetlinkPayload,
-};
+use netlink_packet_core::{DefaultNla, EthernetProtocol, NLA_F_NESTED};
 use netlink_packet_generic::GenlMessage;
 use wl_nl80211::{
     Ieee80211CapabilityInfo, Ieee80211Element, Ieee80211Elements, Nl80211Attr,
-    Nl80211BssInfo, Nl80211Command, Nl80211ConnectionHandle,
-    Nl80211ControlPortFrame, Nl80211Error, Nl80211Handle, Nl80211Message,
-    Nl80211ScanFlags,
+    Nl80211BssInfo, Nl80211ConnectionHandle, Nl80211ControlPortFrame,
+    Nl80211Error, Nl80211Handle, Nl80211Message, Nl80211ScanFlags,
 };
 
 use crate::{ETH_ALEN, ErrorKind, WifiError};
 
-/// `NL80211_ATTR_STA_FLAGS2` (the driver must authorize the station for
-/// data after a userspace 4-way handshake).
-const NL80211_ATTR_STA_FLAGS2: u16 = 67;
-/// `NL80211_ATTR_CONTROL_PORT`: keep the data port closed until
-/// userspace authorizes the station.
-pub(crate) const NL80211_ATTR_CONTROL_PORT: u16 = 68;
-/// `BIT(NL80211_STA_FLAG_AUTHORIZED)`.
-const NL80211_STA_FLAG_AUTHORIZED: u32 = 1 << 1;
 /// `NL80211_ATTR_SCAN_SSIDS`: nested list of per-scan SSIDs.
 const NL80211_ATTR_SCAN_SSIDS: u16 = 45;
 
@@ -287,34 +275,18 @@ impl ShuliNl80211Connection {
         &mut self,
         bssid: [u8; ETH_ALEN],
     ) -> Result<(), WifiError> {
-        let mut flags = Vec::with_capacity(8);
-        flags.extend_from_slice(&NL80211_STA_FLAG_AUTHORIZED.to_ne_bytes());
-        flags.extend_from_slice(&NL80211_STA_FLAG_AUTHORIZED.to_ne_bytes());
-        let attrs = vec![
-            Nl80211Attr::IfIndex(self.if_index),
-            Nl80211Attr::Mac(bssid),
-            Nl80211Attr::Other(DefaultNla::new(NL80211_ATTR_STA_FLAGS2, flags)),
-        ];
-        self.set_station_raw(attrs).await.map_err(Into::into)
-    }
-
-    async fn set_station_raw(
-        &mut self,
-        attrs: Vec<Nl80211Attr>,
-    ) -> Result<(), Nl80211Error> {
-        let nl_msg = Nl80211Message {
-            cmd: Nl80211Command::SetStation,
-            attributes: attrs,
+        use wl_nl80211::{
+            Nl80211StationFlagUpdate, Nl80211StationFlags, Nl80211StationSet,
         };
-        let mut msg = NetlinkMessage::from(GenlMessage::from_payload(nl_msg));
-        msg.header.flags = NLM_F_REQUEST | NLM_F_ACK;
-        let mut stream = self.handle.request(msg).await?;
-        while let Some(response) = stream.try_next().await? {
-            if let NetlinkPayload::Error(err) = response.payload {
-                return Err(Nl80211Error::NetlinkError(err));
-            }
-        }
-        Ok(())
+
+        let flags = Nl80211StationFlagUpdate {
+            mask: Nl80211StationFlags::Authorized,
+            set: Nl80211StationFlags::Authorized,
+        };
+        let attrs = Nl80211StationSet::new(self.if_index, bssid)
+            .flags2(flags)
+            .build();
+        drain_request(self.handle.station_set(attrs).execute().await).await
     }
 
     pub(crate) async fn register_frame(
@@ -425,21 +397,8 @@ impl ShuliNl80211Connection {
 /// Extract the RSN element (ID 48) from a raw information-elements
 /// buffer, including its ID and length octets.
 pub(crate) fn extract_rsn_from_ies(ies: &[u8]) -> Option<Vec<u8>> {
-    const ELEMENT_ID_RSN: u8 = 48;
-    let mut offset = 0usize;
-    while offset + 2 <= ies.len() {
-        let id = ies[offset];
-        let len = ies[offset + 1] as usize;
-        let end = offset + 2 + len;
-        if end > ies.len() {
-            break;
-        }
-        if id == ELEMENT_ID_RSN {
-            return Some(ies[offset..end].to_vec());
-        }
-        offset = end;
-    }
-    None
+    let pos = wl_nl80211::find_ie_pos(ies, wl_nl80211::ELEMENT_ID_RSN)?;
+    Some(wl_nl80211::ie_at(ies, pos).to_vec())
 }
 
 /// RSNE to use for the 4-way Message 2 after a FullMAC CONNECT result.

@@ -7,7 +7,6 @@
 //! makes the exact wire attributes testable without a netlink socket.
 //! The async methods only execute the plan through the real connection.
 
-use netlink_packet_core::DefaultNla;
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Associate, Nl80211Attr,
     Nl80211AuthType, Nl80211Authenticate, Nl80211Connect, Nl80211Pmksa,
@@ -20,8 +19,7 @@ use wl_nl80211::{
 
 use super::{ControlPortMode, MlmeMode};
 use crate::{
-    ETH_ALEN, ErrorKind, SecurityType, WifiError,
-    nl80211::{NL80211_ATTR_CONTROL_PORT, extract_rsn_from_ies},
+    ETH_ALEN, ErrorKind, SecurityType, WifiError, nl80211::extract_rsn_from_ies,
 };
 
 /// How a configured security mode enters the connection state machine.
@@ -198,10 +196,7 @@ pub(crate) fn connect_request_plan(
             .ie(ie)
             // Keep the data port closed until the userspace 4-way
             // handshake authorizes the station.
-            .replace(Nl80211Attr::Other(DefaultNla::new(
-                NL80211_ATTR_CONTROL_PORT,
-                Vec::new(),
-            )));
+            .control_port(true);
         if let Some(mfp) = connect_mfp(security, ap_mfp_capable) {
             builder = builder.use_mfp(mfp);
         }

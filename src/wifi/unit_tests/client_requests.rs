@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use netlink_packet_core::Nla;
 use rstest::rstest;
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
@@ -35,14 +34,7 @@ fn attr_count(attrs: &[Nl80211Attr], attr: &Nl80211Attr) -> usize {
 }
 
 fn control_port_flag(attrs: &[Nl80211Attr]) -> bool {
-    attrs.iter().any(|attr| {
-        matches!(
-            attr,
-            Nl80211Attr::Other(nla)
-                if nla.kind() == crate::nl80211::NL80211_ATTR_CONTROL_PORT
-                    && nla.value().is_empty()
-        )
-    })
+    attrs.contains(&Nl80211Attr::ControlPort)
 }
 
 #[test]

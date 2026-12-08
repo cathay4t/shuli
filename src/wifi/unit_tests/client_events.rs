@@ -445,12 +445,7 @@ fn disconnect_origin_uses_the_kernel_flag() {
 
     let with_flag = raw_message(Nl80211Message {
         cmd: Nl80211Command::Disconnect,
-        attributes: vec![Nl80211Attr::Other(
-            netlink_packet_core::DefaultNla::new(
-                NL80211_ATTR_DISCONNECTED_BY_AP,
-                Vec::new(),
-            ),
-        )],
+        attributes: vec![Nl80211Attr::DisconnectedByAp],
     });
     assert_eq!(
         disconnect_info_from_message(&with_flag, local).from_ap,

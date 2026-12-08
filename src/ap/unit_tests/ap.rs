@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use netlink_packet_core::Nla;
 use shuli_core::{ErrorKind, WifiError};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -15,15 +14,15 @@ use super::{
     BTM_REQ_BSS_TERMINATION, BTM_REQ_DISASSOC_IMMINENT,
     BTM_REQ_ESS_DISASSOC_IMMINENT, BTM_REQ_PREFERRED_CANDIDATE_LIST,
     BssEapConfig, BssRuntime, BtmRequest, ControlCall, MAX_CONTROL_LINE,
-    NL80211_ATTR_AP_ISOLATE, NeighborBand, SaeSession, Station,
-    WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION, akm_suite, ap_isolate_attr,
+    NeighborBand, SaeSession, Station,
+    WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION, akm_suite,
     assoc_response_replay, bind_control_socket, build_eap_config,
-    channel_number, cipher_suite, deleted_station_attrs, ft_assoc_ies,
-    handle_control_client, inactivity_timeout, neighbor_operating_class,
-    neighbor_phy_type, nl80211_hidden_ssid_mode, ok, remember_sae_commit,
-    run_control_server, sae_commit_body, sae_commit_replay,
-    sae_h2e_token_matches, should_answer_probe, start_ap_security_attrs,
-    start_bss, station_blocks_group_rekey, station_inactive_time, stop_bss,
+    channel_number, cipher_suite, ft_assoc_ies, handle_control_client,
+    inactivity_timeout, neighbor_operating_class, neighbor_phy_type,
+    nl80211_hidden_ssid_mode, ok, remember_sae_commit, run_control_server,
+    sae_commit_body, sae_commit_replay, sae_h2e_token_matches,
+    should_answer_probe, start_ap_security_attrs, start_bss,
+    station_blocks_group_rekey, station_inactive_time, stop_bss,
     validate_peer_security,
 };
 use crate::{
@@ -448,25 +447,6 @@ fn waiting_for_ptk_message_4_still_arms_the_rekey_timeout() {
 }
 
 #[test]
-fn kernel_station_delete_reports_ifindex_and_mac() {
-    let mac = [0x02, 0, 0, 0, 0, 9];
-    let message = wl_nl80211::Nl80211Message {
-        cmd: wl_nl80211::Nl80211Command::DelStation,
-        attributes: vec![
-            wl_nl80211::Nl80211Attr::IfIndex(7),
-            wl_nl80211::Nl80211Attr::Mac(mac),
-        ],
-    };
-    assert_eq!(deleted_station_attrs(&message), Some((Some(7), mac)));
-
-    let wrong = wl_nl80211::Nl80211Message {
-        cmd: wl_nl80211::Nl80211Command::NewStation,
-        attributes: message.attributes,
-    };
-    assert_eq!(deleted_station_attrs(&wrong), None);
-}
-
-#[test]
 fn station_dump_uses_new_station_messages() {
     let mac = [0x02, 0, 0, 0, 0, 9];
     let mut message = wl_nl80211::Nl80211Message {
@@ -482,17 +462,6 @@ fn station_dump_uses_new_station_messages() {
 
     message.cmd = wl_nl80211::Nl80211Command::GetStation;
     assert_eq!(station_inactive_time(&message), None);
-}
-
-#[test]
-fn ap_isolation_uses_the_nl80211_u8_attribute() {
-    let Some(wl_nl80211::Nl80211Attr::Other(attr)) = ap_isolate_attr(true)
-    else {
-        panic!("expected AP isolation attribute");
-    };
-    assert_eq!(attr.kind(), NL80211_ATTR_AP_ISOLATE);
-    assert_eq!(attr.value(), &[1]);
-    assert!(ap_isolate_attr(false).is_none());
 }
 
 #[test]

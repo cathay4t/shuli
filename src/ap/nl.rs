@@ -5,97 +5,25 @@
 use std::{ffi::CString, path::Path, time::Duration};
 
 use futures_util::{TryStream, TryStreamExt};
-use genetlink::RawGenlMessage;
-use netlink_packet_core::{
-    DefaultNla, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Nla,
-};
+use netlink_packet_core::{DefaultNla, Parseable};
 use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Nl80211Attr, Nl80211AttrsBuilder, Nl80211BandInfo, Nl80211ChannelWidth,
-    Nl80211Command, Nl80211Error, Nl80211Features, Nl80211FrequencyInfo,
-    Nl80211Handle, Nl80211InterfaceType, Nl80211Message, Nl80211MulticastGroup,
-    Nl80211NewInterface, Nl80211RegisterFrame,
+    Ieee80211VhtCapability, Nl80211AclPolicy, Nl80211Attr, Nl80211AttrsBuilder,
+    Nl80211BandInfo, Nl80211ChannelWidth, Nl80211Command, Nl80211Error,
+    Nl80211Event, Nl80211Features, Nl80211FrequencyInfo, Nl80211Handle,
+    Nl80211InterfaceType, Nl80211MacAcl, Nl80211Message, Nl80211MulticastGroup,
+    Nl80211NewInterface, Nl80211RadarDetect, Nl80211Reg, Nl80211RegRule,
+    Nl80211RegRuleAttr, Nl80211RegisterFrame,
 };
 
-const NL80211_ATTR_REG_ALPHA2: u16 = 33;
-const NL80211_ATTR_REG_RULES: u16 = 34;
-const REG_RULE_FLAGS: u16 = 1;
-const REG_RULE_FREQ_RANGE_START: u16 = 2;
-const REG_RULE_FREQ_RANGE_END: u16 = 3;
-const REG_RULE_FREQ_RANGE_MAX_BW: u16 = 4;
-const REG_RULE_POWER_MAX_EIRP: u16 = 6;
-const NL80211_ATTR_ACL_POLICY: u16 = 165;
-const NL80211_ATTR_HT_CAPABILITY: u16 = 31;
-const NL80211_ATTR_VHT_CAPABILITY: u16 = 157;
-const NL80211_ATTR_HE_CAPABILITY: u16 = 269;
 const NL80211_ATTR_EHT_CAPABILITY: u16 = 310;
-const NL80211_ATTR_RADAR_EVENT: u16 = 168;
 const REGULATORY_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const REGULATORY_DB_PATHS: [&str; 3] = [
     "/lib/firmware/regulatory.db",
     "/usr/lib/firmware/regulatory.db",
     "/usr/local/lib/firmware/regulatory.db",
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RadarEventKind {
-    Detected,
-    CacFinished,
-    CacAborted,
-    NopFinished,
-    PreCacExpired,
-    CacStarted,
-    Other(u32),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RadarEvent {
-    pub(crate) wiphy: Option<u32>,
-    pub(crate) freq: u32,
-    pub(crate) kind: RadarEventKind,
-}
-
-pub(crate) fn radar_event(message: &Nl80211Message) -> Option<RadarEvent> {
-    if message.cmd != Nl80211Command::RadarDetect {
-        return None;
-    }
-    let freq = message.attributes.iter().find_map(|attr| match attr {
-        Nl80211Attr::WiphyFreq(freq) => Some(*freq),
-        _ => None,
-    })?;
-    let wiphy = message.attributes.iter().find_map(|attr| match attr {
-        Nl80211Attr::Wiphy(wiphy) => Some(*wiphy),
-        _ => None,
-    });
-    let kind = message
-        .attributes
-        .iter()
-        .find_map(|attr| match attr {
-            Nl80211Attr::Other(nla)
-                if nla.kind() == NL80211_ATTR_RADAR_EVENT
-                    && nla.value().len() >= 4 =>
-            {
-                Some(u32::from_ne_bytes([
-                    nla.value()[0],
-                    nla.value()[1],
-                    nla.value()[2],
-                    nla.value()[3],
-                ]))
-            }
-            _ => None,
-        })
-        .map(|event| match event {
-            0 => RadarEventKind::Detected,
-            1 => RadarEventKind::CacFinished,
-            2 => RadarEventKind::CacAborted,
-            3 => RadarEventKind::NopFinished,
-            4 => RadarEventKind::PreCacExpired,
-            5 => RadarEventKind::CacStarted,
-            other => RadarEventKind::Other(other),
-        })?;
-    Some(RadarEvent { wiphy, freq, kind })
-}
 
 /// Drain a request stream to its ACK/response.
 pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
@@ -130,26 +58,24 @@ pub(crate) async fn set_regulatory_country(
         })?;
     tokio::spawn(connection);
 
-    let mut message =
-        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::ReqSetReg,
-            attributes: regulatory_country_attrs(country),
-        }));
-    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
-    let mut responses = handle.request(message).await?;
-    while let Some(response) = responses.try_next().await? {
-        if let NetlinkPayload::Error(error) = response.payload
-            && let Some(code) = error.code
-        {
-            return Err(WifiError::new(
-                ErrorKind::Nl80211,
-                format!(
-                    "failed to set regulatory country {}: netlink error {code}",
-                    String::from_utf8_lossy(&country)
-                ),
-            ));
-        }
-    }
+    drain(
+        handle
+            .reg()
+            .set(Nl80211Reg::new(country).build())
+            .execute()
+            .await,
+    )
+    .await
+    .map_err(|e| {
+        WifiError::new(
+            e.kind,
+            format!(
+                "failed to set regulatory country {}: {}",
+                String::from_utf8_lossy(&country),
+                e.msg
+            ),
+        )
+    })?;
 
     let deadline = tokio::time::Instant::now() + REGULATORY_SETTLE_TIMEOUT;
     loop {
@@ -161,11 +87,11 @@ pub(crate) async fn set_regulatory_country(
             break;
         }
         match tokio::time::timeout(deadline - now, events.recv()).await {
-            Ok(Ok((message, _))) => {
-                if !is_regulatory_event(&message) {
-                    continue;
-                }
-            }
+            Ok(Ok((message, _))) => match Nl80211Event::parse(message) {
+                Ok(Nl80211Event::RegChange(_))
+                | Ok(Nl80211Event::WiphyRegChange(_)) => {}
+                _ => continue,
+            },
             Ok(Err(_)) | Err(_) => break,
         }
     }
@@ -174,16 +100,6 @@ pub(crate) async fn set_regulatory_country(
         ErrorKind::Nl80211,
         regulatory_country_error(country, current, regulatory_db_missing()),
     ))
-}
-
-fn is_regulatory_event(message: &NetlinkMessage<RawGenlMessage>) -> bool {
-    matches!(
-        &message.payload,
-        NetlinkPayload::InnerMessage(genl)
-            if genl.header.cmd == u8::from(Nl80211Command::RegChange)
-                || genl.header.cmd
-                    == u8::from(Nl80211Command::WiphyRegChange)
-    )
 }
 
 fn regulatory_db_missing() -> bool {
@@ -225,38 +141,19 @@ pub(crate) async fn start_radar_detect(
     width: Nl80211ChannelWidth,
     center_freq1: u32,
 ) -> Result<(), WifiError> {
-    let mut message =
-        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::RadarDetect,
-            attributes: radar_detect_attrs(if_index, freq, width, center_freq1),
-        }));
-    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
-    let mut responses = handle.request(message).await?;
-    while let Some(response) = responses.try_next().await? {
-        if let NetlinkPayload::Error(error) = response.payload
-            && error.code.is_some()
-        {
-            return Err(WifiError::new(
-                ErrorKind::Nl80211,
-                format!("failed to start radar detection: {error}"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn radar_detect_attrs(
-    if_index: u32,
-    freq: u32,
-    width: Nl80211ChannelWidth,
-    center_freq1: u32,
-) -> Vec<Nl80211Attr> {
-    vec![
-        Nl80211Attr::IfIndex(if_index),
-        Nl80211Attr::WiphyFreq(freq),
-        Nl80211Attr::ChannelWidth(width),
-        Nl80211Attr::CenterFreq1(center_freq1),
-    ]
+    let attrs = Nl80211RadarDetect::new(if_index)
+        .frequency(freq)
+        .channel_width(width)
+        .center_frequency(center_freq1)
+        .build();
+    drain(handle.radar_detect(attrs).execute().await)
+        .await
+        .map_err(|e| {
+            WifiError::new(
+                e.kind,
+                format!("failed to start radar detection: {}", e.msg),
+            )
+        })
 }
 
 /// Wait until cfg80211 marks a DFS channel available after CAC.
@@ -331,73 +228,31 @@ pub(crate) async fn set_mac_acl(
     policy: u32,
     macs: &[[u8; 6]],
 ) -> Result<(), WifiError> {
-    let mut message =
-        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::SetMacAcl,
-            attributes: mac_acl_attrs(if_index, policy, macs),
-        }));
-    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
-    let mut responses = handle.request(message).await?;
-    while let Some(response) = responses.try_next().await? {
-        if let NetlinkPayload::Error(error) = response.payload
-            && let Some(code) = error.code
-        {
-            return Err(WifiError::new(
-                ErrorKind::Nl80211,
-                format!("failed to set station MAC ACL: netlink error {code}"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn mac_acl_attrs(
-    if_index: u32,
-    policy: u32,
-    macs: &[[u8; 6]],
-) -> Vec<Nl80211Attr> {
-    vec![
-        Nl80211Attr::IfIndex(if_index),
-        Nl80211Attr::MacAddrs(macs.to_vec()),
-        Nl80211Attr::Other(DefaultNla::new(
-            NL80211_ATTR_ACL_POLICY,
-            policy.to_le_bytes().to_vec(),
-        )),
-    ]
-}
-
-fn regulatory_country_attrs(country: [u8; 2]) -> Vec<Nl80211Attr> {
-    vec![Nl80211Attr::Other(DefaultNla::new(
-        NL80211_ATTR_REG_ALPHA2,
-        country.to_vec(),
-    ))]
+    let attrs = Nl80211MacAcl::new(if_index)
+        .policy(Nl80211AclPolicy::from(policy))
+        .macs(macs.to_vec())
+        .build();
+    drain(handle.set_mac_acl(attrs).execute().await)
+        .await
+        .map_err(|e| {
+            WifiError::new(
+                e.kind,
+                format!("failed to set station MAC ACL: {}", e.msg),
+            )
+        })
 }
 
 async fn get_regulatory_country(
     handle: &mut Nl80211Handle,
 ) -> Result<Option<[u8; 2]>, WifiError> {
-    let mut message =
-        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::GetReg,
-            attributes: Vec::new(),
-        }));
-    message.header.flags = NLM_F_REQUEST;
-    let mut responses = handle.request(message).await?;
-    while let Some(response) = responses.try_next().await? {
-        let NetlinkPayload::InnerMessage(genl) = response.payload else {
-            continue;
-        };
-        let message = genl.payload;
-        if message.cmd != Nl80211Command::GetReg {
+    let mut responses = handle.reg().get().execute().await;
+    while let Some(message) = responses.try_next().await? {
+        if message.payload.cmd != Nl80211Command::GetReg {
             continue;
         }
-        for attr in &message.attributes {
-            let Nl80211Attr::Other(nla) = attr else {
-                continue;
-            };
-            let value = nla.value();
-            if nla.kind() == NL80211_ATTR_REG_ALPHA2 && value.len() >= 2 {
-                return Ok(Some([value[0], value[1]]));
+        for attr in &message.payload.attributes {
+            if let Nl80211Attr::RegAlpha2(country) = attr {
+                return Ok(Some(*country));
             }
         }
     }
@@ -418,75 +273,37 @@ pub(crate) struct RegRule {
 pub(crate) async fn get_regulatory_rules(
     handle: &mut Nl80211Handle,
 ) -> Result<Vec<RegRule>, WifiError> {
-    let mut message =
-        NetlinkMessage::from(GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::GetReg,
-            attributes: Vec::new(),
-        }));
-    message.header.flags = NLM_F_REQUEST;
-    let mut responses = handle.request(message).await?;
+    let mut responses = handle.reg().get().execute().await;
     let mut rules = Vec::new();
-    while let Some(response) = responses.try_next().await? {
-        let NetlinkPayload::InnerMessage(genl) = response.payload else {
-            continue;
-        };
-        let message = genl.payload;
-        if message.cmd != Nl80211Command::GetReg {
+    while let Some(message) = responses.try_next().await? {
+        if message.payload.cmd != Nl80211Command::GetReg {
             continue;
         }
-        for attr in &message.attributes {
-            let Nl80211Attr::Other(nla) = attr else {
-                continue;
-            };
-            if nla.kind() != NL80211_ATTR_REG_RULES {
-                continue;
-            }
-            for (_, payload) in nested_attributes(nla.value()) {
-                rules.push(parse_reg_rule(payload)?);
+        for attr in &message.payload.attributes {
+            if let Nl80211Attr::RegRules(wl_rules) = attr {
+                for rule in wl_rules {
+                    rules.push(reg_rule_from_wl(rule)?);
+                }
             }
         }
     }
     Ok(rules)
 }
 
-fn nested_attributes(mut bytes: &[u8]) -> Vec<(u16, &[u8])> {
-    let mut attrs = Vec::new();
-    while bytes.len() >= 4 {
-        let length = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
-        if length < 4 || length > bytes.len() {
-            break;
-        }
-        let kind = u16::from_le_bytes([bytes[2], bytes[3]]);
-        attrs.push((kind, &bytes[4..length]));
-        let padded = (length + 3) & !3;
-        if padded > bytes.len() {
-            break;
-        }
-        bytes = &bytes[padded..];
-    }
-    attrs
-}
-
-fn parse_reg_rule(bytes: &[u8]) -> Result<RegRule, WifiError> {
+fn reg_rule_from_wl(rule: &Nl80211RegRule) -> Result<RegRule, WifiError> {
     let mut flags = 0u32;
     let mut start = None;
     let mut end = None;
     let mut max_bw = 0u32;
     let mut max_eirp = 0i32;
-    for (kind, payload) in nested_attributes(bytes) {
-        match kind {
-            REG_RULE_FLAGS => flags = parse_u32(payload, "regulatory flags")?,
-            REG_RULE_FREQ_RANGE_START => {
-                start = Some(parse_u32(payload, "regulatory range start")?)
-            }
-            REG_RULE_FREQ_RANGE_END => {
-                end = Some(parse_u32(payload, "regulatory range end")?)
-            }
-            REG_RULE_FREQ_RANGE_MAX_BW => {
-                max_bw = parse_u32(payload, "regulatory range bandwidth")?
-            }
-            REG_RULE_POWER_MAX_EIRP => {
-                max_eirp = parse_i32(payload, "regulatory max EIRP")?
+    for attr in rule.iter() {
+        match attr {
+            Nl80211RegRuleAttr::Flags(value) => flags = *value,
+            Nl80211RegRuleAttr::FreqRangeStart(value) => start = Some(*value),
+            Nl80211RegRuleAttr::FreqRangeEnd(value) => end = Some(*value),
+            Nl80211RegRuleAttr::FreqRangeMaxBw(value) => max_bw = *value,
+            Nl80211RegRuleAttr::PowerRuleMaxEirp(value) => {
+                max_eirp = *value as i32
             }
             _ => {}
         }
@@ -510,26 +327,6 @@ fn parse_reg_rule(bytes: &[u8]) -> Result<RegRule, WifiError> {
         max_eirp_dbm: max_eirp / 100,
         flags,
     })
-}
-
-fn parse_u32(bytes: &[u8], name: &str) -> Result<u32, WifiError> {
-    let bytes: [u8; 4] = bytes.try_into().map_err(|_| {
-        WifiError::new(
-            ErrorKind::Nl80211,
-            format!("invalid {name} length {}", bytes.len()),
-        )
-    })?;
-    Ok(u32::from_le_bytes(bytes))
-}
-
-fn parse_i32(bytes: &[u8], name: &str) -> Result<i32, WifiError> {
-    let bytes: [u8; 4] = bytes.try_into().map_err(|_| {
-        WifiError::new(
-            ErrorKind::Nl80211,
-            format!("invalid {name} length {}", bytes.len()),
-        )
-    })?;
-    Ok(i32::from_le_bytes(bytes))
 }
 
 /// Resolve a wiphy name (`phyN`) to its wiphy index.
@@ -954,12 +751,6 @@ pub(crate) async fn delete_station(
     .await
 }
 
-pub(crate) const NL80211_STA_FLAG_AUTHORIZED: u32 = 1 << 1;
-pub(crate) const NL80211_STA_FLAG_WME: u32 = 1 << 3;
-pub(crate) const NL80211_STA_FLAG_MFP: u32 = 1 << 4;
-pub(crate) const NL80211_STA_FLAG_AUTHENTICATED: u32 = 1 << 5;
-pub(crate) const NL80211_STA_FLAG_ASSOCIATED: u32 = 1 << 7;
-
 /// PHY capabilities copied from a station's association request.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StationPhyCapabilities {
@@ -985,58 +776,55 @@ pub(crate) async fn add_station(
     mfp: bool,
     phy: &StationPhyCapabilities,
 ) -> Result<(), WifiError> {
-    use wl_nl80211::{Nl80211StationAdd, Nl80211StationFlagUpdate};
+    use wl_nl80211::{
+        Nl80211StationAdd, Nl80211StationFlagUpdate, Nl80211StationFlags,
+    };
 
-    let mut set = 0u32;
-    let mut mask = 0u32;
+    let mut set = Nl80211StationFlags::empty();
+    let mut mask = Nl80211StationFlags::empty();
     if authenticated {
-        set |= NL80211_STA_FLAG_AUTHENTICATED;
-        mask |= NL80211_STA_FLAG_AUTHENTICATED;
+        set |= Nl80211StationFlags::Authenticated;
+        mask |= Nl80211StationFlags::Authenticated;
     }
     if authorized {
-        set |= NL80211_STA_FLAG_AUTHORIZED;
-        mask |= NL80211_STA_FLAG_AUTHORIZED;
+        set |= Nl80211StationFlags::Authorized;
+        mask |= Nl80211StationFlags::Authorized;
     }
     if mfp {
-        set |= NL80211_STA_FLAG_MFP;
-        mask |= NL80211_STA_FLAG_MFP;
+        set |= Nl80211StationFlags::Mfp;
+        mask |= Nl80211StationFlags::Mfp;
     }
     if phy.wmm {
-        set |= NL80211_STA_FLAG_WME;
-        mask |= NL80211_STA_FLAG_WME;
+        set |= Nl80211StationFlags::Wme;
+        mask |= Nl80211StationFlags::Wme;
     }
-    set |= NL80211_STA_FLAG_ASSOCIATED;
-    mask |= NL80211_STA_FLAG_ASSOCIATED;
+    set |= Nl80211StationFlags::Associated;
+    mask |= Nl80211StationFlags::Associated;
 
-    let flags = Nl80211StationFlagUpdate {
-        mask: wl_nl80211::Nl80211StationFlags::from_bits_retain(mask),
-        set: wl_nl80211::Nl80211StationFlags::from_bits_retain(set),
-    };
-    let mut attrs = Nl80211StationAdd::new(if_index, mac)
+    let flags = Nl80211StationFlagUpdate { mask, set };
+    let mut builder = Nl80211StationAdd::new(if_index, mac)
         .aid(aid)
         .listen_interval(listen_interval)
         .capability(capability)
         .supported_rates(supported_rates.to_vec())
-        .flags2(flags)
-        .build();
+        .flags2(flags);
     if let Some(ht) = &phy.ht {
-        attrs.push(Nl80211Attr::Other(DefaultNla::new(
-            NL80211_ATTR_HT_CAPABILITY,
-            ht.clone(),
-        )));
+        builder = builder.ht_capability(ht.clone());
     }
     if let Some(vht) = &phy.vht {
-        attrs.push(Nl80211Attr::Other(DefaultNla::new(
-            NL80211_ATTR_VHT_CAPABILITY,
-            vht.clone(),
-        )));
+        let capability = Ieee80211VhtCapability::parse(vht.as_slice())
+            .map_err(|e| {
+                WifiError::new(
+                    ErrorKind::Nl80211,
+                    format!("invalid VHT capability: {e}"),
+                )
+            })?;
+        builder = builder.replace(Nl80211Attr::VhtCap(capability));
     }
     if let Some(he) = &phy.he {
-        attrs.push(Nl80211Attr::Other(DefaultNla::new(
-            NL80211_ATTR_HE_CAPABILITY,
-            he.clone(),
-        )));
+        builder = builder.he_capability(he.clone());
     }
+    let mut attrs = builder.build();
     if let Some(eht) = &phy.eht {
         attrs.push(Nl80211Attr::Other(DefaultNla::new(
             NL80211_ATTR_EHT_CAPABILITY,
@@ -1111,21 +899,19 @@ pub(crate) async fn install_igtk(
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), WifiError> {
-    use wl_nl80211::{Nl80211Key, Nl80211KeyType};
-    let attrs = Nl80211Key::new(if_index)
-        .key_data(igtk.to_vec())
-        .key_index(index)
-        .cipher(cipher)
-        .seq(vec![0u8; 6])
-        .key_type(Nl80211KeyType::Group)
-        .default_mgmt(true)
-        .build();
+    let attrs = wl_nl80211::Nl80211Key::new_igtk(
+        if_index,
+        igtk.to_vec(),
+        index,
+        vec![0u8; 6],
+    )
+    .cipher(cipher)
+    .build();
     drain(handle.connection().new_key(attrs).execute().await).await
 }
 
 /// Install the Beacon Integrity GTK (BIGTK) and mark it as the default
-/// beacon key. `NL80211_KEY_DEFAULT_BEACON` (key attribute 10) is not in
-/// the builder API yet, so add it as a raw flag.
+/// beacon key.
 pub(crate) async fn install_bigtk(
     handle: &mut Nl80211Handle,
     if_index: u32,
@@ -1133,31 +919,17 @@ pub(crate) async fn install_bigtk(
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), WifiError> {
-    let attrs = bigtk_attrs(if_index, bigtk, index, cipher);
+    let attrs = wl_nl80211::Nl80211Key::new_bigtk(
+        if_index,
+        bigtk.to_vec(),
+        index,
+        vec![0u8; 6],
+    )
+    .cipher(cipher)
+    .default_types(vec![wl_nl80211::Nl80211KeyDefaultType::Multicast])
+    .default_beacon(true)
+    .build();
     drain(handle.connection().new_key(attrs).execute().await).await
-}
-
-fn bigtk_attrs(
-    if_index: u32,
-    bigtk: &[u8],
-    index: u8,
-    cipher: wl_nl80211::Ieee80211CipherSuite,
-) -> Vec<Nl80211Attr> {
-    use wl_nl80211::{Nl80211KeyAttr, Nl80211KeyDefaultType, Nl80211KeyType};
-    const NL80211_KEY_DEFAULT_BEACON: u16 = 10;
-    let key = vec![
-        Nl80211KeyAttr::Data(bigtk.to_vec()),
-        Nl80211KeyAttr::Cipher(u32::from(cipher)),
-        Nl80211KeyAttr::Idx(index),
-        Nl80211KeyAttr::Seq(vec![0u8; 6]),
-        Nl80211KeyAttr::Type(Nl80211KeyType::Group),
-        Nl80211KeyAttr::DefaultTypes(vec![Nl80211KeyDefaultType::Multicast]),
-        Nl80211KeyAttr::Other(DefaultNla::new(
-            NL80211_KEY_DEFAULT_BEACON,
-            Vec::new(),
-        )),
-    ];
-    vec![Nl80211Attr::IfIndex(if_index), Nl80211Attr::Key(key)]
 }
 
 /// Authorize a station after the 4-way handshake.

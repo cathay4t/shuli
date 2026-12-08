@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use netlink_packet_core::{NetlinkPayload, Nla};
+use netlink_packet_core::NetlinkPayload;
 #[cfg(feature = "enterprise")]
 use shuli_core::eapol::EapolEapFrame;
 use wl_nl80211::{
@@ -35,11 +35,6 @@ use crate::{
     ETH_ALEN, auth::is_temporary_reject_status,
     crypto::handshake4::FourWayState, nl80211::rsn_from_req_ie_or,
 };
-
-/// `NL80211_ATTR_DISCONNECTED_BY_AP`: present on a `NL80211_CMD_DISCONNECT`
-/// event when the AP initiated the disconnect. wl-nl80211 does not model
-/// the flag yet, so it is read from the raw message.
-const NL80211_ATTR_DISCONNECTED_BY_AP: u16 = 71;
 
 /// Extra information carried by a connection-terminating raw event that
 /// the typed [`Nl80211Event`] does not model: the reason code of an
@@ -314,13 +309,11 @@ pub(crate) fn disconnect_info_from_message(
             let Ok(genl) = raw.parse_into_genlmsg::<Nl80211Message>() else {
                 return DisconnectInfo::default();
             };
-            let from_ap = genl.payload.attributes.iter().any(|attr| {
-                matches!(
-                    attr,
-                    Nl80211Attr::Other(nla)
-                        if nla.kind() == NL80211_ATTR_DISCONNECTED_BY_AP
-                )
-            });
+            let from_ap = genl
+                .payload
+                .attributes
+                .iter()
+                .any(|attr| matches!(attr, Nl80211Attr::DisconnectedByAp));
             DisconnectInfo {
                 reason: None,
                 from_ap: Some(from_ap),
@@ -1078,7 +1071,7 @@ impl WifiIface {
                 self.handle_cqm_rssi(cqm).await;
             }
 
-            Nl80211Event::Disconnect(reason) => {
+            Nl80211Event::Disconnect(event) => {
                 // During an FT roam this is the expected side effect of
                 // CMD_AUTHENTICATE disconnecting the old AP - the roam
                 // continues; acting on it would tear the roam down.
@@ -1097,7 +1090,11 @@ impl WifiIface {
                     // AP-initiated disconnect through CMD_DISCONNECT
                     // with the same IEEE 802.11 reason code; classify
                     // it like the deauth/disassoc events.
-                    self.handle_ap_disconnect(Some(reason), info.from_ap).await;
+                    self.handle_ap_disconnect(
+                        Some(event.reason),
+                        Some(event.from_ap),
+                    )
+                    .await;
                 } else {
                     // The kernel can trail a CMD_DISCONNECT behind the
                     // deauth/disassoc event (or a previous disconnect)
@@ -1105,8 +1102,8 @@ impl WifiIface {
                     // the reconnection already in flight - and would
                     // downgrade a fatal backoff back to a short one.
                     log::debug!(
-                        "stale DISCONNECT (reason={reason}) in state {:?}; \
-                         ignored",
+                        "stale DISCONNECT (reason={}) in state {:?}; ignored",
+                        event.reason,
                         self.state
                     );
                 }
