@@ -6,3 +6,4 @@ __pycache__/
 .wifi-test-bed/
 .wifi_test_bed/
 /artifacts/
+fuzz/Cargo.lock

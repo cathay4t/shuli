@@ -1,60 +1,285 @@
 # Changelog
-## [Unreleased]
+## [0.4.0] - 2026-12-09
 ### Breaking changes
-- Replace the polled multi-interface `WifiClient::run()` API with a
-  manager and per-interface actor handles. `WifiClient::start()` or
-  `WifiClient::new()` now create persistent workers; interface state is
-  observed through `watch` snapshots and `WifiSubscription`, and
-  commands are issued through `WifiInterface`.
+ - Replace the polled multi-interface `WifiClient::run()` API with a manager
+   and per-interface actor handles. `WifiClient::start()` or
+   `WifiClient::new()` now create persistent workers; interface state is
+   observed through `watch` snapshots and `WifiSubscription`, and commands are
+   issued through `WifiInterface`. The daemon and WiFi test bed are migrated
+   to the new handles. (a2fb81f)
+ - Split the monolithic `shuli` crate into `shuli-core`, `shuli-wifi`, and
+   `shuli-wired`. (343d72f)
+ - Move WPA-Enterprise support behind the default-enabled `enterprise` feature
+   of `shuli-wifi` and the `eap` feature of `shuli-core`. (e5304c5)
 
 ### New features
- - Wired MACsec: derive the CAK/CKN from a completed EAP-TLS exchange
-   and start MKA when both `eap` and `macsec` are configured.
-   `macsec.eap_cak_bits` selects a 128-bit (default) or 256-bit CAK.
- - WiFi AP security parity: SAE groups 20 (P-384) and 21 (P-521),
-   CCMP-256/GCMP-128/GCMP-256 and BIP-CMAC-256/BIP-GMAC-128 group
-   suites, AP-side OCV and beacon protection (BIGTK), PMF enforcement,
-   and EAP-MSCHAPv2 alongside EAP-TLS.  Add negative tests for missing
-   PMF/OCV KDEs and beacon protection without PMF.
- - Add `shuli-ap`, `shuli-apd`, and `shuli-apctl`: a native WiFi access
-   point stack with userspace AP MLME, beacon/IE construction, WPA2/WPA3
-   Personal (PSK, SAE), OWE, WPA2/WPA3-Enterprise (EAP-TLS), 802.11r fast
-   BSS transition, 802.11k neighbor reports, and 802.11v BSS transition
-   management. Multiple radios and BSSes are configured in YAML and
-   controlled through a Unix domain socket; the Rust WiFi integration
-   tests now run against `shuli-apd` instead of hostapd.
- - Add a feature-gated rstest WiFi integration suite for `shuli-wifi`
-   against `shuli-ap`, plus a pytest interoperability matrix covering
-   `shulid` against `shuli-apd` and hostapd, and wpa_supplicant against
-   `shuli-apd`.
- - Add `shuli-ipsec`: a native IKEv2 client and Linux XFRM manager with
-   PSK, X.509, and EAP-TLS client authentication, traffic-selector
-   narrowing, Child SA rekeying, NAT-T, DPD, and ownership-scoped XFRM
-   cleanup.
- - Add `ipsecs` configuration to `shulid`: IKE/Child SA negotiation,
-   XFRM interface creation, address and route application for route-based
-   tunnels, and the same `shuli-ipsec` API used by nipart plugins.
- - Add an `examples/nipart_flow` consumer that demonstrates the complete
-   public-API flow: negotiate, ensure the XFRM interface, install SAs and
-   policies, refresh on rekey, and clean up on exit.
- - WiFi: detect SoftMAC (userspace SME) versus FullMAC (driver SME) from
-   the wiphy's supported commands. FullMAC wiphys now connect through
-   `NL80211_CMD_CONNECT` for open, WPA2-PSK/PSK-SHA256 and
-   WPA2/WPA3-Enterprise, running the 4-way handshake in userspace over
-   nl80211 or a raw EAPOL socket and authorizing the station afterwards.
-   SAE, OWE and FT remain SoftMAC-only.
+ - Add `shuli-ipsec` with a native IKEv2 client and Linux XFRM manager: PSK,
+   X.509, and EAP-TLS authentication, traffic-selector narrowing, Child SA
+   rekeying and recovery, NAT-T, DPD, ownership-scoped XFRM cleanup, and XFRM
+   acquire/expire monitoring. Add the `ipsecs` section to `shulid`, XFRM
+   interface creation, address/route/DNS application, transactional Child SA
+   installation, interface-only local configs, and the `nipart_flow`
+   public-API example. (1ecbe62, 2b8afad, 56fa906)
+ - Add wired MACsec/MKA support with SAK rotation and group membership, MKA
+   algorithm-agility and MACsec capability validation, MACsec key redaction,
+   IP configuration on the MACsec netdev, and EAP-TLS-derived CAK/CKN
+   (`macsec.eap_cak_bits` selects 128/256-bit CAK). (281a0e6, 10f379f,
+   60b9252, a4f0171, a62565f, a95f7e0)
+ - Add `shuli-ap`, `shuli-apd`, and `shuli-apctl`: native WiFi AP stack with
+   userspace MLME, beacon/IE construction, YAML multi-radio and multi-BSS
+   configuration, Unix-socket control, and shutdown handling. (7a9be5f,
+   fedbe18)
+ - AP security modes: WPA2-PSK, SAE, OWE, EAP-TLS enterprise, FT key
+   hierarchy, FT-SAE and FT reassociation, and BTM/neighbor reports. (04dd6e8,
+   78723d5, 2b46500, beb3b59, 398d4c7, 330adab, 204e7a7)
+ - AP configuration: beacon interval/DTIM, supported/basic rates, hostapd
+   hidden-SSID modes, WMM/u-APSD, per-BSS station limit, station inactivity
+   timeout, regulatory country, accepted SAE groups, GTK/PTK rekey state
+   machines, file-backed per-station PSKs, FT-PSK PSK files and raw 64-hex
+   PMK, PMKSA lifetime/OKC, bridge attachment, AP isolation, and MAC
+   allow/deny policies. (c0456a3, 620e9ff, 999e843, 9d1b18f, baa03b6, bc1c649,
+   fc2ff0f, 419ae74, 88a2945, 4e07fce, 550940b, 4a6be6c, eefa0c8, a58dfec,
+   f426569, fab6442)
+ - AP PHY support: HT20/HT40, VHT20/VHT40/VHT80, HE, 6 GHz HE operation, EHT
+   capabilities, DFS CAC/ACS, ACS interference ranking, and radar detection
+   recovery. (902304e, 2e1cfe5, c9a5bcb, 0f1c03b, fabb9f6, bdac728, 14f89c5,
+   02fda8e)
+ - AP security parity with hostapd/WPA3: SAE groups 20 (P-384) and 21 (P-521),
+   CCMP-256/GCMP-128/GCMP-256 and BIP-CMAC-256/BIP-GMAC-128, AP-side OCV and
+   beacon protection (BIGTK), PMF enforcement, and EAP-MSCHAPv2 alongside
+   EAP-TLS. (72f90cb)
+ - Add FullMAC driver support through `NL80211_CMD_CONNECT` for open,
+   WPA2-PSK/PSK-SHA256, and WPA2/WPA3-Enterprise, running the 4-way handshake
+   in userspace over nl80211 or a raw EAPOL socket. (c4e664a)
+ - Add `WifiClient::get_scan_result()` for kernel scan dumps. (6ee2f95)
+ - Add per-network BSSID pinning. (be931c1)
+ - Allow interfaces to be added to and removed from a running `WifiClient`.
+   (486c732)
+ - Connect to a known BSS from hints and continue scanning for a better one.
+   (0261dc8)
+ - Add the SAE-EXT-KEY AKM selector and force H2E. (2ef9244)
+ - Expose selected BSS compatibility metadata, DTIM and negotiated beacon
+   timing, and detect zero-content hidden SSIDs. (9303018, 63db374, b687c52,
+   12e0f34)
+ - Surface explicit connection rejections to API users. (f8afef0)
+ - Add the `wifi-test-bed` crate with direct-library AP/station workers,
+   hostapd-gap tracking, and artifact handling. (9310c5c, bd61629, f7af09f)
+ - Add a benchmark suite comparing the shuli daemons with hostapd and
+   wpa_supplicant. (9d20a49)
+ - Add a WiFi debug capture script. (76a25f6)
+ - `shulid`: track and clean applied network resources, keep DHCP leases alive
+   through renewal/rebinding, honor classless static routes over the router
+   option, reject classless routes with TunnelVision, and emit a single
+   `resolv.conf` search directive. (f4838b0, 7cd90d9, 15d8302, ba6416f,
+   f727f6c)
+ - Wired EAP/MKA: make retransmission and reauthentication explicit. (0bef1b1)
 
 ### Bug fixes
- - `shuli-ap` now emits the pairwise cipher key length in EAPOL-Key
-   messages 1 and 3, advertises BIP-CMAC-128 as the default management
-   group cipher, and uses hostapd-compatible EAPOL key-data padding.
-   These fix WPA2 and SAE interoperation with wpa_supplicant.
- - WiFi PMKSA cache entries are now bound to the AKM that derived them,
-   keep their original expiry when reused, and are no longer offered
-   for new associations once the 70% reauthentication threshold passed
-   (full authentication then installs a fresh entry). Cached entries
-   are also dropped when a network's password, EAP credentials or SAE
-   password identifier change, or when the network is removed.
+ - WiFi scan and client: reword the deprecated TKIP reason, abort SAE quickly
+   when the auth frame cannot be sent, keep an explicit network ahead of other
+   networks' hints, disconnect when an update drops the SSID during a roam
+   scan, recover from `-EALREADY` on authenticate, scan for the next SSID when
+   the target ESS is exhausted, retry transient scan-trigger failures, avoid
+   retrying unsupported CQM setup, fix hidden-SSID scans on MT7921U, and
+   ignore PHY membership rate selectors. (541dbb8, afb3150, 042bb0b, 914f803,
+   f45ebbc, c928497, eae709d, 4385376, 5944af6, 5bb6366)
+ - WiFi handshake and PMKSA: harden 4-way replay and nonce handling, reject
+   unencrypted key data, stage the PTK until Message 3 authenticates it, cache
+   the PMKSA after a retransmitted Message 1, buffer Message 1 until the
+   association result is processed, recover from an AP disconnect before the
+   4-way handshake, resume an interrupted 4-way completion, retry the same BSS
+   after a temporary association rejection, keep the PMKSA on a temporary
+   rejection, treat kernel MLME timeouts as failures, ignore results for
+   abandoned attempts, install IGTK/BIGTK and GTK RSC on group rekey, install
+   FT IGTK/BIGTK with the negotiated BIP cipher, enforce PMKSA lifetime and
+   AKM binding with credential invalidation, match PMKSA entries by exact AKM
+   and drop FT OKC entries, keep PMKSA lifetime unchanged across PTK rekeys,
+   increment and validate SAE Send-Confirm, accept hostapd's `0xffff` SAE
+   Send-Confirm sentinel, retransmit the SAE confirm on timeout, fall back to
+   hunting-and-pecking as soon as SAE Sync is exhausted, reject reflected SAE
+   commits and fix HnP token framing, use HMAC-SHA-256 MIC for FT-SAE-EXT-KEY,
+   avoid redundant SAE buffer copies, keep SAE retransmit frames across
+   cancellation, and reuse wait deadlines only for the same logical wait.
+   (ca94349, 293c17f, c58fa97, 4f45ce6, 53c9edf, 20341c2, 2c55458, b3e0796,
+   f8c42f3, 5d317eb, 2f0539e, cd46611, c0dc9e5, 06c023f, d3e3332, 8cbd095,
+   2a35a60, 37d8415, 928c3a2, 0e76cfb, c7b3b61, 3583ffc, f5e4d24, c938164,
+   f341465, 56a2464, eb74043)
+ - WiFi security selection: classify privacy-only BSSes as unsupported,
+   require credentials matching the BSS security mode, match FT retry
+   candidates by base security family, report a PSK mismatch only after the
+   4-way handshake starts, ignore stale `PORT_AUTHORIZED` events, reset CQM
+   and post-connect roam state per connection, dispatch events received while
+   waiting for a neighbor report, preserve the specific unsupported-security
+   reason, and cache the parsed EAP-TLS client configuration. (ce3e0ea,
+   59e9a63, 47ccc2a, 20afbfc, 169a81b, 043cfa9, 507b4de, a643f20, 131845a)
+ - EAP-TLS: load full certificate chains and fragment TLS flights, process
+   EAP-TLS input after every `read_tls` call, replay cached EAP responses and
+   validate identifiers, and require the TLS 1.3 protected success indication.
+   (2a4deee, 5f6d1e4, b382a3b, 182d7dc)
+ - WiFi AP runtime and handshake: keep the EAPOL channel open for open
+   networks, keep the daemon up when a client frame fails, share group keys
+   across all stations of a BSS, validate SAE anti-clogging tokens, handle
+   shutdown signals, answer probe requests and hide the SSID, scope the FT
+   PMK-R0 cache, validate SAE PMKSA cache hits, run the SA Query command,
+   include the RSNE in association responses, cancel a pending SA Query on
+   reassociation, avoid redundant interface link-flag changes, deliver
+   registered management frames on real drivers, fix wpa_supplicant
+   interoperability, include FT elements in Message 3, deauthenticate stations
+   on shutdown, replay SAE commit retransmissions, replay duplicate
+   association responses, arm the PTK rekey timeout while awaiting Message 4,
+   keep EAP state across association retransmissions, replay duplicate EAP
+   responses, and validate EAPOL frames while hardening the 4-way state.
+   (174d9be, ca669f8, a17df66, aad23c8, f58c539, f79ff78, 65ef861, caae55d,
+   6c8f568, ac29d78, 390554c, 185bdd7, 9bad172, 84e7019, f813cee, 2193174,
+   434ca90, ebeaf8f, 1a2ba2e, a77d014, 2c49728, 2bd0d65)
+ - WiFi AP beacon and IE construction: keep pre-TIM beacon elements out of the
+   head, put the RSNE before FT association elements, align management IE
+   order with hostapd, emit 5 GHz legacy signaling correctly, validate base
+   BSS and radio settings, expire stations without a kernel inactivity timer,
+   wait for the regulatory country to take effect, omit ERP signaling from
+   802.11b BSSes, include the RSNXE in the FT reassociation MIC, ignore stale
+   kernel station deletions, mark the pairwise key as default unicast,
+   preserve hostapd MAC ACL precedence, validate OKC against the target PSK,
+   serialize group rekey with station handshakes, use the hostapd group rekey
+   default, cache FT-SAE PMKSA under the BSS mode and isolate the FT-SAE cache
+   fix, omit the control port from open BSSes, encode valid WMM
+   access-category parameters, advertise the operating country subband, encode
+   complete HE/EHT PPE thresholds, and encode correct wide-channel metadata.
+   (2c372da, d104a56, 266284d, 0dc35a6, e5b84e2, f14e09e, b4d8966, bf482ff,
+   dabd1b6, 5601f2a, 650808d, cf74945, 2650f83, 00adf31, 44289be, ea88c81,
+   13c843f, fd0cf26, 4dee4ce, c39484a, 989562a, 93f9cd4)
+ - WiFi AP configuration and control: enforce the BSS listen interval limit,
+   validate and bound BTM requests, generate multi-band neighbor reports,
+   diagnose regulatory setup failures, build the Country IE from regulatory
+   rules, and restrict control-socket permissions. (342a702, ee2d00d, 79d3cd3,
+   1897109, 1d0d213, 04892cd, b34ad6f)
+ - Wired/MKA: fix MKA Live Peer List encoding, ignore malformed MKA frames,
+   drop secured state when MKA peers expire, accept SAK use only from the
+   elected key server, order MKA v3 live peers by SCI, choose a new MI on an
+   MKA collision, fix MKA SAK offset/zero-key-id matching/liveness, validate
+   MKPDU framing and Distributed SAK parameters, avoid rewinding MACsec packet
+   numbers on re-apply, install the current SAK for late-joining peers, and
+   remove RX secure channels of expired peers. (d75c76c, fb961e6, bf61204,
+   996a2bf, 0c0d7d2, dc2f15a, 8664b68, c4df32e, 076c2bf, 2c0c12d, 74c0721,
+   e0dddb2)
+ - IPsec: use RFC 7296 identity type codes, derive SKEYSEED with nonces as the
+   PRF key, use g^ir first for Child SA PFS KEYMAT, encode the RFC 7296 pad
+   length in encrypted payloads, encode/decode IPv6 traffic selectors, fix
+   XFRM SA direction and tunnel selectors, reject non-AEAD proposals without
+   integrity, treat traffic-selector protocol zero as any protocol, reject
+   non-ASCII and signed identity hex, check peer certificate EKU by role, echo
+   the selected Child SA proposal number, handle peer Delete in the correct
+   SPI direction, match the ESN transform during ESP selection and install ESN
+   XFRM states with the ESN flag, correct NAT-T detection and switch to port
+   4500, cover the SK header in non-AEAD ICVs, use the selected
+   CREATE_CHILD_SA proposal and DH group, bind policies to the same `if_id` as
+   their SAs, roll back policies on partial install and cover both forward
+   directions, scope XFRM cleanup to owned objects, and use `crypto-bigint`
+   for MODP-2048. (24e78d7, c389bf2, b54bb85, a8bcd45, 905663f, 397062b,
+   d83cd95, fc65a1f, a573faf, ced0637, c407b03, a8b0530, da627cc, f01615b,
+   b6f8620, d482c20, d90966d, bbb24ed, 764e09e, 72c9545, 1340068)
+ - `shulid`: stop polling after EAP authorization, reject non-ASCII and signed
+   MACsec key hex, make address configuration idempotent, record IP
+   configuration only after it succeeds, retry a failed IP configuration while
+   connected, clean WiFi state after a reconnect timeout, and make IPsec child
+   installation transactional. (d8701d8, 2180040, db2a055, 4e3de12, fd1b193,
+   f860c1c)
+ - nl80211: remove duplicated netlink and event parsing, and use typed scan
+   SSID and EHT capability attributes. (15a2f1b, 895b81c)
+ - WiFi event handling: stop the nl80211 connection before the event
+   dispatcher, use deadline-based AP housekeeping timers, avoid station dumps
+   and back off signal polling, reconnect after reason 2 AP deauthentication,
+   and buffer EAP requests until association completes. (e274734, dc62897,
+   5c4833e, cad4b8a, 365bae0)
+
+### Testing
+ - Add the feature-gated rstest WiFi integration suite for `shuli-wifi`
+   against `shuli-ap`, and split unit, hwsim, and interoperability test
+   layers. (e2312e5, 0c233e1)
+ - Add and expand the WiFi interoperability matrix, including same-shuli and
+   hostapd cases, scan-frequency hints, netlink packet crate ownership,
+   removal of legacy cases, deferred interface-any capability checks, and
+   Ubuntu 26.04 strongSwan setup. (74ce64a, 712220e, 5e80908, 9ca1356,
+   4ca34dc, c946991, 81b7529)
+ - Add AP/station test-bed cases: WMM U-APSD advertisement, station-limit
+   rejection, AP inactivity timeout, HE40 required-HE, hidden APs by BSSID,
+   FT-PSK and deauthentication recovery, SAE PWE mapping, stale AP control
+   state, and BIP-CMAC-128 defaults. (f0874f0, 4ea9a1b, ecc3692, b51a624,
+   b1cd2d6, d8ea40e, 468ac2f, f8f68c5, 61a373f)
+ - Verify both data-path directions and PMKSA fallback, accept driver-side ACL
+   rejection, validate rejections at the AP, and fix the per-station PSK test
+   fixture. (237e27f, 4077425, b0724ad, e90cf2e, add8857)
+ - Add hostapd compatibility coverage, missing hwsim admission and hidden-SSID
+   cases, EAP-TLS certificate server names, and support for skipping
+   unsupported hostapd key management and AP counts. (9b39d0b, cc69832,
+   2d52623, 4b3ca70, 047275e, 6c4c50e, f10d64f, fa712be)
+ - Add generated codec and state invariants, parser fuzz targets with a
+   release fuzz gate, soak/resource-stability coverage, and captured
+   IKEv2/protocol frame assertions. (391a478, 16e9fa0, 388197d, 045510f)
+ - Add daemon tests for WiFi state reconciliation, default-route ownership and
+   cleanup on veth, SIGINT/SIGTERM shutdown, DHCP renewal/rebinding, retry and
+   DHCP runtime failures, and the WiFi event loop; separate integration-only
+   code from hermetic coverage and score only executable lines in diff
+   coverage. (9bf4f7c, 3259224, c3b6c3b, 781b544, 83cbe6b, 83b4fae, 945c0fc,
+   e905f2e, 8eb5549, b23f50a)
+ - Add raw EAPOL parsing/filtering tests, FullMAC RSNE/AKM selection coverage,
+   stale association/connect result tests, retry/PMKSA timing tests, and pure
+   connection-request builder extraction. (5f85e36, 30b8928, f245499, ca45329,
+   80b27a3)
+ - Extract testable decision logic and inject effects for AP MLME
+   admission/control input, BSS lifecycle and SA Query recovery, wired
+   MKA/MACsec, EAP retransmission/reauth, and disconnect/FullMAC decisions.
+   (c07099f, f604ad1, 4f7dcc1, 95b385b)
+ - Add AP security-mode/station-cleanup tests, SAE anti-clogging token parsing
+   tests, wired EAP rejection/MACsec device reuse tests, and strongSwan
+   interoperation plus EAP-TLS bridge/XFRM monitor tests. (5ad4f77, 78a7f74,
+   4445017, c166b27, 8c70dd6)
+ - Harden the privileged WiFi integration harness, make Python WiFi tests
+   host-aware, configure wpa_supplicant SAE PWE globally, speed up WiFi
+   integration checks, and reload the regulatory database before hwsim tests.
+   (4cdc316, 6c1bb99, 9e638b7, 3e5b150, bcca2ff)
+ - Isolate hwsim test paths/namespaces and per-case control sockets, restore
+   host regulatory state, reset hwsim deterministically, and isolate pytest
+   artifacts and namespaces. (a495945, 60cba85, 5d4b7df, 3d7421c, f2ce229)
+ - Bind the wired authenticator socket before the client, keep the BIP key
+   attribute import in tests, follow RFC 9190 in the test authenticator, and
+   shut strongSwan down cleanly in the interop test. (2f51ab9, 2b05ba2,
+   c39360a, 3661033)
+ - Add the hwsim test suite to CI and enforce a trustworthy coverage baseline.
+   (6a8f85c, 857c5b7)
+ - Raise WiFi AP security changed-line coverage and add the physical test-bed
+   validation record. (ff45e09, b7cf061)
+
+### Documentation
+ - Document the shuli-apd access point service, AP radio/BSS controls, design
+   decisions from the code review, and the shuli-ap/shuli-apd implementation
+   plan. (5f58576, 4944d33, 5c62435, d9be8a9)
+ - Add the IKEv2/IPsec/EAP RFC reference texts and third-party notices.
+   (2f3436d, e314400)
+ - Refresh README, TODO, and test-bed documentation; remove the test-bed plan
+   and fix the physical test-bed case override example. (26ca2ae, a80eea6,
+   0edb157, 9f2ba9b, 49ba2ce, 64f6a8e)
+ - Fix a typo and remove a real SSID from a code comment. (3742b7a, 48f8a2a)
+
+### CI, build, dependencies, and other changes
+ - CI: split lint and MSRV checks, run integration tests only after MSRV and
+   clippy, update `actions/checkout` to v7, create the wl-nl80211 parent
+   directory, fix Ubuntu 26.04 workspace/integration failures, and remove the
+   coverage gate. (8cafc58, af94651, eb08ae2, 9232494, f95cc37, 44b3551,
+   500b2f7)
+ - Dependencies: update `rmsd_yaml`, `nix`, `rstest`, and `rtnetlink`; use
+   futures sub-crates; align with local netlink crates and then git versions
+   of all rust-netlink crates; use upstream/local wl-nl80211 with AP-mode
+   support and finally 1.0.0-rc1; add the author and upstream metadata.
+   (1f36cee, c8dd803, 7a222fe, 18939f4, d93df0b, a8b9f70, 132f28d, cf9745f,
+   f465b92, 1b09bb7, 421f069, 8b04fc1, 8ca4e50)
+ - Replace `aws-lc-rs` with `ring` and RustCrypto. (924ecea)
+ - Harden the daemon systemd units, allow `AF_INET` in the shuli-apd packaging
+   sandbox, apply rustfmt and clippy fixes, fix compile warnings, format the
+   AP sources, and ignore physical test-bed artifacts. (a6de45f, 6686b73,
+   af89ffa, 63dca69, f706113, 3776865)
+ - Share WiFi crypto primitives with the AP stack and implement `Default` for
+   OWE authentication. (0b7753f, 26040bc)
 
 ## [0.3.0] - 2026-10-01
 ### Breaking changes
