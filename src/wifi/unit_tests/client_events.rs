@@ -42,6 +42,7 @@ fn assoc_comeback_ignores_other_timeout_types_and_malformed_ies() {
     assert_eq!(assoc_comeback_delay(None), None);
 }
 
+#[cfg(feature = "enterprise")]
 #[test]
 fn eap_requests_wait_until_association_reaches_userspace() {
     assert!(eap_request_waits_for_association(

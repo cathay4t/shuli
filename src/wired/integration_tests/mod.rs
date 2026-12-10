@@ -674,7 +674,7 @@ async fn wired_macsec_mka_connect() {
 }
 
 async fn macsec_sa_counts(iface: &str) -> (usize, usize) {
-    let (connection, mut handle, _) =
+    let (connection, handle, _) =
         nl_macsec::new_connection().expect("macsec netlink connection");
     tokio::spawn(connection);
     let ifindex = iface_index(iface);
@@ -685,13 +685,8 @@ async fn macsec_sa_counts(iface: &str) -> (usize, usize) {
         .into_iter()
         .find(|config| config.ifindex == ifindex)
         .expect("MACsec SecY state");
-    let tx = config.tx_sa.unwrap_or_default().len();
-    let rx = config
-        .rx_sc
-        .unwrap_or_default()
-        .iter()
-        .map(|sc| sc.sa_list.as_ref().map_or(0, Vec::len))
-        .sum();
+    let tx = config.tx_sa.len();
+    let rx = config.rx_sc.iter().map(|sc| sc.sa_list.len()).sum();
     (tx, rx)
 }
 

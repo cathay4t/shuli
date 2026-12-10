@@ -10,8 +10,8 @@ use std::{ffi::CString, time::Duration};
 
 use futures_util::TryStreamExt;
 use nl_macsec::{
-    MacsecConfig as NlMacsecConfig, MacsecHandle, MacsecRxScConfig,
-    MacsecSaConfig,
+    MacsecConfig as NlMacsecConfig, MacsecHandle, MacsecKey, MacsecKeyId,
+    MacsecRxScConfig, MacsecSaConfig,
 };
 use rtnetlink::{
     LinkMacSec, LinkMessageBuilder, LinkUnspec,
@@ -28,11 +28,11 @@ fn macsec_err(msg: impl Into<String>) -> WifiError {
     WifiError::new(ErrorKind::Io, msg)
 }
 
-fn keyid_bytes(ki: &KeyId) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16);
-    out.extend_from_slice(&ki.mi);
-    out.extend_from_slice(&ki.kn.to_be_bytes());
-    out
+fn key_id(ki: &KeyId) -> MacsecKeyId {
+    let mut bytes = [0u8; MacsecKeyId::LEN];
+    bytes[..ki.mi.len()].copy_from_slice(&ki.mi);
+    bytes[ki.mi.len()..].copy_from_slice(&ki.kn.to_be_bytes());
+    MacsecKeyId::new(bytes)
 }
 
 fn sci_native(sci: &[u8; 8]) -> u64 {
@@ -177,26 +177,29 @@ async fn link_by_name(
         .await
         .map_err(|e| macsec_err(format!("read link {name}: {e}")))
 }
-/// Drop the initial packet number from a TX SA after it reached the
-/// kernel.  `nl-macsec` re-applies the configured PN on every call, so
-/// keeping it would rewind the live SA (and the peer's replay window)
+/// Drop the one-shot install fields from a TX SA after it reached the
+/// kernel. `nl-macsec` treats a configured PN as desired state and a
+/// configured key as a request to replace the SA, so keeping either would
+/// rewind the live SA (and the peer's replay window) or recreate it
 /// whenever an unrelated SA is installed or activated.
-fn forget_tx_sa_pn(desired: &mut NlMacsecConfig, an: u8) {
+fn forget_tx_sa_install_state(desired: &mut NlMacsecConfig, an: u8) {
     if let Some(tx_sa) = desired.tx_sa.as_mut()
         && let Some(sa) = tx_sa.iter_mut().find(|sa| sa.an == an)
     {
         sa.pn = None;
+        sa.key = None;
     }
 }
 
-/// RX counterpart of [`forget_tx_sa_pn`].
-fn forget_rx_sa_pn(desired: &mut NlMacsecConfig, sci: u64, an: u8) {
+/// RX counterpart of [`forget_tx_sa_install_state`].
+fn forget_rx_sa_install_state(desired: &mut NlMacsecConfig, sci: u64, an: u8) {
     if let Some(rx_sc) = desired.rx_sc.as_mut()
         && let Some(sc) = rx_sc.iter_mut().find(|sc| sc.sci == sci)
         && let Some(sa_list) = sc.sa_list.as_mut()
         && let Some(sa) = sa_list.iter_mut().find(|sa| sa.an == an)
     {
         sa.pn = None;
+        sa.key = None;
     }
 }
 
@@ -392,12 +395,12 @@ impl MacsecDevice {
         sak: &[u8],
         active: bool,
     ) -> Result<(), WifiError> {
-        let key_id = keyid_bytes(ki);
+        let key_id = key_id(ki);
         let mut replace = false;
         let same_key = {
             let tx_sa = self.desired.tx_sa.get_or_insert_with(Vec::new);
             match tx_sa.iter().position(|sa| sa.an == an) {
-                Some(pos) if tx_sa[pos].key_id == key_id => true,
+                Some(pos) if tx_sa[pos].key_id == Some(key_id) => true,
                 Some(pos) => {
                     tx_sa.remove(pos);
                     replace = true;
@@ -430,11 +433,11 @@ impl MacsecDevice {
         let mut sa = MacsecSaConfig::new(an);
         sa.pn = Some(1);
         sa.active = Some(active);
-        sa.key_id = key_id;
-        sa.key = Some(sak.to_vec());
+        sa.key_id = Some(key_id);
+        sa.key = Some(MacsecKey::new(sak));
         tx_sa.push(sa);
         self.apply().await?;
-        forget_tx_sa_pn(&mut self.desired, an);
+        forget_tx_sa_install_state(&mut self.desired, an);
         if active {
             self.set_encoding_sa(an).await?;
         }
@@ -464,7 +467,7 @@ impl MacsecDevice {
         sak: &[u8],
     ) -> Result<(), WifiError> {
         let sci = sci_be(peer_sci);
-        let key_id = keyid_bytes(ki);
+        let key_id = key_id(ki);
         let index = {
             let rx_scs = self.desired.rx_sc.get_or_insert_with(Vec::new);
             match rx_scs.iter().position(|sc| sc.sci == sci) {
@@ -481,7 +484,7 @@ impl MacsecDevice {
             rx_scs[index].active = Some(true);
             let sa_list = rx_scs[index].sa_list.get_or_insert_with(Vec::new);
             match sa_list.iter().position(|sa| sa.an == an) {
-                Some(pos) if sa_list[pos].key_id == key_id => true,
+                Some(pos) if sa_list[pos].key_id == Some(key_id) => true,
                 Some(pos) => {
                     sa_list.remove(pos);
                     replace = true;
@@ -503,11 +506,11 @@ impl MacsecDevice {
         let mut sa = MacsecSaConfig::new(an);
         sa.pn = Some(1);
         sa.active = Some(true);
-        sa.key_id = key_id;
-        sa.key = Some(sak.to_vec());
+        sa.key_id = Some(key_id);
+        sa.key = Some(MacsecKey::new(sak));
         sa_list.push(sa);
         self.apply().await?;
-        forget_rx_sa_pn(&mut self.desired, sci, an);
+        forget_rx_sa_install_state(&mut self.desired, sci, an);
         Ok(())
     }
 }

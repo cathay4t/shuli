@@ -3,31 +3,48 @@
 use super::*;
 
 #[test]
-fn installed_sa_packet_numbers_are_not_reapplied() {
+fn mka_key_id_matches_macsec_wire_format() {
+    let ki = KeyId {
+        mi: [0x11; 12],
+        kn: 0x2233,
+    };
+    let mut expected = [0u8; MacsecKeyId::LEN];
+    expected[..12].fill(0x11);
+    expected[12..].copy_from_slice(&0x2233u32.to_be_bytes());
+
+    assert_eq!(key_id(&ki).as_bytes(), &expected);
+}
+
+#[test]
+fn installed_sa_install_fields_are_not_reapplied() {
     let mut desired = NlMacsecConfig::new(3);
     let mut tx_sa = MacsecSaConfig::new(1);
     tx_sa.pn = Some(1);
+    tx_sa.key = Some(MacsecKey::new([0x11; 16]));
     let mut other_tx_sa = MacsecSaConfig::new(2);
     other_tx_sa.pn = Some(7);
     desired.tx_sa = Some(vec![tx_sa, other_tx_sa]);
 
-    forget_tx_sa_pn(&mut desired, 1);
+    forget_tx_sa_install_state(&mut desired, 1);
 
     let tx_sas = desired.tx_sa.as_ref().unwrap();
     assert_eq!(tx_sas[0].pn, None);
+    assert!(tx_sas[0].key.is_none());
     assert_eq!(tx_sas[1].pn, Some(7));
 
     let sci = 0x1122_3344_5566_7788;
     let mut rx_sa = MacsecSaConfig::new(1);
     rx_sa.pn = Some(1);
+    rx_sa.key = Some(MacsecKey::new([0x22; 16]));
     let mut rx_sc = MacsecRxScConfig::new(sci);
     rx_sc.sa_list = Some(vec![rx_sa]);
     desired.rx_sc = Some(vec![rx_sc]);
 
-    forget_rx_sa_pn(&mut desired, sci, 1);
+    forget_rx_sa_install_state(&mut desired, sci, 1);
 
     let rx_scs = desired.rx_sc.as_ref().unwrap();
     assert_eq!(rx_scs[0].sa_list.as_ref().unwrap()[0].pn, None);
+    assert!(rx_scs[0].sa_list.as_ref().unwrap()[0].key.is_none());
 }
 
 fn link_attributes(

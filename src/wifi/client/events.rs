@@ -227,6 +227,7 @@ fn is_authentication_progress(event: &Nl80211Event) -> bool {
 /// Whether an EAP request arrived before the association result has reached
 /// userspace. EAP responses use the nl80211 control port, which stays
 /// disconnected (`-ENOTCONN`) until that result is processed.
+#[cfg(feature = "enterprise")]
 fn eap_request_waits_for_association(
     state: WifiState,
     assoc_done: bool,
