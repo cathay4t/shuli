@@ -5,7 +5,7 @@ use wl_nl80211::{
 };
 
 use super::{
-    MicAlg, PmksaEntry, WifiIface, WifiState, kdf,
+    FastReconnect, MicAlg, PmksaEntry, WifiIface, WifiState, kdf,
     request::{associate_request_plan, pmksa_set_attrs, rsne_for_security},
 };
 use crate::{SecurityType, WifiError, crypto::handshake4::FourWayState};
@@ -162,6 +162,27 @@ impl WifiIface {
         } else {
             self.state = WifiState::Authenticating;
         }
+    }
+
+    /// Drop a cached PMKSA after an MLME timeout and request a fresh scan
+    /// before attempting full authentication.
+    ///
+    /// mac80211 removes the BSS from cfg80211's scan cache when
+    /// authentication or association times out. A direct
+    /// `NL80211_CMD_AUTHENTICATE` to the same BSSID then fails with
+    /// `-ENOENT`. Rescanning first re-adds the BSS so the normal selection
+    /// path can retry it with full SAE/PSK authentication.
+    pub(crate) async fn pmksa_fallback_after_timeout(&mut self) {
+        if let Some(entry) = self.link.pmksa_in_use.take() {
+            self.pmksa_cache.invalidate(
+                &entry.ssid,
+                entry.bssid,
+                entry.security,
+            );
+            self.driver_del_pmksa(&entry).await;
+        }
+        self.fast_reconnect = Some(FastReconnect::ScanNow);
+        self.state = WifiState::Failed;
     }
 
     /// the 4-way handshake proved the PMK - remember the PMKSA for

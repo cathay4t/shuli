@@ -459,20 +459,20 @@ impl WifiIface {
         if failed_bssid == [0; ETH_ALEN] {
             return Ok(false);
         }
-        // A failed attempt that still holds a cached PMKID was not
-        // rejected by the BSS: the cached PMKSA is stale, which is the
-        // only failure a PMKID can add. Blacklisting the healthy BSS
-        // would only delay the recovery (and another BSS of the ESS
-        // would fetch the same stale entry), so drop it and retry full
-        // authentication on this BSS instead.
+        // A failed attempt that still holds a cached PMKID leaves the
+        // entry stale. Do not retry this BSS immediately: when the failure
+        // was an MLME timeout, mac80211 has removed the BSS from
+        // cfg80211's scan cache, so CMD_AUTHENTICATE would fail with
+        // -ENOENT. Drop the PMKSA and scan first; the scan re-adds the BSS
+        // and the normal selection path can then run full authentication.
         if self.link.pmksa_in_use.is_some() {
             log::warn!(
                 "BSS {:02x?} failed while using a cached PMKID; dropping the \
-                 PMKSA and retrying with full authentication",
+                 PMKSA and rescanning before full authentication",
                 failed_bssid
             );
-            self.pmksa_fallback().await;
-            return Ok(self.state == WifiState::Authenticating);
+            self.pmksa_fallback_after_timeout().await;
+            return Ok(false);
         }
         let count = self.bssid_ignore.add(failed_bssid);
         log::warn!(
@@ -1150,13 +1150,10 @@ impl WifiIface {
                             if self.link.pmksa_in_use.is_some() {
                                 log::warn!(
                                     "PMKID-based association timed out; \
-                                     dropping the cached PMKSA and retrying \
-                                     with full authentication"
+                                     dropping the cached PMKSA and rescanning \
+                                     before full authentication"
                                 );
-                                self.pmksa_fallback().await;
-                                if self.state == WifiState::Authenticating {
-                                    continue;
-                                }
+                                self.pmksa_fallback_after_timeout().await;
                                 break;
                             }
                             log::warn!("authentication timed out; will retry");

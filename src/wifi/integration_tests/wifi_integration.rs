@@ -4259,6 +4259,95 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
     shutdown_client(&mut client).await;
 }
 
+/// An MLME authentication timeout makes mac80211 remove the BSS from
+/// cfg80211's scan cache. Retrying full authentication immediately would
+/// fail with `-ENOENT`, so the client must first drop the stale PMKSA and
+/// rescan to re-discover the BSS.
+#[rstest]
+#[tokio::test]
+async fn wifi_client_pmksa_auth_timeout_rescans_before_full_auth() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(sae_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI", Some("12345678"));
+    let mut client = WifiClient::init(vec![config]).await.expect("init");
+    let state = run_until_connected(&mut client, 20).await.expect("connect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    let bssid = client.ifaces.values().next().unwrap().link.bss_info.bssid;
+    let security = client
+        .ifaces
+        .values()
+        .next()
+        .unwrap()
+        .link
+        .bss_info
+        .security;
+    drain_pending_events(&mut client).await;
+
+    {
+        let iface = client.ifaces.values_mut().next().unwrap();
+        iface.core.nl.disconnect().await.expect("disconnect");
+        iface.state = WifiState::Authenticating;
+        let entry = iface
+            .pmksa_cache
+            .lookup("Test-WIFI", bssid, security)
+            .expect("cached PMKSA");
+        iface.link.pmksa_in_use = Some(entry);
+
+        assert!(
+            !iface.retry_with_next_bss().await.expect("retry"),
+            "a PMKSA timeout must rescan instead of authenticating immediately"
+        );
+        assert_eq!(iface.state, WifiState::Failed);
+        assert_eq!(iface.fast_reconnect, Some(FastReconnect::ScanNow));
+        assert!(iface.link.pmksa_in_use.is_none());
+        assert!(
+            iface
+                .pmksa_cache
+                .lookup("Test-WIFI", bssid, security)
+                .is_none(),
+            "the timed-out PMKSA must be invalidated"
+        );
+        assert!(
+            !iface.bssid_ignore.is_ignored(&bssid),
+            "an MLME timeout alone must not blacklist the BSS"
+        );
+    }
+
+    let started = std::time::Instant::now();
+    let state = run_until_connected(&mut client, 20)
+        .await
+        .expect("reconnect");
+    assert!(matches!(
+        state,
+        WifiState::ConnectedWithoutOffloadRekey
+            | WifiState::ConnectedWithOffloadRekey
+    ));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "PMKSA timeout recovery took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        client
+            .ifaces
+            .values_mut()
+            .next()
+            .unwrap()
+            .pmksa_cache
+            .lookup("Test-WIFI", bssid, security)
+            .is_some(),
+        "full SAE after the rescan must cache a fresh PMKSA"
+    );
+    shutdown_client(&mut client).await;
+}
+
 /// exit criterion 3: after the first WPA2-PSK connection the PMKSA
 /// is cached. When the AP disconnects the STA, the client must
 /// reconnect through the cached PMK: `psk_pmk` stays `None` on the
