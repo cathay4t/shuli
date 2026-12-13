@@ -3419,6 +3419,62 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
     );
 }
 
+/// Shutdown tears down the link before the worker exits. The worker must not
+/// publish the pre-shutdown `Connected` snapshot after that teardown: event
+/// subscribers should observe only the interface removal and client shutdown.
+#[rstest]
+#[tokio::test]
+async fn wifi_manager_shutdown_does_not_publish_stale_connected_state() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
+
+    let mut config = WifiConfig::new(TEST_NIC);
+    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let manager = WifiManager::start(vec![config]).await.expect("manager");
+    let iface = manager.interface(TEST_NIC).expect("interface");
+    let iface_id = iface.id();
+    let mut events = manager.subscribe();
+    wait_manager_connected(&iface, std::time::Duration::from_secs(30)).await;
+
+    // Drain connection-time notifications. Only events emitted after this
+    // point can be attributed to shutdown.
+    let _ =
+        tokio::time::timeout(std::time::Duration::from_millis(100), async {
+            while events.recv().await.is_some() {}
+        })
+        .await;
+
+    shutdown_manager(&manager).await;
+
+    let stale_connected =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stale_connected = false;
+            while let Some(event) = events.recv().await {
+                match event.expect("subscription lag").as_ref() {
+                    crate::WifiSubscriptionEvent::StateChanged { state }
+                        if state.id == iface_id
+                            && state.link == LinkStatus::Connected =>
+                    {
+                        stale_connected = true;
+                    }
+                    crate::WifiSubscriptionEvent::ClientShutdown => break,
+                    _ => {}
+                }
+            }
+            stale_connected
+        })
+        .await
+        .expect("shutdown events timed out");
+
+    assert!(
+        !stale_connected,
+        "shutdown published a stale Connected state after the link was torn \
+         down"
+    );
+    assert_eq!(iface.current_state().link, LinkStatus::Unavailable);
+}
+
 #[rstest]
 #[tokio::test]
 async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {

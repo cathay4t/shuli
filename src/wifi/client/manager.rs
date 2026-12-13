@@ -965,6 +965,14 @@ async fn run_interface_worker(
     let mut last_error = None;
     loop {
         let result = iface.run().await;
+        // Shutdown is a control request, not a protocol transition. The
+        // interface state still describes the link that was just torn down,
+        // so publishing it here would emit a stale `Connected` event after
+        // the deauthentication. `shutdown_worker` marks the final
+        // `Unavailable` snapshot once the worker exits.
+        if iface.shutdown_requested {
+            break;
+        }
         if let Err(error) = &result {
             log::warn!("WIFI interface {name} worker error: {error}");
         }
@@ -1017,10 +1025,6 @@ async fn run_interface_worker(
                     error,
                 },
             ));
-        }
-
-        if iface.shutdown_requested {
-            break;
         }
     }
 }
