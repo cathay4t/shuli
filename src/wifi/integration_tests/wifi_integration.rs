@@ -73,10 +73,13 @@ fn map_to_rawgenlmsg(
         header, payload, ..
     } = msg;
     let payload = match payload {
-        NetlinkPayload::InnerMessage(genlmsg) => NetlinkPayload::InnerMessage(
-            RawGenlMessage::from_genlmsg(genlmsg)
-                .expect("serialize nl80211 message"),
-        ),
+        NetlinkPayload::InnerMessage(mut genlmsg) => {
+            genlmsg.set_resolved_family_id(0x32);
+            NetlinkPayload::InnerMessage(
+                RawGenlMessage::from_genlmsg(genlmsg)
+                    .expect("serialize nl80211 message"),
+            )
+        }
         payload => {
             panic!("unexpected non-payload netlink message: {payload:?}")
         }

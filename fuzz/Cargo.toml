@@ -11,7 +11,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 netlink-packet-core = "1.0.0"
 netlink-packet-route = "1.0.0-rc3"
-wl-nl80211 = { path = "../../netlink/wl-nl80211" }
+wl-nl80211 = "1.0.0-rc2"
 shuli-core = { path = "../src/core", features = [
     "eap",
     "wifi-crypto",
