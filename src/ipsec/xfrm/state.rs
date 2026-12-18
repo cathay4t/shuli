@@ -4,14 +4,11 @@ use std::{future::Future, net::IpAddr, pin::Pin, time::Duration};
 
 use netlink_packet_core::{NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage};
 use netlink_packet_xfrm::{
-    Address, UserSaId, UserSaInfo, XFRM_ALG_AEAD_NAME_LEN,
-    XFRM_ALG_AUTH_NAME_LEN, XFRM_ALG_NAME_LEN, XfrmAttrs, XfrmMessage,
-    constants::{
-        AF_INET, AF_INET6, IPPROTO_ESP, XFRM_MODE_TRANSPORT, XFRM_MODE_TUNNEL,
-        XFRM_STATE_ESN,
-    },
-    nlas::{Alg, AlgAead, AlgAuth, EncapTmpl, ReplayEsn},
-    state::{DelGetMessage, ModifyMessage},
+    XfrmAddress, XfrmAddressFamily, XfrmAlg, XfrmAlgAead, XfrmAlgAuth,
+    XfrmAttribute, XfrmEncapTmpl, XfrmEncapType, XfrmId, XfrmMark, XfrmMessage,
+    XfrmMode, XfrmReplayEsn, XfrmSelector, XfrmStateDelGetMessage,
+    XfrmStateFlags, XfrmStateModifyMessage, XfrmStateProtocol, XfrmUserSaId,
+    XfrmUserSaInfo,
 };
 
 use crate::{
@@ -25,7 +22,7 @@ pub(crate) fn build(
     child: &ChildSaHandle,
     spec: &InstallSpec,
     outbound: bool,
-) -> Result<ModifyMessage, IpsecError> {
+) -> Result<XfrmStateModifyMessage, IpsecError> {
     let (src, dst, spi, enc_key, auth_key) = if outbound {
         (
             spec.local_address,
@@ -44,15 +41,14 @@ pub(crate) fn build(
         )
     };
 
-    let mut info = UserSaInfo::default();
-    info.id.daddr = Address::from_ip(&dst);
-    info.id.spi = spi;
-    info.id.proto = IPPROTO_ESP;
-    info.saddr = Address::from_ip(&src);
-    info.family = if src.is_ipv4() { AF_INET } else { AF_INET6 };
+    let mut info = XfrmUserSaInfo::new(src, dst).map_err(|e| {
+        IpsecError::xfrm(format!("invalid XFRM state addresses: {e}"))
+    })?;
+    info.id = XfrmId::new(dst, spi, XfrmStateProtocol::Esp);
+    info.saddr = XfrmAddress::from(src);
     info.mode = match spec.mode {
-        ChildMode::Transport => XFRM_MODE_TRANSPORT,
-        ChildMode::Tunnel => XFRM_MODE_TUNNEL,
+        ChildMode::Transport => XfrmMode::Transport,
+        ChildMode::Tunnel => XfrmMode::Tunnel,
     };
     info.reqid = spec.reqid;
     info.replay_window = if child.esn {
@@ -66,51 +62,46 @@ pub(crate) fn build(
     if spec.mode == ChildMode::Tunnel {
         apply_tunnel_selector(&mut info.selector, child, outbound, spec)?;
     } else {
-        info.selector.source_prefix(&src, full_prefix(&src));
-        info.selector.destination_prefix(&dst, full_prefix(&dst));
+        info.selector = info
+            .selector
+            .with_source_prefix(src, full_prefix(&src))
+            .with_destination_prefix(dst, full_prefix(&dst));
     }
 
-    let mut nlas =
+    let mut attributes =
         vec![encryption_transform(child.encryption, &enc_key, spec)?];
     if spec.if_id != 0 {
-        nlas.push(XfrmAttrs::IfId(spec.if_id));
+        attributes.push(XfrmAttribute::IfId(spec.if_id));
     }
     if let Some(integrity) = child.integrity.zip(auth_key.as_ref()) {
-        nlas.push(integrity_transform(integrity.0, integrity.1)?);
+        attributes.push(integrity_transform(integrity.0, integrity.1)?);
     }
     if child.esn {
-        info.flags |= XFRM_STATE_ESN;
+        info.flags |= XfrmStateFlags::Esn;
         let window = spec.replay_window.min(4096);
-        let bmp_len = window.div_ceil(32).max(1);
-        nlas.push(XfrmAttrs::ReplayStateEsn(ReplayEsn {
-            bmp_len,
-            oseq: 0,
-            seq: 0,
-            oseq_hi: 0,
-            seq_hi: 0,
-            replay_window: window,
-            bmp: vec![0; bmp_len as usize],
-        }));
+        let replay = XfrmReplayEsn::new(window).map_err(|e| {
+            IpsecError::xfrm(format!("invalid XFRM ESN replay window: {e}"))
+        })?;
+        attributes.push(XfrmAttribute::ReplayEsnValue(replay));
     }
     if spec.nat_t {
-        nlas.push(XfrmAttrs::EncapsulationTemplate(EncapTmpl {
-            encap_type: 2, // UDP_ENCAP_ESPINUDP
-            encap_sport: 4500,
-            encap_dport: 4500,
-            encap_oa: Address::default(),
-        }));
+        attributes.push(XfrmAttribute::EncapsulationTemplate(
+            XfrmEncapTmpl::new(
+                XfrmEncapType::EspInUdp,
+                4500,
+                4500,
+                std::net::Ipv4Addr::UNSPECIFIED,
+            ),
+        ));
     }
     if let Some(mark) = spec.mark {
-        nlas.push(XfrmAttrs::Mark(netlink_packet_xfrm::Mark {
-            value: mark,
-            mask: spec.mark_mask,
-        }));
+        attributes
+            .push(XfrmAttribute::Mark(XfrmMark::new(mark, spec.mark_mask)));
     }
 
-    Ok(ModifyMessage {
-        user_sa_info: info,
-        nlas,
-    })
+    let mut message = XfrmStateModifyMessage::new(info);
+    message.attributes = attributes;
+    Ok(message)
 }
 
 pub(crate) fn delete<'a>(
@@ -122,23 +113,22 @@ pub(crate) fn delete<'a>(
     family: u16,
 ) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
     Box::pin(async move {
-        let mut id = UserSaId::default();
-        id.destination(&destination);
+        let mut id = XfrmUserSaId::default();
+        id.daddr = XfrmAddress::from(destination);
         id.spi = spi;
-        id.proto = proto;
-        id.family = family;
-        let message = DelGetMessage {
-            user_sa_id: id,
-            nlas: vec![XfrmAttrs::SrcAddr(Address::from_ip(&source))],
-        };
-        let mut request = NetlinkMessage::from(XfrmMessage::DeleteSa(message));
+        id.protocol = XfrmStateProtocol::from(proto);
+        id.family = XfrmAddressFamily::from(family);
+        let mut message = XfrmStateDelGetMessage::new(id);
+        message.attributes =
+            vec![XfrmAttribute::SourceAddress(XfrmAddress::from(source))];
+        let mut request = NetlinkMessage::from(XfrmMessage::DelSa(message));
         request.header.flags = NLM_F_REQUEST | NLM_F_ACK;
         super::request(handle, request).await.map(|_| ())
     })
 }
 
 fn apply_tunnel_selector(
-    selector: &mut netlink_packet_xfrm::Selector,
+    selector: &mut XfrmSelector,
     child: &ChildSaHandle,
     outbound: bool,
     spec: &InstallSpec,
@@ -156,15 +146,16 @@ fn apply_tunnel_selector(
                 "traffic selectors use different address families",
             ));
         }
-        selector.source_prefix(
-            &source.start,
-            common_prefix_len(&source.start, &source.end),
-        );
-        selector.destination_prefix(
-            &destination.start,
-            common_prefix_len(&destination.start, &destination.end),
-        );
-        selector.proto = source.protocol;
+        *selector = selector
+            .with_source_prefix(
+                source.start,
+                common_prefix_len(&source.start, &source.end),
+            )
+            .with_destination_prefix(
+                destination.start,
+                common_prefix_len(&destination.start, &destination.end),
+            );
+        selector.protocol = source.protocol.into();
         selector.sport = source.start_port;
         selector.dport = destination.start_port;
         selector.sport_mask = if source.start_port == source.end_port {
@@ -186,8 +177,9 @@ fn apply_tunnel_selector(
     } else {
         IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
     };
-    selector.source_prefix(&wildcard, 0);
-    selector.destination_prefix(&wildcard, 0);
+    *selector = selector
+        .with_source_prefix(wildcard, 0)
+        .with_destination_prefix(wildcard, 0);
     Ok(())
 }
 
@@ -216,30 +208,29 @@ fn encryption_transform(
     algorithm: EncryptionAlgorithm,
     key: &[u8],
     spec: &InstallSpec,
-) -> Result<XfrmAttrs, IpsecError> {
+) -> Result<XfrmAttribute, IpsecError> {
     if algorithm.is_aead() {
-        let name = c_name("rfc4106(gcm(aes))", XFRM_ALG_AEAD_NAME_LEN)?;
-        Ok(XfrmAttrs::EncryptionAlgAead(AlgAead {
-            alg_name: name,
-            alg_key_len: (key.len() * 8) as u32,
-            alg_icv_len: 128,
-            alg_key: key.to_vec(),
-        }))
+        XfrmAlgAead::new("rfc4106(gcm(aes))", key, 128)
+            .map(XfrmAttribute::EncryptionAlgAead)
+            .map_err(|e| {
+                IpsecError::xfrm(format!("invalid XFRM AEAD transform: {e}"))
+            })
     } else {
-        let name = c_name("cbc(aes)", XFRM_ALG_NAME_LEN)?;
         let _ = spec;
-        Ok(XfrmAttrs::EncryptionAlg(Alg {
-            alg_name: name,
-            alg_key_len: (key.len() * 8) as u32,
-            alg_key: key.to_vec(),
-        }))
+        XfrmAlg::new("cbc(aes)", key)
+            .map(XfrmAttribute::EncryptionAlg)
+            .map_err(|e| {
+                IpsecError::xfrm(format!(
+                    "invalid XFRM encryption transform: {e}"
+                ))
+            })
     }
 }
 
 fn integrity_transform(
     algorithm: IntegrityAlgorithm,
     key: &[u8],
-) -> Result<XfrmAttrs, IpsecError> {
+) -> Result<XfrmAttribute, IpsecError> {
     let (name, trunc) = match algorithm {
         IntegrityAlgorithm::HmacSha2_256_128 => ("hmac(sha256)", 128),
         IntegrityAlgorithm::HmacSha1_96 => ("hmac(sha1)", 96),
@@ -249,21 +240,13 @@ fn integrity_transform(
             ));
         }
     };
-    Ok(XfrmAttrs::AuthenticationAlgTrunc(AlgAuth {
-        alg_name: c_name(name, XFRM_ALG_AUTH_NAME_LEN)?,
-        alg_key_len: (key.len() * 8) as u32,
-        alg_trunc_len: trunc,
-        alg_key: key.to_vec(),
-    }))
-}
-
-fn c_name(value: &str, width: usize) -> Result<[u8; 64], IpsecError> {
-    if value.len() + 1 > width || width != 64 {
-        return Err(IpsecError::internal("invalid XFRM algorithm name width"));
-    }
-    let mut name = [0u8; 64];
-    name[..value.len()].copy_from_slice(value.as_bytes());
-    Ok(name)
+    XfrmAlgAuth::new(name, key, trunc)
+        .map(XfrmAttribute::AuthenticationAlgTrunc)
+        .map_err(|e| {
+            IpsecError::xfrm(format!(
+                "invalid XFRM authentication transform: {e}"
+            ))
+        })
 }
 
 fn full_prefix(address: &IpAddr) -> u8 {

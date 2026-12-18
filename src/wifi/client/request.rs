@@ -7,14 +7,16 @@
 //! makes the exact wire attributes testable without a netlink socket.
 //! The async methods only execute the plan through the real connection.
 
-use wl_nl80211::{
-    Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Associate, Nl80211Attr,
-    Nl80211AuthType, Nl80211Authenticate, Nl80211Connect, Nl80211Pmksa,
-    Nl80211UseMfp, Nl80211WpaVersions, ft_psk_ie_cipher,
-    ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
-    sae_ext_key_ie_with_pmkid_cipher, sae_ie_with_pmkid_cipher,
+use shuli_core::wifi_wire::{
+    ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher,
+    owe_ie_cipher, sae_ext_key_ie_with_pmkid_cipher, sae_ie_with_pmkid_cipher,
     wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
     wpa2_psk_ie_with_pmkid_cipher, wpa2_psk_sha256_ie_with_pmkid_cipher,
+};
+use wl_nl80211::{
+    Ieee80211AkmSuite, Ieee80211CipherSuite, Ieee80211Pmkid, Nl80211Associate,
+    Nl80211Attr, Nl80211AuthType, Nl80211Authenticate, Nl80211Connect,
+    Nl80211Pmksa, Nl80211UseMfp, Nl80211WpaVersions,
 };
 
 use super::{ControlPortMode, MlmeMode};
@@ -189,7 +191,7 @@ pub(crate) fn connect_request_plan(
 
     if security != SecurityType::Open {
         builder = builder
-            .wpa_versions(Nl80211WpaVersions::WPA2)
+            .wpa_versions(Nl80211WpaVersions::Wpa2)
             .ciphers_pairwise(vec![Ieee80211CipherSuite::Ccmp128])
             .cipher_group(Ieee80211CipherSuite::Ccmp128)
             .akm_suites(vec![connect_akm(security)])
@@ -302,7 +304,7 @@ pub(crate) fn pmksa_set_attrs(
     reauth_percent: u8,
 ) -> Vec<Nl80211Attr> {
     Nl80211Pmksa::new(if_index)
-        .pmkid(pmkid.to_vec())
+        .pmkid(Ieee80211Pmkid(pmkid))
         .mac(bssid)
         .pmk(pmk.to_vec())
         .pmk_lifetime(lifetime_secs)

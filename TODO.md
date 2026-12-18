@@ -19,3 +19,6 @@
 ## WiFi AP and test-bed improvement tasks
 
 - Document the FullMAC SAE/OWE limitations more clearly.
+
+## Laptop resume from long sleep
+- Use CLOCK_BOOTTIME based deadline to handle laptop suspend and resume

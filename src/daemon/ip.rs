@@ -96,7 +96,7 @@ async fn resolve_if_index(
     use futures_util::TryStreamExt;
     let mut links = handle
         .link()
-        .get()
+        .dump()
         .match_name(iface_name.to_string())
         .execute();
     if let Some(msg) = links.try_next().await.map_err(|e| {

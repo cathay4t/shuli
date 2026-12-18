@@ -24,7 +24,7 @@ pub(crate) async fn query(
     handle: &rtnetlink::Handle,
     name: &str,
 ) -> Result<Option<XfrmInterface>, IpsecError> {
-    let mut links = handle.link().get().match_name(name.to_string()).execute();
+    let mut links = handle.link().dump().match_name(name.to_string()).execute();
     let message = match links.try_next().await {
         Ok(message) => message,
         Err(error) if error.to_string().contains("No such device") => {
@@ -97,7 +97,7 @@ pub(crate) async fn delete(
 pub(crate) async fn used_if_ids(
     handle: &rtnetlink::Handle,
 ) -> Result<HashSet<u32>, IpsecError> {
-    let mut links = handle.link().get().execute();
+    let mut links = handle.link().dump().execute();
     let mut used = HashSet::new();
     while let Some(message) = links.try_next().await.map_err(|e| {
         IpsecError::new(crate::error::IpsecErrorKind::Netlink, e.to_string())
@@ -113,7 +113,7 @@ async fn resolve_index(
     handle: &rtnetlink::Handle,
     name: &str,
 ) -> Result<u32, IpsecError> {
-    let mut links = handle.link().get().match_name(name.to_string()).execute();
+    let mut links = handle.link().dump().match_name(name.to_string()).execute();
     let Some(message) = links.try_next().await.map_err(|e| {
         IpsecError::new(crate::error::IpsecErrorKind::Netlink, e.to_string())
     })?

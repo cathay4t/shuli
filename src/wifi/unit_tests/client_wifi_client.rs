@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use wl_nl80211::{
-    Nl80211Attr, Nl80211Command, Nl80211Message, Nl80211StationBssParam,
-    Nl80211StationInfo,
+    Nl80211Attr, Nl80211Command, Nl80211Message, Nl80211StaBssParam,
+    Nl80211StaInfo,
 };
 
 use super::station_bss_parameters_from_message;
@@ -10,15 +10,13 @@ use crate::client::StationBssParameters;
 
 #[test]
 fn station_dump_exposes_negotiated_beacon_timing() {
-    let mut message = Nl80211Message {
-        cmd: Nl80211Command::NewStation,
-        attributes: vec![Nl80211Attr::StationInfo(vec![
-            Nl80211StationInfo::BssParam(vec![
-                Nl80211StationBssParam::BeaconInterval(200),
-                Nl80211StationBssParam::DtimPeriod(3),
-            ]),
-        ])],
-    };
+    let mut message = Nl80211Message::new(
+        Nl80211Command::NewStation,
+        vec![Nl80211Attr::StaInfo(vec![Nl80211StaInfo::BssParam(vec![
+            Nl80211StaBssParam::BeaconInterval(200),
+            Nl80211StaBssParam::DtimPeriod(3),
+        ])])],
+    );
     assert_eq!(
         station_bss_parameters_from_message(&message),
         Some(StationBssParameters {

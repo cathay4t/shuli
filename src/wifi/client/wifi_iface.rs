@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use futures_util::StreamExt;
-use wl_nl80211::{Ieee80211ReasonCode, Nl80211Command, Nl80211WowlanWakeup};
+use wl_nl80211::{Ieee80211ReasonCode, Nl80211Command, Nl80211WowlanTrigger};
 
 use super::{
     AUTH_EVENT_TIMEOUT_SECS, AuthMethod, AuthSession, BssidIgnoreList,
@@ -9,7 +9,7 @@ use super::{
     MAX_SCHED_SCAN_SSIDS, MlmeMode, NetworkConfig, NetworkUpdate, Nl80211Attr,
     Nl80211Disconnect, Nl80211Event, Nl80211SchedScanMatch,
     Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr,
-    Nl80211Wowlan, Nl80211WowlanTriggersSupport, PmksaCache,
+    Nl80211Wowlan, Nl80211WowlanTriggerSupport, PmksaCache,
     RETRY_BACKOFF_INIT_SEC, RETRY_BACKOFF_MAX_SEC, ResumeAction, RoamEngine,
     SAE_COMMIT_RETRANSMIT_TIMEOUT_SECS, SAE_SYNC_MAX, SCHED_SCAN_INTERVAL_SEC,
     SCHED_SCAN_STOP_ECHO_TIMEOUT_SECS, SCHED_SCAN_WATCHDOG_SECS, ScanEngine,
@@ -2000,14 +2000,20 @@ impl Drop for WifiIface {
 /// rekeys the group key (otherwise the association silently loses the
 /// new GTK). Disconnect wakes on link loss.
 pub(crate) fn desired_wowlan_triggers(
-    supported: &[Nl80211WowlanTriggersSupport],
-) -> Vec<Nl80211WowlanTriggersSupport> {
+    supported: &[Nl80211WowlanTriggerSupport],
+) -> Vec<Nl80211WowlanTrigger> {
     let mut triggers = Vec::new();
-    for trigger in [
-        Nl80211WowlanTriggersSupport::Disconnect,
-        Nl80211WowlanTriggersSupport::GtkRekeyFailure,
+    for (support, trigger) in [
+        (
+            Nl80211WowlanTriggerSupport::Disconnect,
+            Nl80211WowlanTrigger::Disconnect,
+        ),
+        (
+            Nl80211WowlanTriggerSupport::GtkRekeyFailure,
+            Nl80211WowlanTrigger::GtkRekeyFailure,
+        ),
     ] {
-        if supported.contains(&trigger) {
+        if supported.contains(&support) {
             triggers.push(trigger);
         }
     }
@@ -2019,13 +2025,13 @@ pub(crate) fn desired_wowlan_triggers(
 /// so the old association must be rebuilt) or the device woke on a
 /// disconnect.
 pub(crate) fn wowlan_wakeup_requires_reconnect(
-    reasons: &[Nl80211WowlanWakeup],
+    reasons: &[Nl80211WowlanTrigger],
 ) -> bool {
     reasons.iter().any(|reason| {
         matches!(
             reason,
-            Nl80211WowlanWakeup::GtkRekeyFailure
-                | Nl80211WowlanWakeup::Disconnect
+            Nl80211WowlanTrigger::GtkRekeyFailure
+                | Nl80211WowlanTrigger::Disconnect
         )
     })
 }

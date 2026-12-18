@@ -24,6 +24,9 @@ mod error;
 #[cfg(feature = "wifi-crypto")]
 #[doc(hidden)]
 pub mod wifi_crypto;
+#[cfg(feature = "wifi-crypto")]
+#[doc(hidden)]
+pub mod wifi_wire;
 
 #[cfg(test)]
 mod unit_tests;

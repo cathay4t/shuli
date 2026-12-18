@@ -2,11 +2,11 @@
 
 //! Unit tests for the scan-phase security classification.
 
-use wl_nl80211::{
-    Ieee80211CipherSuite, Nl80211BssInfo, parse_group_mgmt_cipher,
-    wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
+use shuli_core::wifi_wire::{
+    parse_group_mgmt_cipher, wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
     wpa2_psk_ie_with_pmkid_cipher,
 };
+use wl_nl80211::{Ieee80211CipherSuite, Nl80211BssInfo};
 
 use crate::{
     nl80211::extract_signal_dbm,

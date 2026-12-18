@@ -319,16 +319,10 @@ fn scan_events_do_not_rearm_the_authentication_timeout() {
     assert!(!is_authentication_progress(&Nl80211Event::ScanStart));
     assert!(!is_authentication_progress(&Nl80211Event::NewScanResults));
     assert!(!is_authentication_progress(&Nl80211Event::Unknown(
-        Nl80211Message {
-            cmd: Nl80211Command::SchedScanResults,
-            attributes: Vec::new(),
-        }
+        Nl80211Message::new(Nl80211Command::SchedScanResults, Vec::new())
     )));
     assert!(!is_authentication_progress(&Nl80211Event::Unknown(
-        Nl80211Message {
-            cmd: Nl80211Command::DelStation,
-            attributes: Vec::new(),
-        }
+        Nl80211Message::new(Nl80211Command::DelStation, Vec::new())
     )));
     // Authentication/4-way progress must still restart the timer.
     assert!(is_authentication_progress(&Nl80211Event::PortAuthorized));
@@ -399,8 +393,10 @@ fn raw_message(message: Nl80211Message) -> Nl80211EventMsg {
     use netlink_packet_core::NetlinkMessage;
     use netlink_packet_generic::GenlMessage;
 
-    let raw = RawGenlMessage::from_genlmsg(GenlMessage::from_payload(message))
-        .expect("serialize nl80211 message");
+    let mut genl = GenlMessage::from_payload(message);
+    genl.set_resolved_family_id(0x32);
+    let raw =
+        RawGenlMessage::from_genlmsg(genl).expect("serialize nl80211 message");
     NetlinkMessage::new(
         netlink_packet_core::NetlinkHeader::default(),
         NetlinkPayload::InnerMessage(raw),
@@ -435,19 +431,19 @@ fn raw_message_with_payload(
 #[test]
 fn disconnect_origin_uses_the_kernel_flag() {
     let local = [0xaa; ETH_ALEN];
-    let without_flag = raw_message(Nl80211Message {
-        cmd: Nl80211Command::Disconnect,
-        attributes: Vec::new(),
-    });
+    let without_flag = raw_message(Nl80211Message::new(
+        Nl80211Command::Disconnect,
+        Vec::new(),
+    ));
     assert_eq!(
         disconnect_info_from_message(&without_flag, local).from_ap,
         Some(false)
     );
 
-    let with_flag = raw_message(Nl80211Message {
-        cmd: Nl80211Command::Disconnect,
-        attributes: vec![Nl80211Attr::DisconnectedByAp],
-    });
+    let with_flag = raw_message(Nl80211Message::new(
+        Nl80211Command::Disconnect,
+        vec![Nl80211Attr::DisconnectedByAp],
+    ));
     assert_eq!(
         disconnect_info_from_message(&with_flag, local).from_ap,
         Some(true)
@@ -463,10 +459,10 @@ fn management_disconnect_extracts_source_and_reason() {
     frame[10..16].copy_from_slice(&ap);
     frame[24..26].copy_from_slice(&reason.to_le_bytes());
 
-    let msg = raw_message(Nl80211Message {
-        cmd: Nl80211Command::UnprotDisassociate,
-        attributes: vec![Nl80211Attr::Frame(frame.clone())],
-    });
+    let msg = raw_message(Nl80211Message::new(
+        Nl80211Command::UnprotDisassociate,
+        vec![Nl80211Attr::Frame(frame.clone())],
+    ));
     let info = disconnect_info_from_message(&msg, local);
     assert_eq!(info.from_ap, Some(true));
     assert_eq!(
@@ -476,10 +472,10 @@ fn management_disconnect_extracts_source_and_reason() {
 
     // A locally generated teardown has our own source address.
     frame[10..16].copy_from_slice(&local);
-    let msg = raw_message(Nl80211Message {
-        cmd: Nl80211Command::Disassociate,
-        attributes: vec![Nl80211Attr::Frame(frame)],
-    });
+    let msg = raw_message(Nl80211Message::new(
+        Nl80211Command::Disassociate,
+        vec![Nl80211Attr::Frame(frame)],
+    ));
     let info = disconnect_info_from_message(&msg, local);
     assert_eq!(info.from_ap, Some(false));
     assert_eq!(
@@ -497,10 +493,10 @@ fn management_disconnect_rejects_truncated_frames() {
         (16, Some(true), None),
         (25, Some(true), None),
     ] {
-        let msg = raw_message(Nl80211Message {
-            cmd: Nl80211Command::Deauthenticate,
-            attributes: vec![Nl80211Attr::Frame(vec![0; len])],
-        });
+        let msg = raw_message(Nl80211Message::new(
+            Nl80211Command::Deauthenticate,
+            vec![Nl80211Attr::Frame(vec![0; len])],
+        ));
         let info = disconnect_info_from_message(&msg, local);
         assert_eq!(info.from_ap, from_ap, "frame length {len}");
         assert_eq!(info.reason, reason, "frame length {len}");

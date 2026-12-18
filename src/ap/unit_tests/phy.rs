@@ -96,7 +96,9 @@ fn unavailable_dfs_state_is_decoded() {
     let mut capabilities = FrequencyCapability::default();
     apply_frequency_flag(
         &mut capabilities,
-        &Nl80211FrequencyInfo::DfsState(1.into()),
+        &Nl80211FrequencyAttr::DfsState(
+            wl_nl80211::Nl80211DfsState::Unavailable,
+        ),
     );
     assert!(capabilities.dfs_unavailable);
 }
@@ -253,8 +255,8 @@ fn he80_capability_and_operation_elements_are_encoded() {
         },
     });
     capabilities.he = Some(HeCapability {
-        mac: Ieee80211HeMacCapInfo::new(&[1, 0, 0, 0, 0, 0]),
-        phy: Ieee80211HePhyCapInfo::new(&[0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        mac: Ieee80211HeMacCapInfo([1, 0, 0, 0, 0, 0]),
+        phy: Ieee80211HePhyCapInfo([0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         mcs: Ieee80211HeMcsNssSupp::parse(&[
             0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc,
             0xff,
@@ -295,10 +297,8 @@ fn six_ghz_uses_he_operation_info_without_ht_or_vht() {
         ht: None,
         vht: None,
         he: Some(HeCapability {
-            mac: Ieee80211HeMacCapInfo::new(&[1, 0, 0, 0, 0, 0]),
-            phy: Ieee80211HePhyCapInfo::new(&[
-                0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            ]),
+            mac: Ieee80211HeMacCapInfo([1, 0, 0, 0, 0, 0]),
+            phy: Ieee80211HePhyCapInfo([0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             mcs: Ieee80211HeMcsNssSupp::parse(&[
                 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff,
                 0xfc, 0xff,
@@ -306,7 +306,7 @@ fn six_ghz_uses_he_operation_info_without_ht_or_vht() {
             .unwrap(),
             ppe: None,
         }),
-        he_6ghz: Some(Ieee80211He6GhzCapa::new(&[0x18, 0x38])),
+        he_6ghz: Some(Ieee80211He6GhzCapa([0x18, 0x38])),
         eht: None,
         frequency: FrequencyCapability::default(),
     };
@@ -347,8 +347,8 @@ fn eht_capability_and_operation_elements_are_encoded() {
         },
     });
     capabilities.he = Some(HeCapability {
-        mac: Ieee80211HeMacCapInfo::new(&[1, 0, 0, 0, 0, 0]),
-        phy: Ieee80211HePhyCapInfo::new(&[0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        mac: Ieee80211HeMacCapInfo([1, 0, 0, 0, 0, 0]),
+        phy: Ieee80211HePhyCapInfo([0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         mcs: Ieee80211HeMcsNssSupp::parse(&[
             0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc, 0xff, 0xfc,
             0xff,
@@ -357,8 +357,8 @@ fn eht_capability_and_operation_elements_are_encoded() {
         ppe: None,
     });
     capabilities.eht = Some(EhtCapability {
-        mac: Ieee80211EhtMacCapInfo::new(&[0, 0]),
-        phy: Ieee80211EhtPhyCapInfo::new(&[0; 9]),
+        mac: Ieee80211EhtMacCapInfo([0, 0]),
+        phy: Ieee80211EhtPhyCapInfo([0; 9]),
         mcs: Ieee80211EhtMcsNssSupp::parse(&[0; 3]).unwrap(),
         ppe: None,
     });

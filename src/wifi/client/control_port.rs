@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
 };
 
+use netlink_packet_core::Parseable;
 #[cfg(feature = "enterprise")]
 use shuli_core::eapol::EapolEapFrame;
 use tokio::{io::unix::AsyncFd, task::JoinHandle};
@@ -67,8 +68,8 @@ pub(crate) fn parse_control_port_payload(frame: &[u8]) -> ParsedControlFrame {
         return ParsedControlFrame::Eap(Vec::new());
     }
     match Ieee80211EapolKeyFrame::parse(frame) {
-        Some(key) => ParsedControlFrame::Key(key),
-        None => ParsedControlFrame::Malformed,
+        Ok(key) => ParsedControlFrame::Key(key),
+        Err(_) => ParsedControlFrame::Malformed,
     }
 }
 

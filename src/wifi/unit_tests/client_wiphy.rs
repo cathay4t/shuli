@@ -72,11 +72,12 @@ fn control_port_uses_nl80211_only_when_advertised() {
 }
 
 fn netlink_error(code: i32) -> wl_nl80211::Nl80211Error {
-    use std::num::NonZeroI32;
-
     let mut error = netlink_packet_core::ErrorMessage::default();
-    error.code = NonZeroI32::new(code);
-    wl_nl80211::Nl80211Error::NetlinkError(error)
+    error.code = code;
+    wl_nl80211::Nl80211Error::NetlinkError {
+        error,
+        request: None,
+    }
 }
 
 #[test]

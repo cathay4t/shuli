@@ -36,15 +36,15 @@ rstest = "0.29"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-netlink-packet-core = "1.0.0-rc2"
-netlink-packet-generic = "1.0.0-rc2"
-genetlink = "1.0.0-rc2"
-netlink-proto = "1.0.0-rc2"
-netlink-sys = "1.0.0-rc2"
-rtnetlink = "1.0.0-rc1"
-nl-macsec = { git = "https://github.com/rust-netlink/nl-macsec.git" }
-wl-nl80211 = "1.0.0-rc1"
-netlink-packet-xfrm = { git = "https://github.com/rust-netlink/netlink-packet-xfrm.git" }
+netlink-packet-core = "1.0.0"
+netlink-packet-generic = "1.0.0-rc3"
+genetlink = "1.0.0-rc3"
+netlink-proto = "1.0.0-rc4"
+netlink-sys = "1.0.0-rc3"
+rtnetlink = "1.0.0-rc2"
+nl-macsec = "1.0.0-rc1"
+wl-nl80211 = "1.0.0-rc2"
+netlink-packet-xfrm = "1.0.0-rc1"
 mozim = { version = "0.3.2", default-features = false, features = ["netlink"] }
 p256 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }
 p384 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }
@@ -69,41 +69,3 @@ ring = "0.17"
 libc = "0.2"
 nix = { version = "0.32", features = ["user"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
-
-#[patch.crates-io.genetlink]
-#git = "https://github.com/rust-netlink/genetlink.git"
-#
-#[patch.crates-io.netlink-packet-generic]
-#git = "https://github.com/rust-netlink/netlink-packet-generic.git"
-#
-#[patch.crates-io.netlink-packet-macsec]
-#git = "https://github.com/rust-netlink/netlink-packet-macsec"
-#branch = "main"
-#
-#[patch.crates-io.netlink-packet-route]
-#git = "https://github.com/rust-netlink/netlink-packet-route.git"
-#
-#[patch.crates-io.netlink-packet-xfrm]
-#git = "https://github.com/rust-netlink/netlink-packet-xfrm.git"
-#
-#[patch.crates-io.netlink-proto]
-#git = "https://github.com/rust-netlink/netlink-proto.git"
-#
-#[patch.crates-io.netlink-sys]
-#git = "https://github.com/rust-netlink/netlink-sys.git"
-#
-#[patch.crates-io.nl-macsec]
-#git = "https://github.com/rust-netlink/nl-macsec.git"
-#
-#[patch.crates-io.rtnetlink]
-#git = "https://github.com/rust-netlink/rtnetlink.git"
-#
-#[patch.crates-io.xfrmnetlink]
-#git = "https://github.com/rust-netlink/xfrmnetlink.git"
-#
-# Upstream station get API, not released yet.
-[patch.crates-io.wl-nl80211]
-git = "https://github.com/rust-netlink/wl-nl80211.git"
-
-[patch.crates-io.netlink-packet-nl80211]
-git = "https://github.com/rust-netlink/netlink-packet-nl80211.git"

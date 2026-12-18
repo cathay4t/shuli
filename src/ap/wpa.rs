@@ -4,6 +4,7 @@
 
 use std::{collections::HashMap, path::Path};
 
+use netlink_packet_core::Parseable;
 use shuli_core::{
     ErrorKind, WifiError,
     wifi_crypto::{
@@ -12,6 +13,7 @@ use shuli_core::{
         kdf,
         ocv::verify_oci,
     },
+    wifi_wire::{EapolKeyFrameExt, build_oci_kde},
 };
 use subtle::ConstantTimeEq;
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
@@ -622,7 +624,7 @@ fn build_key_data(auth: &PskAuth, sta_mfp: bool) -> Vec<u8> {
     if auth.ocv
         && let Some(oci) = auth.oci
     {
-        plain.extend_from_slice(&wl_nl80211::build_oci_kde(oci));
+        plain.extend_from_slice(&build_oci_kde(oci));
     }
     pad_key_data(plain)
 }
@@ -644,7 +646,7 @@ fn group_key_data(auth: &PskAuth) -> Vec<u8> {
     if auth.ocv
         && let Some(oci) = auth.oci
     {
-        plain.extend_from_slice(&wl_nl80211::build_oci_kde(oci));
+        plain.extend_from_slice(&build_oci_kde(oci));
     }
     pad_key_data(plain)
 }
@@ -720,12 +722,8 @@ pub(crate) fn process_group_msg2(
         verify_oci(&frame.key_data, auth.freq_mhz)?;
     }
     let (kck, _) = ptk_parts(ptk)?;
-    let expected = compute_mic(
-        auth.mic_alg,
-        &kck,
-        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&frame.raw),
-    )?;
-    if !bool::from(expected.ct_eq(&frame.key_mic)) {
+    let expected = compute_mic(auth.mic_alg, &kck, &frame.pdu_zero_mic())?;
+    if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
         return Err(WifiError::new(
             ErrorKind::HandshakeFailed,
             "Group Message 2 MIC mismatch",
@@ -783,12 +781,8 @@ pub(crate) fn process_msg2(
         auth.pairwise_key_len as usize,
     );
     let (kck, kek) = ptk_parts(&ptk)?;
-    let expected = compute_mic(
-        auth.mic_alg,
-        &kck,
-        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&frame.raw),
-    )?;
-    if !bool::from(expected.ct_eq(&frame.key_mic)) {
+    let expected = compute_mic(auth.mic_alg, &kck, &frame.pdu_zero_mic())?;
+    if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
         return Err(WifiError::new(
             ErrorKind::HandshakeFailed,
             "Message 2 MIC mismatch",
@@ -863,12 +857,8 @@ pub(crate) fn process_msg4(
         })?
         .try_into()
         .expect("KCK is 16 octets");
-    let expected = compute_mic(
-        auth.mic_alg,
-        &kck,
-        &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&frame.raw),
-    )?;
-    if !bool::from(expected.ct_eq(&frame.key_mic)) {
+    let expected = compute_mic(auth.mic_alg, &kck, &frame.pdu_zero_mic())?;
+    if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
         return Err(WifiError::new(
             ErrorKind::HandshakeFailed,
             "Message 4 MIC mismatch",
@@ -889,7 +879,7 @@ pub(crate) fn parse_key_frame(
     if pdu.packet_type != super::eapol::EapolPacketType::Key {
         return None;
     }
-    Ieee80211EapolKeyFrame::parse(payload)
+    Ieee80211EapolKeyFrame::parse(payload).ok()
 }
 
 /// Whether the key info denotes Message 2 (MIC, no ACK, pairwise).

@@ -25,10 +25,14 @@
 //! with XXKey = PMK for both FT-PSK and FT-SAE.
 
 use sha2::{Digest, Sha256};
-use wl_nl80211::{ETH_ALEN, Ieee80211FtKeySubelem};
+use wl_nl80211::ETH_ALEN;
 
 use super::kdf::kdf;
-use crate::{ErrorKind, WifiError, wifi_crypto::handshake4::aes_key_unwrap};
+use crate::{
+    ErrorKind, WifiError,
+    wifi_crypto::handshake4::aes_key_unwrap,
+    wifi_wire::{ELEMENT_ID_FTIE, Ieee80211FtKeySubelem},
+};
 
 pub const FT_PTK_LEN: usize = 48;
 pub const FT_KCK_LEN: usize = 16;
@@ -187,7 +191,7 @@ pub fn ftie_reassoc_request(
 
     let body_len = 2 + 16 + 32 + 32 + (2 + 6) + (2 + r0kh_id.len());
     let mut ftie = Vec::with_capacity(2 + body_len);
-    ftie.push(wl_nl80211::ELEMENT_ID_FTIE);
+    ftie.push(ELEMENT_ID_FTIE);
     ftie.push(body_len as u8);
     ftie.extend_from_slice(&mic_control);
     let mic_pos = ftie.len();

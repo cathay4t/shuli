@@ -55,11 +55,11 @@ fn state_spis_and_tunnel_selectors_follow_ikev2_directions() {
     assert_eq!(outbound.user_sa_info.id.spi, child.remote_spi);
     assert_eq!(
         outbound.user_sa_info.selector.saddr,
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0)))
+        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0)))
     );
     assert_eq!(
         outbound.user_sa_info.selector.daddr,
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0)))
+        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0)))
     );
     assert_eq!(outbound.user_sa_info.selector.prefixlen_s, 24);
     assert_eq!(outbound.user_sa_info.selector.prefixlen_d, 24);
@@ -68,11 +68,11 @@ fn state_spis_and_tunnel_selectors_follow_ikev2_directions() {
     assert_eq!(inbound.user_sa_info.id.spi, child.local_spi);
     assert_eq!(
         inbound.user_sa_info.selector.saddr,
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0)))
+        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0)))
     );
     assert_eq!(
         inbound.user_sa_info.selector.daddr,
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0)))
+        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0)))
     );
 }
 
@@ -82,10 +82,10 @@ fn esn_state_sets_flag_and_zero_legacy_replay_window() {
     child.esn = true;
     let outbound = build(&child, &spec(ChildMode::Tunnel), true).unwrap();
     assert_eq!(outbound.user_sa_info.replay_window, 0);
-    assert_ne!(outbound.user_sa_info.flags & XFRM_STATE_ESN, 0);
-    assert!(outbound.nlas.iter().any(|nla| matches!(
-        nla,
-        XfrmAttrs::ReplayStateEsn(state) if state.replay_window == 32
+    assert!(outbound.user_sa_info.flags.contains(XfrmStateFlags::Esn));
+    assert!(outbound.attributes.iter().any(|attr| matches!(
+        attr,
+        XfrmAttribute::ReplayEsnValue(state) if state.replay_window == 32
     )));
 }
 
@@ -95,10 +95,10 @@ fn transport_state_selector_uses_underlay_addresses() {
     let outbound = build(&child, &spec(ChildMode::Transport), true).unwrap();
     assert_eq!(
         outbound.user_sa_info.selector.saddr,
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))
+        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))
     );
     assert_eq!(
         outbound.user_sa_info.selector.daddr,
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)))
+        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)))
     );
 }

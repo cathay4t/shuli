@@ -299,6 +299,7 @@ impl WifiClient {
                 Nl80211MulticastGroup::Mlme,
                 Nl80211MulticastGroup::Config,
             ])
+            .await
             .map_err(|e| WifiError::new(ErrorKind::Config, e.to_string()))?;
         let connection_task = tokio::spawn(async move {
             let _ = conn.await;

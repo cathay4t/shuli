@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use aes_kw::{KeyInit, KwAes128};
-use wl_nl80211::{
-    Ieee80211EapolKeyFrame, Ieee80211KeyDataKdes, Ieee80211Oci, build_oci_kde,
-    parse_oci_kde,
+use netlink_packet_core::Parseable;
+use shuli_core::wifi_wire::{
+    EapolKeyFrameExt, Ieee80211KeyDataKdes, build_oci_kde, parse_oci_kde,
 };
+use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
 use crate::{
     ErrorKind, WifiError,
@@ -17,11 +18,7 @@ use crate::{
 
 /// The OCI of a 20 MHz STA: operating class, channel, segment 0.
 fn oci(operating_class: u8, channel: u8) -> Ieee80211Oci {
-    Ieee80211Oci {
-        operating_class,
-        channel,
-        segment: 0,
-    }
+    Ieee80211Oci::new(operating_class, channel, 0)
 }
 
 fn aes_key_wrap(

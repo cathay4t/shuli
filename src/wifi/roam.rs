@@ -16,22 +16,27 @@
 //!     FTIE subelements - no 4-way handshake follows.
 
 use futures_util::StreamExt;
-use wl_nl80211::{
+use netlink_packet_core::{Emitable, Parseable};
+use shuli_core::wifi_wire::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
+    find_ie, find_ie_pos, ft_psk_ie_cipher, ft_psk_rsne_cipher,
+    ft_sae_ext_key_ie_cipher, ft_sae_ext_key_rsne_cipher, ft_sae_ie_cipher,
+    ft_sae_rsne_cipher, ftie_auth_request, ie_at, mdie, parse_ftie, parse_mdie,
+    rsne_first_pmkid, rsne_match_ignore_pmkid, rsne_set_ext_key_id,
+    rsne_set_ocvc, sae_rsnxe,
+};
+use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211ActionFrameBtmRequest,
     Ieee80211ActionFrameBtmResponse, Ieee80211ActionFrameNeighborReportRequest,
     Ieee80211ActionFrameNeighborReportResponse,
     Ieee80211AuthFrameFastBssTransition, Ieee80211BtmRequest,
-    Ieee80211BtmResponse, Ieee80211CipherSuite, Ieee80211Frame,
-    Ieee80211NeighborReportRequest, Ieee80211NeighborReportResponse,
-    Ieee80211OperatingClass, Ieee80211StatusCode, Nl80211Associate,
+    Ieee80211BtmRequestMode, Ieee80211BtmResponse, Ieee80211BtmStatusCode,
+    Ieee80211CipherSuite, Ieee80211Frame, Ieee80211FrameTypeMgmt,
+    Ieee80211MgmtHeader, Ieee80211NeighborReportRequest,
+    Ieee80211NeighborReportResponse, Ieee80211StatusCode, Nl80211Associate,
     Nl80211Attr, Nl80211AuthType, Nl80211Authenticate, Nl80211Cqm,
-    Nl80211CqmAttr, Nl80211CqmRssiEvent, Nl80211CqmRssiThresholdEvent,
-    Nl80211Event, Nl80211Key, Nl80211UseMfp, find_ie, find_ie_pos,
-    ft_psk_ie_cipher, ft_psk_rsne_cipher, ft_sae_ext_key_ie_cipher,
-    ft_sae_ext_key_rsne_cipher, ft_sae_ie_cipher, ft_sae_rsne_cipher,
-    ftie_auth_request, ie_at, mdie, parse_ftie, parse_mdie, rsne_first_pmkid,
-    rsne_match_ignore_pmkid, rsne_set_ext_key_id, rsne_set_ocvc, sae_rsnxe,
+    Nl80211CqmAttr, Nl80211CqmRssiThresholdEvent, Nl80211Event,
+    Nl80211EventCqmRssi, Nl80211Key, Nl80211UseMfp,
 };
 
 use crate::{
@@ -475,7 +480,7 @@ impl WifiIface {
     /// LOW is still in flight, that recovery cancels the pending roam so
     /// the client stays on its (now healthy) current BSS instead of
     /// switching to a possibly weaker one.
-    pub(crate) async fn handle_cqm_rssi(&mut self, cqm: Nl80211CqmRssiEvent) {
+    pub(crate) async fn handle_cqm_rssi(&mut self, cqm: Nl80211EventCqmRssi) {
         let in_roam_scan = self.roam.roam_scan;
         if !matches!(
             self.state,
@@ -664,7 +669,7 @@ impl WifiIface {
         &mut self,
     ) -> Result<Option<i32>, WifiError> {
         use futures_util::TryStreamExt;
-        use wl_nl80211::{Nl80211Attr, Nl80211StationInfo};
+        use wl_nl80211::{Nl80211Attr, Nl80211StaInfo};
 
         let mut stream = self
             .core
@@ -687,11 +692,11 @@ impl WifiIface {
                 }
             };
             for attr in &msg.payload.attributes {
-                let Nl80211Attr::StationInfo(infos) = attr else {
+                let Nl80211Attr::StaInfo(infos) = attr else {
                     continue;
                 };
                 for info in infos {
-                    if let Nl80211StationInfo::Signal(dbm) = info {
+                    if let Nl80211StaInfo::Signal(dbm) = info {
                         return Ok(Some(*dbm as i32));
                     }
                 }
@@ -720,20 +725,21 @@ impl WifiIface {
         log::info!(
             "BTM Request: dialog={} candidates={} preferred={}",
             btm.dialog_token,
-            btm.candidates.len(),
-            btm.preferred_candidates
+            btm.candidates().count(),
+            btm.request_mode.contains(
+                Ieee80211BtmRequestMode::PreferredCandidateListIncluded
+            )
         );
 
         // Cache the neighbor-report channels for future quick roam
         // scans: the frequencies the AP itself considers part of the
         // ESS are the best starting point for a signal-triggered roam.
-        for candidate in &btm.candidates {
+        for candidate in btm.candidates() {
             if self.roam.roam_freqs.len() >= ROAM_QUICK_SCAN_MAX_FREQS {
                 break;
             }
             let Some(freq) =
-                Ieee80211OperatingClass::from(candidate.operating_class)
-                    .channel_to_freq(candidate.channel)
+                candidate.operating_class.channel_to_freq(candidate.channel)
             else {
                 continue;
             };
@@ -752,8 +758,8 @@ impl WifiIface {
             Some(target) => {
                 self.send_btm_response(
                     btm.dialog_token,
-                    Ieee80211BtmResponse::STATUS_ACCEPT,
-                    target.bssid,
+                    Ieee80211BtmStatusCode::Accept,
+                    Some(target.bssid),
                 )
                 .await;
                 self.start_roam(target, self.link.network.clone()).await;
@@ -762,8 +768,8 @@ impl WifiIface {
                 log::info!("no usable BTM candidate; rejecting");
                 self.send_btm_response(
                     btm.dialog_token,
-                    Ieee80211BtmResponse::STATUS_REJECT_UNSPECIFIED,
-                    [0u8; ETH_ALEN],
+                    Ieee80211BtmStatusCode::RejectUnspecified,
+                    None,
                 )
                 .await;
             }
@@ -797,13 +803,12 @@ impl WifiIface {
         self.roam.neighbor_report_responses += 1;
 
         let mut added = 0;
-        for entry in &response.entries {
+        for entry in response.neighbor_reports() {
             if self.roam.roam_freqs.len() >= ROAM_QUICK_SCAN_MAX_FREQS {
                 break;
             }
             let Some(freq) =
-                Ieee80211OperatingClass::from(entry.operating_class)
-                    .channel_to_freq(entry.channel)
+                entry.operating_class.channel_to_freq(entry.channel)
             else {
                 continue;
             };
@@ -820,7 +825,7 @@ impl WifiIface {
         log::info!(
             "802.11k neighbor report: {} entries (dialog {}), {} new \
              quick-scan frequency(ies)",
-            response.entries.len(),
+            response.neighbor_reports().count(),
             dialog,
             added
         );
@@ -843,14 +848,23 @@ impl WifiIface {
         // iwd uses a constant non-zero dialog token: at most one request
         // is outstanding and we match the response by token.
         let dialog = 1;
+        let header = Ieee80211MgmtHeader::new(
+            Ieee80211FrameTypeMgmt::Action,
+            self.link.bss_info.bssid,
+            self.core.nl.mac,
+            self.link.bss_info.bssid,
+        );
         let action_frame: Ieee80211ActionFrame =
             Ieee80211ActionFrameNeighborReportRequest::new(
-                self.core.nl.mac,
-                self.link.bss_info.bssid,
+                header,
                 Ieee80211NeighborReportRequest::new(dialog),
             )
             .into();
-        let frame = action_frame.to_bytes();
+        let mut frame = Vec::new();
+        if let Err(e) = action_frame.emit(&mut frame) {
+            log::debug!("802.11k neighbor report request encode failed: {e}");
+            return;
+        }
         let attrs = wl_nl80211::Nl80211Frame::new(self.core.nl.if_index)
             .frame(frame)
             .frequency(self.link.bss_info.freq_mhz)
@@ -945,7 +959,7 @@ impl WifiIface {
         &mut self,
         btm: &Ieee80211BtmRequest,
     ) -> Option<BssInfo> {
-        for candidate in &btm.candidates {
+        for candidate in btm.candidates() {
             if candidate.bssid == self.link.bss_info.bssid {
                 continue;
             }
@@ -980,17 +994,26 @@ impl WifiIface {
     async fn send_btm_response(
         &mut self,
         dialog_token: u8,
-        status: u8,
-        target_bssid: [u8; ETH_ALEN],
+        status: Ieee80211BtmStatusCode,
+        target_bssid: Option<[u8; ETH_ALEN]>,
     ) {
+        let header = Ieee80211MgmtHeader::new(
+            Ieee80211FrameTypeMgmt::Action,
+            self.link.bss_info.bssid,
+            self.core.nl.mac,
+            self.link.bss_info.bssid,
+        );
         let action_frame: Ieee80211ActionFrame =
             Ieee80211ActionFrameBtmResponse::new(
-                self.core.nl.mac,
-                self.link.bss_info.bssid,
+                header,
                 Ieee80211BtmResponse::new(dialog_token, status, target_bssid),
             )
             .into();
-        let frame = action_frame.to_bytes();
+        let mut frame = Vec::new();
+        if let Err(e) = action_frame.emit(&mut frame) {
+            log::warn!("encode BTM Response failed: {e}");
+            return;
+        }
 
         let attrs = wl_nl80211::Nl80211Frame::new(self.core.nl.if_index)
             .frame(frame)

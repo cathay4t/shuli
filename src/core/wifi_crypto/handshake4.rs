@@ -15,12 +15,16 @@ use aes::Aes128;
 use aes_kw::KwAes128;
 use cmac::{Cmac, KeyInit, Mac};
 use subtle::ConstantTimeEq;
-use wl_nl80211::{
-    Ieee80211EapolKeyFrame, Ieee80211KeyDataKdes, Ieee80211Oci, build_oci_kde,
-    parse_key_data_kdes,
-};
+use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
-use crate::{ErrorKind, WifiError, wifi_crypto::kdf};
+use crate::{
+    ErrorKind, WifiError,
+    wifi_crypto::kdf,
+    wifi_wire::{
+        EapolKeyFrameExt, Ieee80211KeyDataKdes, build_oci_kde,
+        parse_key_data_kdes, rsne_match_ignore_pmkid,
+    },
+};
 
 pub const KCK_LEN: usize = 16;
 pub const KEK_LEN: usize = 16;
@@ -457,11 +461,8 @@ impl FourWayState {
         })?;
 
         // Verify MIC over the received PDU with the MIC field zeroed.
-        let expected = self.compute_mic(
-            &kck,
-            &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&frame.raw),
-        )?;
-        if !bool::from(expected.ct_eq(&frame.key_mic)) {
+        let expected = self.compute_mic(&kck, &frame.pdu_zero_mic())?;
+        if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
             return Err(WifiError::new(
                 ErrorKind::HandshakeFailed,
                 "MIC mismatch",
@@ -560,7 +561,7 @@ impl FourWayState {
         // which the beacon RSNE lacks; compare while ignoring the PMKID
         // list there (wpa_supplicant compares strictly otherwise).
         let rsne_ok = if self.ft_pmk_r1.is_some() {
-            wl_nl80211::rsne_match_ignore_pmkid(rsne, &self.ap_rsne)
+            rsne_match_ignore_pmkid(rsne, &self.ap_rsne)
         } else {
             rsne == &self.ap_rsne
         };
@@ -614,11 +615,8 @@ impl FourWayState {
         })?;
 
         // Verify MIC over the received PDU with the MIC field zeroed.
-        let expected = self.compute_mic(
-            &kck,
-            &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&frame.raw),
-        )?;
-        if !bool::from(expected.ct_eq(&frame.key_mic)) {
+        let expected = self.compute_mic(&kck, &frame.pdu_zero_mic())?;
+        if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
             return Err(WifiError::new(
                 ErrorKind::HandshakeFailed,
                 "group rekey MIC mismatch",

@@ -1,26 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use futures_util::{TryStream, TryStreamExt};
-use netlink_packet_core::EthernetProtocol;
-use netlink_packet_generic::GenlMessage;
+use futures_util::TryStreamExt;
+use netlink_packet_core::{EthernetProtocol, Parseable};
+use shuli_core::wifi_wire::{ELEMENT_ID_RSN, find_ie_pos, ie_at};
 use wl_nl80211::{
     Ieee80211CapabilityInfo, Ieee80211Element, Ieee80211Elements, Nl80211Attr,
     Nl80211BssInfo, Nl80211ConnectionHandle, Nl80211ControlPortFrame,
-    Nl80211Error, Nl80211Handle, Nl80211Message, Nl80211ScanFlags,
+    Nl80211Error, Nl80211Handle, Nl80211ScanFlags,
 };
 
 use crate::{ETH_ALEN, ErrorKind, WifiError};
 
-/// Drain a nl80211 request stream until the kernel ACK/response is
-/// consumed, converting errors into [`WifiError`].
-pub(crate) async fn drain_request<S>(stream: S) -> Result<(), WifiError>
-where
-    S: TryStream<Ok = GenlMessage<Nl80211Message>, Error = Nl80211Error>
-        + Unpin,
-{
-    let mut stream = stream;
-    while let Some(_msg) = stream.try_next().await? {}
-    Ok(())
+/// Convert an ACK-only nl80211 request result into [`WifiError`].
+pub(crate) async fn drain_request(
+    result: Result<(), Nl80211Error>,
+) -> Result<(), WifiError> {
+    result.map_err(Into::into)
 }
 
 /// Whether the netlink error is `-EALREADY` ("Operation already in
@@ -30,8 +25,8 @@ where
 fn is_ealready(e: &Nl80211Error) -> bool {
     matches!(
         e,
-        Nl80211Error::NetlinkError(err)
-            if err.code == std::num::NonZeroI32::new(-114)
+        Nl80211Error::NetlinkError { error, .. }
+            if error.code == -114
     )
 }
 
@@ -213,9 +208,7 @@ impl ShuliNl80211Connection {
         &mut self,
         attrs: Vec<Nl80211Attr>,
     ) -> Result<(), Nl80211Error> {
-        let mut stream = self.conn_handle.authenticate(attrs).execute().await;
-        while let Some(_msg) = stream.try_next().await? {}
-        Ok(())
+        self.conn_handle.authenticate(attrs).execute().await
     }
 
     pub(crate) async fn associate(
@@ -254,9 +247,7 @@ impl ShuliNl80211Connection {
         &mut self,
         attrs: Vec<Nl80211Attr>,
     ) -> Result<(), Nl80211Error> {
-        let mut stream = self.conn_handle.connect(attrs).execute().await;
-        while let Some(_msg) = stream.try_next().await? {}
-        Ok(())
+        self.conn_handle.connect(attrs).execute().await
     }
 
     /// Authorize the station (`NL80211_CMD_SET_STATION`) so the driver
@@ -266,12 +257,12 @@ impl ShuliNl80211Connection {
         bssid: [u8; ETH_ALEN],
     ) -> Result<(), WifiError> {
         use wl_nl80211::{
-            Nl80211StationFlagUpdate, Nl80211StationFlags, Nl80211StationSet,
+            Nl80211StaFlagUpdate, Nl80211StaFlags, Nl80211StationSet,
         };
 
-        let flags = Nl80211StationFlagUpdate {
-            mask: Nl80211StationFlags::Authorized,
-            set: Nl80211StationFlags::Authorized,
+        let flags = Nl80211StaFlagUpdate {
+            mask: Nl80211StaFlags::Authorized,
+            set: Nl80211StaFlags::Authorized,
         };
         let attrs = Nl80211StationSet::new(self.if_index, bssid)
             .flags2(flags)
@@ -291,7 +282,9 @@ impl ShuliNl80211Connection {
         &mut self,
         attrs: Vec<Nl80211Attr>,
     ) -> Result<(), WifiError> {
-        drain_request(self.conn_handle.frame(attrs).execute().await).await
+        let mut stream = self.conn_handle.frame(attrs).execute().await;
+        while let Some(_msg) = stream.try_next().await? {}
+        Ok(())
     }
 
     pub(crate) async fn send_ctrl_port_frame(
@@ -331,9 +324,7 @@ impl ShuliNl80211Connection {
         &mut self,
         attrs: Vec<Nl80211Attr>,
     ) -> Result<(), Nl80211Error> {
-        let mut stream = self.conn_handle.set_cqm(attrs).execute().await;
-        while let Some(_msg) = stream.try_next().await? {}
-        Ok(())
+        self.conn_handle.set_cqm(attrs).execute().await
     }
 
     pub(crate) async fn set_pmksa(
@@ -365,10 +356,7 @@ impl ShuliNl80211Connection {
         &mut self,
         attrs: Vec<Nl80211Attr>,
     ) -> Result<(), Nl80211Error> {
-        let mut stream =
-            self.handle.scan().schedule_start(attrs).execute().await;
-        while let Some(_msg) = stream.try_next().await? {}
-        Ok(())
+        self.handle.scan().schedule_start(attrs).execute().await
     }
 
     /// Stop every hardware scheduled scan on this interface.
@@ -387,8 +375,8 @@ impl ShuliNl80211Connection {
 /// Extract the RSN element (ID 48) from a raw information-elements
 /// buffer, including its ID and length octets.
 pub(crate) fn extract_rsn_from_ies(ies: &[u8]) -> Option<Vec<u8>> {
-    let pos = wl_nl80211::find_ie_pos(ies, wl_nl80211::ELEMENT_ID_RSN)?;
-    Some(wl_nl80211::ie_at(ies, pos).to_vec())
+    let pos = find_ie_pos(ies, ELEMENT_ID_RSN)?;
+    Some(ie_at(ies, pos).to_vec())
 }
 
 /// RSNE to use for the 4-way Message 2 after a FullMAC CONNECT result.

@@ -3,7 +3,7 @@
 use futures_util::TryStreamExt;
 use wl_nl80211::{
     Nl80211Attr, Nl80211Command, Nl80211ExtFeature, Nl80211Handle,
-    Nl80211WowlanTriggersSupport,
+    Nl80211WowlanTriggerSupport,
 };
 
 use super::{ControlPortMode, MAX_SCHED_SCAN_SSIDS, MlmeMode};
@@ -76,7 +76,7 @@ pub(crate) async fn wiphy_mlme_caps(
         for attr in &msg.payload.attributes {
             match attr {
                 Nl80211Attr::Wiphy(i) => idx = Some(*i),
-                Nl80211Attr::SupportedCommand(cmds) => {
+                Nl80211Attr::SupportedCommands(cmds) => {
                     msg_commands = Some(cmds.clone());
                 }
                 Nl80211Attr::ExtFeatures(feats) => {
@@ -120,8 +120,8 @@ pub(crate) async fn wiphy_mlme_caps(
 pub(crate) fn is_eopnotsupp(e: &wl_nl80211::Nl80211Error) -> bool {
     matches!(
         e,
-        wl_nl80211::Nl80211Error::NetlinkError(err)
-            if err.code == std::num::NonZeroI32::new(-95)
+        wl_nl80211::Nl80211Error::NetlinkError { error, .. }
+            if error.code == -95
     )
 }
 
@@ -130,8 +130,8 @@ pub(crate) fn is_eopnotsupp(e: &wl_nl80211::Nl80211Error) -> bool {
 pub(crate) fn is_enoent(e: &wl_nl80211::Nl80211Error) -> bool {
     matches!(
         e,
-        wl_nl80211::Nl80211Error::NetlinkError(err)
-            if err.code == std::num::NonZeroI32::new(-2)
+        wl_nl80211::Nl80211Error::NetlinkError { error, .. }
+            if error.code == -2
     )
 }
 
@@ -213,7 +213,7 @@ pub(crate) async fn wiphy_sched_scan_caps(
 pub(crate) async fn wiphy_wowlan_support(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
-) -> Result<Vec<Nl80211WowlanTriggersSupport>, WifiError> {
+) -> Result<Vec<Nl80211WowlanTriggerSupport>, WifiError> {
     let mut dump = handle.wiphy().get().execute().await;
     while let Some(msg) = dump.try_next().await? {
         let mut idx = None;
@@ -221,7 +221,7 @@ pub(crate) async fn wiphy_wowlan_support(
         for attr in &msg.payload.attributes {
             match attr {
                 Nl80211Attr::Wiphy(i) => idx = Some(*i),
-                Nl80211Attr::WowlanTriggersSupport(supported) => {
+                Nl80211Attr::WowlanTriggersSupported(supported) => {
                     triggers = supported.clone()
                 }
                 _ => {}

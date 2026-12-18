@@ -7,13 +7,10 @@ use netlink_packet_core::{
     NetlinkMessage,
 };
 use netlink_packet_xfrm::{
-    Mark, Selector, UserPolicyId, UserPolicyInfo, UserTemplate, XfrmAttrs,
-    XfrmMessage,
-    constants::{
-        IPPROTO_ESP, XFRM_MODE_TRANSPORT, XFRM_MODE_TUNNEL, XFRM_POLICY_ALLOW,
-        XFRM_POLICY_FWD, XFRM_POLICY_IN, XFRM_POLICY_OUT,
-    },
-    policy::{DelGetMessage, ModifyMessage},
+    XfrmAttribute, XfrmMark, XfrmMessage, XfrmMode, XfrmPolicyAction,
+    XfrmPolicyDelGetMessage, XfrmPolicyDirection, XfrmPolicyModifyMessage,
+    XfrmSelector, XfrmStateProtocol, XfrmUserPolicyId, XfrmUserPolicyInfo,
+    XfrmUserTemplate,
 };
 
 use crate::{
@@ -31,12 +28,16 @@ pub(crate) enum Direction {
 }
 
 impl Direction {
-    fn value(self) -> u8 {
+    fn xfrm(self) -> XfrmPolicyDirection {
         match self {
-            Self::Out => XFRM_POLICY_OUT,
-            Self::In => XFRM_POLICY_IN,
-            Self::Forward => XFRM_POLICY_FWD,
+            Self::Out => XfrmPolicyDirection::Out,
+            Self::In => XfrmPolicyDirection::In,
+            Self::Forward => XfrmPolicyDirection::Forward,
         }
+    }
+
+    fn value(self) -> u8 {
+        u8::from(self.xfrm())
     }
 }
 
@@ -52,16 +53,16 @@ pub(crate) fn build(
             "policy selector addresses use different families",
         ));
     }
-    let mut selector = Selector::default();
-    selector.source_prefix(
-        &source.start,
-        common_prefix_len(&source.start, &source.end),
-    );
-    selector.destination_prefix(
-        &destination.start,
-        common_prefix_len(&destination.start, &destination.end),
-    );
-    selector.proto = source.protocol;
+    let mut selector = XfrmSelector::default()
+        .with_source_prefix(
+            source.start,
+            common_prefix_len(&source.start, &source.end),
+        )
+        .with_destination_prefix(
+            destination.start,
+            common_prefix_len(&destination.start, &destination.end),
+        );
+    selector.protocol = source.protocol.into();
     selector.sport = source.start_port;
     selector.dport = destination.start_port;
     selector.sport_mask = if source.start_port == source.end_port {
@@ -81,13 +82,10 @@ pub(crate) fn build(
     // mode too, where there is no XFRM interface.
     let if_id = spec.if_id;
 
-    let info = UserPolicyInfo {
-        selector,
-        direction: direction.value(),
-        action: XFRM_POLICY_ALLOW,
-        priority: spec.priority,
-        ..UserPolicyInfo::default()
-    };
+    let info = XfrmUserPolicyInfo::new(selector)
+        .with_direction(direction.xfrm())
+        .with_action(XfrmPolicyAction::Allow)
+        .with_priority(spec.priority);
 
     let (template_src, template_dst) = match direction {
         Direction::Out => (spec.local_address, spec.remote_address),
@@ -95,27 +93,27 @@ pub(crate) fn build(
             (spec.remote_address, spec.local_address)
         }
     };
-    let mut template = UserTemplate::default();
-    template.source(&template_src);
-    template.destination(&template_dst);
-    template.protocol(IPPROTO_ESP);
-    template.mode(match spec.mode {
-        ChildMode::Transport => XFRM_MODE_TRANSPORT,
-        ChildMode::Tunnel => XFRM_MODE_TUNNEL,
-    });
-    template.reqid = spec.reqid;
+    let template = XfrmUserTemplate::default()
+        .with_source(template_src)
+        .with_destination(template_dst)
+        .with_protocol(XfrmStateProtocol::Esp)
+        .with_mode(match spec.mode {
+            ChildMode::Transport => XfrmMode::Transport,
+            ChildMode::Tunnel => XfrmMode::Tunnel,
+        })
+        .with_reqid(spec.reqid);
 
-    let mut nlas = vec![XfrmAttrs::Template(vec![template])];
+    let mut attributes = vec![XfrmAttribute::Template(vec![template])];
     if if_id != 0 {
-        nlas.push(XfrmAttrs::IfId(if_id));
+        attributes.push(XfrmAttribute::IfId(if_id));
     }
     if let Some(mark) = spec.mark {
-        nlas.push(XfrmAttrs::Mark(Mark {
-            value: mark,
-            mask: spec.mark_mask,
-        }));
+        attributes
+            .push(XfrmAttribute::Mark(XfrmMark::new(mark, spec.mark_mask)));
     }
 
+    let mut message = XfrmPolicyModifyMessage::new(info);
+    message.attributes = attributes;
     Ok(PolicyRecord {
         id: 0,
         direction: direction.value(),
@@ -123,10 +121,7 @@ pub(crate) fn build(
         if_id,
         mark: spec.mark,
         mark_mask: spec.mark_mask,
-        message: ModifyMessage {
-            user_policy_info: info,
-            nlas,
-        },
+        message,
     })
 }
 pub(crate) fn add<'a>(
@@ -134,7 +129,7 @@ pub(crate) fn add<'a>(
     record: &'a PolicyRecord,
 ) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
     Box::pin(async move {
-        let mut request = NetlinkMessage::from(XfrmMessage::AddPolicy(
+        let mut request = NetlinkMessage::from(XfrmMessage::NewPolicy(
             record.message.clone(),
         ));
         request.header.flags =
@@ -161,27 +156,24 @@ pub(crate) fn delete<'a>(
     record: &'a PolicyRecord,
 ) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
     Box::pin(async move {
-        let id = UserPolicyId {
-            selector: record.selector,
-            direction: record.direction,
-            ..UserPolicyId::default()
-        };
-        let mut nlas = Vec::new();
+        let id = XfrmUserPolicyId::new(
+            record.selector,
+            0,
+            XfrmPolicyDirection::from(record.direction),
+        );
+        let mut attributes = Vec::new();
         if record.if_id != 0 {
-            nlas.push(XfrmAttrs::IfId(record.if_id));
+            attributes.push(XfrmAttribute::IfId(record.if_id));
         }
         if let Some(mark) = record.mark {
-            nlas.push(XfrmAttrs::Mark(Mark {
-                value: mark,
-                mask: record.mark_mask,
-            }));
+            attributes.push(XfrmAttribute::Mark(XfrmMark::new(
+                mark,
+                record.mark_mask,
+            )));
         }
-        let message = DelGetMessage {
-            user_policy_id: id,
-            nlas,
-        };
-        let mut request =
-            NetlinkMessage::from(XfrmMessage::DeletePolicy(message));
+        let mut message = XfrmPolicyDelGetMessage::new(id);
+        message.attributes = attributes;
+        let mut request = NetlinkMessage::from(XfrmMessage::DelPolicy(message));
         request.header.flags = NLM_F_REQUEST | NLM_F_ACK;
         super::request(handle, request).await.map(|_| ())
     })

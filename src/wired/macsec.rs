@@ -10,14 +10,14 @@ use std::{ffi::CString, time::Duration};
 
 use futures_util::TryStreamExt;
 use nl_macsec::{
-    MacsecConfig as NlMacsecConfig, MacsecHandle, MacsecKey, MacsecKeyId,
-    MacsecRxScConfig, MacsecSaConfig,
+    NlMacSecConfig as NlMacsecConfig, NlMacSecHandle, NlMacSecRxScConfig,
+    NlMacSecSaConfig, NlMacSecSaInstall, NlMacSecSaKey, NlMacSecSaKeyId,
 };
 use rtnetlink::{
     LinkMacSec, LinkMessageBuilder, LinkUnspec,
     packet_route::link::{
-        InfoData, InfoKind, InfoMacSec, LinkAttribute, LinkInfo, LinkMessage,
-        MacSecCipherId, MacSecValidate,
+        InfoData, InfoKind, InfoMacsec, LinkAttribute, LinkInfo, LinkMessage,
+        MacsecCipherId, MacsecValidate,
     },
 };
 use shuli_core::{ErrorKind, WifiError};
@@ -28,15 +28,11 @@ fn macsec_err(msg: impl Into<String>) -> WifiError {
     WifiError::new(ErrorKind::Io, msg)
 }
 
-fn key_id(ki: &KeyId) -> MacsecKeyId {
-    let mut bytes = [0u8; MacsecKeyId::LEN];
+fn key_id(ki: &KeyId) -> NlMacSecSaKeyId {
+    let mut bytes = [0u8; NlMacSecSaKeyId::LEN];
     bytes[..ki.mi.len()].copy_from_slice(&ki.mi);
     bytes[ki.mi.len()..].copy_from_slice(&ki.kn.to_be_bytes());
-    MacsecKeyId::new(bytes)
-}
-
-fn sci_native(sci: &[u8; 8]) -> u64 {
-    u64::from_ne_bytes(*sci)
+    NlMacSecSaKeyId::new(bytes)
 }
 
 fn sci_be(sci: &[u8; 8]) -> u64 {
@@ -67,7 +63,7 @@ fn validate_macsec_link(
             return None;
         };
         infos.iter().find_map(|info| match info {
-            LinkInfo::Data(InfoData::MacSec(attributes)) => {
+            LinkInfo::Data(InfoData::Macsec(attributes)) => {
                 Some(attributes.as_slice())
             }
             _ => None,
@@ -81,82 +77,83 @@ fn validate_macsec_link(
         ));
     };
 
-    let get = |predicate: fn(&InfoMacSec) -> bool| {
+    let get = |predicate: fn(&InfoMacsec) -> bool| {
         macsec_attributes
             .iter()
             .find(|attribute| predicate(attribute))
     };
-    let expected_sci = sci_native(&sci);
-    match get(|attribute| matches!(attribute, InfoMacSec::Sci(_))) {
-        Some(InfoMacSec::Sci(value)) if *value == expected_sci => {}
-        Some(InfoMacSec::Sci(value)) => mismatches.push(format!(
-            "SCI is {value:#018x}, expected {expected_sci:#018x}"
+    let expected_sci = sci_be(&sci);
+    match get(|attribute| matches!(attribute, InfoMacsec::Sci(_))) {
+        Some(InfoMacsec::Sci(value)) if u64::from(*value) == expected_sci => {}
+        Some(InfoMacsec::Sci(value)) => mismatches.push(format!(
+            "SCI is {:#018x}, expected {expected_sci:#018x}",
+            u64::from(*value)
         )),
         _ => mismatches.push("SCI is missing".to_string()),
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::Encrypt(_))) {
-        Some(InfoMacSec::Encrypt(value)) if *value == encrypt => {}
-        Some(InfoMacSec::Encrypt(value)) => {
+    match get(|attribute| matches!(attribute, InfoMacsec::Encrypt(_))) {
+        Some(InfoMacsec::Encrypt(value)) if *value == encrypt => {}
+        Some(InfoMacsec::Encrypt(value)) => {
             mismatches.push(format!("encrypt is {value}, expected {encrypt}"))
         }
         _ => mismatches.push("encrypt setting is missing".to_string()),
     }
     let replay_expected = replay_window > 0;
-    match get(|attribute| matches!(attribute, InfoMacSec::ReplayProtect(_))) {
-        Some(InfoMacSec::ReplayProtect(value)) if *value == replay_expected => {
+    match get(|attribute| matches!(attribute, InfoMacsec::ReplayProtect(_))) {
+        Some(InfoMacsec::ReplayProtect(value)) if *value == replay_expected => {
         }
-        Some(InfoMacSec::ReplayProtect(value)) => mismatches.push(format!(
+        Some(InfoMacsec::ReplayProtect(value)) => mismatches.push(format!(
             "replay protection is {value}, expected {replay_expected}"
         )),
         _ => mismatches.push("replay protection is missing".to_string()),
     }
     if replay_expected {
-        match get(|attribute| matches!(attribute, InfoMacSec::Window(_))) {
-            Some(InfoMacSec::Window(value)) if *value == replay_window => {}
-            Some(InfoMacSec::Window(value)) => mismatches.push(format!(
+        match get(|attribute| matches!(attribute, InfoMacsec::Window(_))) {
+            Some(InfoMacsec::Window(value)) if *value == replay_window => {}
+            Some(InfoMacsec::Window(value)) => mismatches.push(format!(
                 "replay window is {value}, expected {replay_window}"
             )),
             _ => mismatches.push("replay window is missing".to_string()),
         }
     }
     const DEFAULT_GCM_AES_128: u64 = 0x0080_0200_0100_0001;
-    let gcm_aes_128 = u64::from(MacSecCipherId::GcmAes128);
-    match get(|attribute| matches!(attribute, InfoMacSec::CipherSuite(_))) {
-        Some(InfoMacSec::CipherSuite(value))
+    let gcm_aes_128 = u64::from(MacsecCipherId::GcmAes128);
+    match get(|attribute| matches!(attribute, InfoMacsec::CipherSuite(_))) {
+        Some(InfoMacsec::CipherSuite(value))
             if u64::from(*value) == DEFAULT_GCM_AES_128
                 || u64::from(*value) == gcm_aes_128 => {}
-        Some(InfoMacSec::CipherSuite(value)) => mismatches
+        Some(InfoMacsec::CipherSuite(value)) => mismatches
             .push(format!("cipher suite is {value:?}, expected GCM-AES-128")),
         _ => mismatches.push("cipher suite is missing".to_string()),
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::IcvLen(_))) {
-        Some(InfoMacSec::IcvLen(16)) => {}
-        Some(InfoMacSec::IcvLen(value)) => {
+    match get(|attribute| matches!(attribute, InfoMacsec::IcvLen(_))) {
+        Some(InfoMacsec::IcvLen(16)) => {}
+        Some(InfoMacsec::IcvLen(value)) => {
             mismatches.push(format!("ICV length is {value}, expected 16"))
         }
         _ => mismatches.push("ICV length is missing".to_string()),
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::Protect(_))) {
-        Some(InfoMacSec::Protect(true)) => {}
+    match get(|attribute| matches!(attribute, InfoMacsec::Protect(_))) {
+        Some(InfoMacsec::Protect(true)) => {}
         _ => mismatches.push("frame protection is not enabled".to_string()),
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::IncSci(_))) {
-        Some(InfoMacSec::IncSci(true)) => {}
+    match get(|attribute| matches!(attribute, InfoMacsec::IncSci(_))) {
+        Some(InfoMacsec::IncSci(true)) => {}
         _ => mismatches.push("SCI inclusion is not enabled".to_string()),
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::Es(_))) {
-        Some(InfoMacSec::Es(false)) => {}
+    match get(|attribute| matches!(attribute, InfoMacsec::Es(_))) {
+        Some(InfoMacsec::Es(false)) => {}
         _ => mismatches.push("end-station mode is not disabled".to_string()),
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::Scb(_))) {
-        Some(InfoMacSec::Scb(false)) => {}
+    match get(|attribute| matches!(attribute, InfoMacsec::Scb(_))) {
+        Some(InfoMacsec::Scb(false)) => {}
         _ => {
             mismatches.push("single-copy broadcast is not disabled".to_string())
         }
     }
-    match get(|attribute| matches!(attribute, InfoMacSec::Validation(_))) {
-        Some(InfoMacSec::Validation(MacSecValidate::Strict)) => {}
-        Some(InfoMacSec::Validation(value)) => mismatches
+    match get(|attribute| matches!(attribute, InfoMacsec::Validation(_))) {
+        Some(InfoMacsec::Validation(MacsecValidate::Strict)) => {}
+        Some(InfoMacsec::Validation(value)) => mismatches
             .push(format!("validation mode is {value:?}, expected strict")),
         _ => mismatches.push("validation mode is missing".to_string()),
     }
@@ -171,44 +168,18 @@ async fn link_by_name(
     handle: &rtnetlink::Handle,
     name: &str,
 ) -> Result<Option<LinkMessage>, WifiError> {
-    let mut links = handle.link().get().match_name(name.to_string()).execute();
+    let mut links = handle.link().dump().match_name(name.to_string()).execute();
     links
         .try_next()
         .await
         .map_err(|e| macsec_err(format!("read link {name}: {e}")))
 }
-/// Drop the one-shot install fields from a TX SA after it reached the
-/// kernel. `nl-macsec` treats a configured PN as desired state and a
-/// configured key as a request to replace the SA, so keeping either would
-/// rewind the live SA (and the peer's replay window) or recreate it
-/// whenever an unrelated SA is installed or activated.
-fn forget_tx_sa_install_state(desired: &mut NlMacsecConfig, an: u8) {
-    if let Some(tx_sa) = desired.tx_sa.as_mut()
-        && let Some(sa) = tx_sa.iter_mut().find(|sa| sa.an == an)
-    {
-        sa.pn = None;
-        sa.key = None;
-    }
-}
-
-/// RX counterpart of [`forget_tx_sa_install_state`].
-fn forget_rx_sa_install_state(desired: &mut NlMacsecConfig, sci: u64, an: u8) {
-    if let Some(rx_sc) = desired.rx_sc.as_mut()
-        && let Some(sc) = rx_sc.iter_mut().find(|sc| sc.sci == sci)
-        && let Some(sa_list) = sc.sa_list.as_mut()
-        && let Some(sa) = sa_list.iter_mut().find(|sa| sa.an == an)
-    {
-        sa.pn = None;
-        sa.key = None;
-    }
-}
-
 /// A kernel MACsec interface with a handle for SA management.
 pub(crate) struct MacsecDevice {
     name: String,
     if_index: u32,
     rtnl: rtnetlink::Handle,
-    macsec: MacsecHandle,
+    macsec: NlMacSecHandle,
     desired: NlMacsecConfig,
 }
 impl MacsecDevice {
@@ -226,16 +197,16 @@ impl MacsecDevice {
         tokio::spawn(rtnl);
 
         let mut link = LinkMacSec::new(name, base_index)
-            .sci(sci_native(&sci))
+            .sci(sci_be(&sci).into())
             .port(1)
             .icv_len(16)
-            .cipher_suite(MacSecCipherId::GcmAes128)
+            .cipher_suite(MacsecCipherId::GcmAes128)
             .encrypt(encrypt)
             .protect(true)
             .inc_sci(true)
             .es(false)
             .scb(false)
-            .validation(MacSecValidate::Strict)
+            .validation(MacsecValidate::Strict)
             .up();
         link = if replay_window > 0 {
             link.replay_protect(true).window(replay_window)
@@ -366,7 +337,8 @@ impl MacsecDevice {
 
     async fn apply(&mut self) -> Result<(), WifiError> {
         self.macsec
-            .apply(&self.desired)
+            .apply(self.desired.clone())
+            .execute()
             .await
             .map_err(|e| macsec_err(format!("macsec apply: {e}")))
     }
@@ -374,10 +346,10 @@ impl MacsecDevice {
     /// Select `an` as the transmit encoding SA.
     async fn set_encoding_sa(&mut self, an: u8) -> Result<(), WifiError> {
         let msg = LinkMessageBuilder::<LinkUnspec>::new_with_info_kind(
-            InfoKind::MacSec,
+            InfoKind::Macsec,
         )
         .name(self.name.clone())
-        .set_info_data(InfoData::MacSec(vec![InfoMacSec::EncodingSa(an)]))
+        .set_info_data(InfoData::Macsec(vec![InfoMacsec::EncodingSa(an)]))
         .build();
         self.rtnl
             .link()
@@ -430,14 +402,13 @@ impl MacsecDevice {
             self.apply().await?;
         }
         let tx_sa = self.desired.tx_sa.get_or_insert_with(Vec::new);
-        let mut sa = MacsecSaConfig::new(an);
-        sa.pn = Some(1);
+        let mut sa = NlMacSecSaConfig::new(an);
         sa.active = Some(active);
         sa.key_id = Some(key_id);
-        sa.key = Some(MacsecKey::new(sak));
+        sa.install =
+            Some(NlMacSecSaInstall::new(NlMacSecSaKey::new(sak.to_vec())));
         tx_sa.push(sa);
         self.apply().await?;
-        forget_tx_sa_install_state(&mut self.desired, an);
         if active {
             self.set_encoding_sa(an).await?;
         }
@@ -473,7 +444,7 @@ impl MacsecDevice {
             match rx_scs.iter().position(|sc| sc.sci == sci) {
                 Some(index) => index,
                 None => {
-                    rx_scs.push(MacsecRxScConfig::new(sci));
+                    rx_scs.push(NlMacSecRxScConfig::new(sci));
                     rx_scs.len() - 1
                 }
             }
@@ -503,14 +474,13 @@ impl MacsecDevice {
         }
         let rx_scs = self.desired.rx_sc.get_or_insert_with(Vec::new);
         let sa_list = rx_scs[index].sa_list.get_or_insert_with(Vec::new);
-        let mut sa = MacsecSaConfig::new(an);
-        sa.pn = Some(1);
+        let mut sa = NlMacSecSaConfig::new(an);
         sa.active = Some(true);
         sa.key_id = Some(key_id);
-        sa.key = Some(MacsecKey::new(sak));
+        sa.install =
+            Some(NlMacSecSaInstall::new(NlMacSecSaKey::new(sak.to_vec())));
         sa_list.push(sa);
         self.apply().await?;
-        forget_rx_sa_install_state(&mut self.desired, sci, an);
         Ok(())
     }
 }

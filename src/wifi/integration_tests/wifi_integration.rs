@@ -37,7 +37,7 @@ use std::{
 };
 
 use genetlink::RawGenlMessage;
-use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
+use netlink_packet_core::{NetlinkMessage, NetlinkPayload, Parseable};
 use netlink_packet_generic::GenlMessage;
 use rstest::rstest;
 #[cfg(feature = "enterprise")]
@@ -47,6 +47,7 @@ use shuli_ap::{
     Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe, SecurityConfig,
     SecurityMode,
 };
+use shuli_core::wifi_wire::EapolKeyFrameExt;
 use wl_nl80211::{
     Ieee80211EapolKeyFrame, Ieee80211ReasonCode, Ieee80211StatusCode,
     Nl80211Attr, Nl80211Command, Nl80211Message,
@@ -4119,7 +4120,8 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
         .unwrap()
         .handle_event(
             wl_nl80211::Nl80211Event::ControlPortFrame(
-                wl_nl80211::Ieee80211EapolFrame::parse(&msg1),
+                wl_nl80211::Ieee80211EapolFrame::parse(&msg1)
+                    .expect("parse EAPOL-Key frame"),
             ),
             Default::default(),
         )
@@ -4527,10 +4529,10 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
     let injector = tokio::spawn(async move {
         for _ in 0..10 {
             let msg = map_to_rawgenlmsg(NetlinkMessage::from(
-                GenlMessage::from_payload(Nl80211Message {
-                    cmd: Nl80211Command::SchedScanResults,
-                    attributes: Vec::new(),
-                }),
+                GenlMessage::from_payload(Nl80211Message::new(
+                    Nl80211Command::SchedScanResults,
+                    Vec::new(),
+                )),
             ));
             if !event_tx.kernel(msg) {
                 break;
@@ -4602,27 +4604,27 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     // The kernel reports the same association response twice: the
     // ASSOCIATE event and the trailing CONNECT result.
     let associate = map_to_rawgenlmsg(NetlinkMessage::from(
-        GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::Associate,
-            attributes: vec![
+        GenlMessage::from_payload(Nl80211Message::new(
+            Nl80211Command::Associate,
+            vec![
                 Nl80211Attr::StatusCode(
                     Ieee80211StatusCode::AssocRejectedTemporarily,
                 ),
                 Nl80211Attr::Ie(ies.clone()),
             ],
-        }),
+        )),
     ));
     assert!(event_tx.kernel(associate), "inject ASSOCIATE");
     let connect = map_to_rawgenlmsg(NetlinkMessage::from(
-        GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::Connect,
-            attributes: vec![
+        GenlMessage::from_payload(Nl80211Message::new(
+            Nl80211Command::Connect,
+            vec![
                 Nl80211Attr::StatusCode(
                     Ieee80211StatusCode::AssocRejectedTemporarily,
                 ),
                 Nl80211Attr::RespIe(ies),
             ],
-        }),
+        )),
     ));
     assert!(event_tx.kernel(connect), "inject CONNECT");
 
@@ -4728,20 +4730,20 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     // The kernel reports the same association response twice: the
     // ASSOCIATE event and the trailing CONNECT result.
     let associate = map_to_rawgenlmsg(NetlinkMessage::from(
-        GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::Associate,
-            attributes: vec![Nl80211Attr::StatusCode(
+        GenlMessage::from_payload(Nl80211Message::new(
+            Nl80211Command::Associate,
+            vec![Nl80211Attr::StatusCode(
                 Ieee80211StatusCode::AssocRejectedTemporarily,
             )],
-        }),
+        )),
     ));
     let connect = map_to_rawgenlmsg(NetlinkMessage::from(
-        GenlMessage::from_payload(Nl80211Message {
-            cmd: Nl80211Command::Connect,
-            attributes: vec![Nl80211Attr::StatusCode(
+        GenlMessage::from_payload(Nl80211Message::new(
+            Nl80211Command::Connect,
+            vec![Nl80211Attr::StatusCode(
                 Ieee80211StatusCode::AssocRejectedTemporarily,
             )],
-        }),
+        )),
     ));
 
     let iface = client.ifaces.values_mut().next().unwrap();
@@ -5545,7 +5547,8 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
         .unwrap()
         .handle_event(
             wl_nl80211::Nl80211Event::ControlPortFrame(
-                wl_nl80211::Ieee80211EapolFrame::parse(&msg1),
+                wl_nl80211::Ieee80211EapolFrame::parse(&msg1)
+                    .expect("parse EAPOL-Key frame"),
             ),
             Default::default(),
         )

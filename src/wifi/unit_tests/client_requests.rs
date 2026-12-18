@@ -2,8 +2,8 @@
 
 use rstest::rstest;
 use wl_nl80211::{
-    Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
-    Nl80211Ssid, Nl80211UseMfp, Nl80211WpaVersions,
+    Ieee80211AkmSuite, Ieee80211CipherSuite, Ieee80211Pmkid, Nl80211Attr,
+    Nl80211AuthType, Nl80211Ssid, Nl80211UseMfp, Nl80211WpaVersions,
 };
 
 use super::*;
@@ -64,9 +64,9 @@ fn connect_request_for_wpa2_psk_has_every_expected_attribute() {
         Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
         Nl80211Attr::Privacy,
         Nl80211Attr::SocketOwner,
-        Nl80211Attr::WpaVersions(Nl80211WpaVersions::WPA2),
-        Nl80211Attr::CiphersPairwise(vec![Ieee80211CipherSuite::Ccmp128]),
-        Nl80211Attr::CipherGroup(Ieee80211CipherSuite::Ccmp128),
+        Nl80211Attr::WpaVersions(Nl80211WpaVersions::Wpa2),
+        Nl80211Attr::CipherSuitesPairwise(vec![Ieee80211CipherSuite::Ccmp128]),
+        Nl80211Attr::CipherSuiteGroup(Ieee80211CipherSuite::Ccmp128),
         Nl80211Attr::AkmSuites(vec![Ieee80211AkmSuite::Psk]),
         Nl80211Attr::Ie(rsne.clone()),
         Nl80211Attr::ControlPortOverNl80211,
@@ -110,7 +110,7 @@ fn connect_request_open_has_no_rsn_or_control_port_state() {
     assert!(
         !plan
             .attrs
-            .contains(&Nl80211Attr::WpaVersions(Nl80211WpaVersions::WPA2))
+            .contains(&Nl80211Attr::WpaVersions(Nl80211WpaVersions::Wpa2))
     );
     assert!(!plan.attrs.contains(&Nl80211Attr::ControlPortOverNl80211));
     assert!(!control_port_flag(&plan.attrs));
@@ -182,13 +182,13 @@ fn fullmac_connect_uses_the_akm_for_each_supported_security_mode() {
             "{security:?}"
         );
         assert!(
-            plan.attrs.contains(&Nl80211Attr::CiphersPairwise(vec![
+            plan.attrs.contains(&Nl80211Attr::CipherSuitesPairwise(vec![
                 Ieee80211CipherSuite::Ccmp128,
             ])),
             "{security:?}"
         );
         assert!(
-            plan.attrs.contains(&Nl80211Attr::CipherGroup(
+            plan.attrs.contains(&Nl80211Attr::CipherSuiteGroup(
                 Ieee80211CipherSuite::Ccmp128
             )),
             "{security:?}"
@@ -418,7 +418,7 @@ fn pmksa_set_attributes_include_lifetime_and_reauth_threshold() {
     let expected = [
         Nl80211Attr::IfIndex(6),
         Nl80211Attr::Mac(BSSID),
-        Nl80211Attr::Pmkid(PMKID.to_vec()),
+        Nl80211Attr::Pmkid(Ieee80211Pmkid(PMKID)),
         Nl80211Attr::Pmk(vec![0x22; 32]),
         Nl80211Attr::PmkLifetime(1234),
         Nl80211Attr::PmkReauthThreshold(70),

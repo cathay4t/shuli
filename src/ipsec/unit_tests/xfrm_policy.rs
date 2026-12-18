@@ -52,9 +52,9 @@ fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
         assert!(
             record
                 .message
-                .nlas
+                .attributes
                 .iter()
-                .any(|attr| matches!(attr, XfrmAttrs::IfId(42))),
+                .any(|attr| matches!(attr, XfrmAttribute::IfId(42))),
             "{mode:?}"
         );
     }
@@ -72,9 +72,9 @@ fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
     assert!(
         !record
             .message
-            .nlas
+            .attributes
             .iter()
-            .any(|attr| matches!(attr, XfrmAttrs::IfId(_)))
+            .any(|attr| matches!(attr, XfrmAttribute::IfId(_)))
     );
 }
 
@@ -110,12 +110,10 @@ fn policy_mark_is_part_of_the_ownership_key() {
     assert!(first.same_policy(&second));
     assert_eq!(first.mark, Some(0x42));
     assert_eq!(first.mark_mask, 0xff);
-    assert!(first.message.nlas.iter().any(|attr| matches!(
+    assert!(first.message.attributes.iter().any(|attr| matches!(
         attr,
-        XfrmAttrs::Mark(netlink_packet_xfrm::Mark {
-            value: 0x42,
-            mask: 0xff,
-        })
+        XfrmAttribute::Mark(mark)
+            if mark.value == 0x42 && mark.mask == 0xff
     )));
 
     second.mark = Some(0x43);

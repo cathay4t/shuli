@@ -4,17 +4,16 @@
 
 use std::{ffi::CString, path::Path, time::Duration};
 
-use futures_util::{TryStream, TryStreamExt};
+use futures_util::{StreamExt, TryStreamExt};
 use netlink_packet_core::Parseable;
-use netlink_packet_generic::GenlMessage;
 use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
-    Ieee80211VhtCapability, Nl80211AclPolicy, Nl80211Attr, Nl80211AttrsBuilder,
-    Nl80211BandInfo, Nl80211ChannelWidth, Nl80211Command, Nl80211Error,
-    Nl80211Event, Nl80211Features, Nl80211FrequencyInfo, Nl80211Handle,
-    Nl80211InterfaceType, Nl80211MacAcl, Nl80211Message, Nl80211MulticastGroup,
-    Nl80211NewInterface, Nl80211RadarDetect, Nl80211Reg, Nl80211RegRule,
-    Nl80211RegRuleAttr, Nl80211RegisterFrame,
+    Ieee80211ElementVhtCap, Nl80211AclPolicy, Nl80211Attr, Nl80211AttrsBuilder,
+    Nl80211BandAttr, Nl80211ChannelWidth, Nl80211Command, Nl80211Error,
+    Nl80211Event, Nl80211Features, Nl80211FrequencyAttr, Nl80211Handle,
+    Nl80211Iftype, Nl80211MacAcl, Nl80211MulticastGroup, Nl80211NewInterface,
+    Nl80211RadarDetect, Nl80211Reg, Nl80211RegRule, Nl80211RegRuleAttr,
+    Nl80211RegisterFrame,
 };
 
 const REGULATORY_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,15 +23,11 @@ const REGULATORY_DB_PATHS: [&str; 3] = [
     "/usr/local/lib/firmware/regulatory.db",
 ];
 
-/// Drain a request stream to its ACK/response.
-pub(crate) async fn drain<S>(stream: S) -> Result<(), WifiError>
-where
-    S: TryStream<Ok = GenlMessage<Nl80211Message>, Error = Nl80211Error>
-        + Unpin,
-{
-    let mut stream = stream;
-    while stream.try_next().await?.is_some() {}
-    Ok(())
+/// Convert an ACK-only nl80211 request result into [`WifiError`].
+pub(crate) async fn drain(
+    result: Result<(), Nl80211Error>,
+) -> Result<(), WifiError> {
+    result.map_err(Into::into)
 }
 
 /// Ask cfg80211 to apply a two-letter regulatory country.
@@ -49,6 +44,7 @@ pub(crate) async fn set_regulatory_country(
         wl_nl80211::new_multicast_connection(&[
             Nl80211MulticastGroup::Regulatory,
         ])
+        .await
         .map_err(|e| {
             WifiError::new(
                 ErrorKind::Nl80211,
@@ -85,13 +81,13 @@ pub(crate) async fn set_regulatory_country(
         if now >= deadline {
             break;
         }
-        match tokio::time::timeout(deadline - now, events.recv()).await {
-            Ok(Ok((message, _))) => match Nl80211Event::parse(message) {
+        match tokio::time::timeout(deadline - now, events.next()).await {
+            Ok(Some(Ok((message, _)))) => match Nl80211Event::parse(message) {
                 Ok(Nl80211Event::RegChange(_))
                 | Ok(Nl80211Event::WiphyRegChange(_)) => {}
                 _ => continue,
             },
-            Ok(Err(_)) | Err(_) => break,
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
         }
     }
     let current = get_regulatory_country(handle).await?;
@@ -189,24 +185,24 @@ async fn dfs_channel_available(
                 continue;
             };
             for band in bands {
-                for info in &band.info {
-                    let Nl80211BandInfo::Freqs(entries) = info else {
+                for info in &band.attributes {
+                    let Nl80211BandAttr::Freqs(entries) = info else {
                         continue;
                     };
                     for entry in entries {
-                        let selected = entry.info.iter().any(|info| {
+                        let selected = entry.attributes.iter().any(|info| {
                             matches!(
                                 info,
-                                Nl80211FrequencyInfo::Freq(value)
+                                Nl80211FrequencyAttr::Freq(value)
                                     if *value == freq
                             )
                         });
                         if selected
-                            && entry.info.iter().any(|info| {
+                            && entry.attributes.iter().any(|info| {
                                 matches!(
                                     info,
-                                    Nl80211FrequencyInfo::DfsState(state)
-                                        if u32::from(state) == 2
+                                    Nl80211FrequencyAttr::DfsState(state)
+                                        if u32::from(*state) == 2
                                 )
                             })
                         {
@@ -295,9 +291,9 @@ fn reg_rule_from_wl(rule: &Nl80211RegRule) -> Result<RegRule, WifiError> {
     let mut end = None;
     let mut max_bw = 0u32;
     let mut max_eirp = 0i32;
-    for attr in rule.iter() {
+    for attr in rule.0.iter() {
         match attr {
-            Nl80211RegRuleAttr::Flags(value) => flags = *value,
+            Nl80211RegRuleAttr::Flags(value) => flags = value.bits(),
             Nl80211RegRuleAttr::FreqRangeStart(value) => start = Some(*value),
             Nl80211RegRuleAttr::FreqRangeEnd(value) => end = Some(*value),
             Nl80211RegRuleAttr::FreqRangeMaxBw(value) => max_bw = *value,
@@ -443,7 +439,7 @@ pub(crate) async fn wiphy_supports_inactivity_timer(
             return Ok(attrs.iter().any(|attr| {
                 matches!(
                     attr,
-                    Nl80211Attr::Features(features)
+                    Nl80211Attr::FeatureFlags(features)
                         if features.contains(Nl80211Features::InactivityTimer)
                 )
             }));
@@ -580,8 +576,11 @@ pub(crate) async fn attach_to_bridge(
         WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
     tokio::spawn(connection);
-    let mut bridge_links =
-        handle.link().get().match_name(bridge.to_string()).execute();
+    let mut bridge_links = handle
+        .link()
+        .dump()
+        .match_name(bridge.to_string())
+        .execute();
     let bridge_link = bridge_links
         .try_next()
         .await
@@ -622,13 +621,10 @@ pub(crate) async fn create_interface(
     name: &str,
     bssid: [u8; 6],
 ) -> Result<(), WifiError> {
-    let attrs = Nl80211NewInterface::new(
-        wiphy,
-        Nl80211InterfaceType::Ap,
-        name.to_string(),
-    )
-    .replace(Nl80211Attr::Mac(bssid))
-    .build();
+    let attrs =
+        Nl80211NewInterface::new(wiphy, Nl80211Iftype::Ap, name.to_string())
+            .replace(Nl80211Attr::Mac(bssid))
+            .build();
     drain(handle.interface().add(attrs).execute().await).await
 }
 
@@ -776,31 +772,31 @@ pub(crate) async fn add_station(
     phy: &StationPhyCapabilities,
 ) -> Result<(), WifiError> {
     use wl_nl80211::{
-        Nl80211StationAdd, Nl80211StationFlagUpdate, Nl80211StationFlags,
+        Nl80211StaFlagUpdate, Nl80211StaFlags, Nl80211StationAdd,
     };
 
-    let mut set = Nl80211StationFlags::empty();
-    let mut mask = Nl80211StationFlags::empty();
+    let mut set = Nl80211StaFlags::empty();
+    let mut mask = Nl80211StaFlags::empty();
     if authenticated {
-        set |= Nl80211StationFlags::Authenticated;
-        mask |= Nl80211StationFlags::Authenticated;
+        set |= Nl80211StaFlags::Authenticated;
+        mask |= Nl80211StaFlags::Authenticated;
     }
     if authorized {
-        set |= Nl80211StationFlags::Authorized;
-        mask |= Nl80211StationFlags::Authorized;
+        set |= Nl80211StaFlags::Authorized;
+        mask |= Nl80211StaFlags::Authorized;
     }
     if mfp {
-        set |= Nl80211StationFlags::Mfp;
-        mask |= Nl80211StationFlags::Mfp;
+        set |= Nl80211StaFlags::Mfp;
+        mask |= Nl80211StaFlags::Mfp;
     }
     if phy.wmm {
-        set |= Nl80211StationFlags::Wme;
-        mask |= Nl80211StationFlags::Wme;
+        set |= Nl80211StaFlags::Wme;
+        mask |= Nl80211StaFlags::Wme;
     }
-    set |= Nl80211StationFlags::Associated;
-    mask |= Nl80211StationFlags::Associated;
+    set |= Nl80211StaFlags::Associated;
+    mask |= Nl80211StaFlags::Associated;
 
-    let flags = Nl80211StationFlagUpdate { mask, set };
+    let flags = Nl80211StaFlagUpdate { mask, set };
     let mut builder = Nl80211StationAdd::new(if_index, mac)
         .aid(aid)
         .listen_interval(listen_interval)
@@ -808,20 +804,38 @@ pub(crate) async fn add_station(
         .supported_rates(supported_rates.to_vec())
         .flags2(flags);
     if let Some(ht) = &phy.ht {
-        builder = builder.ht_capability(ht.clone());
+        let capability = wl_nl80211::Ieee80211ElementHtCap::parse(
+            ht.as_slice(),
+        )
+        .map_err(|e| {
+            WifiError::new(
+                ErrorKind::Nl80211,
+                format!("invalid HT capability: {e}"),
+            )
+        })?;
+        builder = builder.ht_capability(capability);
     }
     if let Some(vht) = &phy.vht {
-        let capability = Ieee80211VhtCapability::parse(vht.as_slice())
+        let capability = Ieee80211ElementVhtCap::parse(vht.as_slice())
             .map_err(|e| {
                 WifiError::new(
                     ErrorKind::Nl80211,
                     format!("invalid VHT capability: {e}"),
                 )
             })?;
-        builder = builder.replace(Nl80211Attr::VhtCap(capability));
+        builder = builder.replace(Nl80211Attr::VhtCapability(capability));
     }
     if let Some(he) = &phy.he {
-        builder = builder.he_capability(he.clone());
+        let capability = wl_nl80211::Ieee80211ElementHeCap::parse(
+            he.as_slice(),
+        )
+        .map_err(|e| {
+            WifiError::new(
+                ErrorKind::Nl80211,
+                format!("invalid HE capability: {e}"),
+            )
+        })?;
+        builder = builder.he_capability(capability);
     }
     if let Some(eht) = &phy.eht {
         builder = builder.replace(Nl80211Attr::EhtCapability(eht.clone()));
@@ -934,11 +948,11 @@ pub(crate) async fn set_station_authorized(
     if_index: u32,
     mac: [u8; 6],
 ) -> Result<(), WifiError> {
-    use wl_nl80211::{Nl80211StationFlagUpdate, Nl80211StationSet};
+    use wl_nl80211::{Nl80211StaFlagUpdate, Nl80211StationSet};
 
-    let flags = Nl80211StationFlagUpdate {
-        mask: wl_nl80211::Nl80211StationFlags::Authorized,
-        set: wl_nl80211::Nl80211StationFlags::Authorized,
+    let flags = Nl80211StaFlagUpdate {
+        mask: wl_nl80211::Nl80211StaFlags::Authorized,
+        set: wl_nl80211::Nl80211StaFlags::Authorized,
     };
     let attrs = Nl80211StationSet::new(if_index, mac).flags2(flags).build();
     drain(handle.station_set(attrs).execute().await).await

@@ -4,7 +4,8 @@
 //! an OCI from a frequency, KDE framing/parsing) is covered by the
 //! `wl-nl80211` crate.
 
-use wl_nl80211::{Ieee80211Oci, build_oci_kde};
+use shuli_core::wifi_wire::build_oci_kde;
+use wl_nl80211::Ieee80211Oci;
 
 use crate::{ErrorKind, crypto::ocv::verify_oci};
 
@@ -14,11 +15,11 @@ fn verify_oci_rejects_missing_and_mismatched() {
     assert_eq!(err.kind, ErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("no OCI"));
 
-    let wrong = build_oci_kde(Ieee80211Oci::from([81, 6, 0]));
+    let wrong = build_oci_kde(Ieee80211Oci::new(81, 6, 0));
     let err = verify_oci(&wrong, 2412).unwrap_err();
     assert_eq!(err.kind, ErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("does not match"));
 
-    let right = build_oci_kde(Ieee80211Oci::from([81, 1, 0]));
+    let right = build_oci_kde(Ieee80211Oci::new(81, 1, 0));
     assert!(verify_oci(&right, 2412).is_ok());
 }

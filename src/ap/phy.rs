@@ -12,10 +12,10 @@ use wl_nl80211::{
     Ieee80211EhtPpeThres, Ieee80211He6GhzCapa, Ieee80211HeMacCapInfo,
     Ieee80211HeMcsNssSupp, Ieee80211HePhyCapInfo, Ieee80211HePpeThreshold,
     Ieee80211HtCaps, Ieee80211HtMcsInfo, Ieee80211VhtCapInfo,
-    Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211Band, Nl80211BandIftypeAttr,
-    Nl80211BandInfo, Nl80211BandType, Nl80211ChannelWidth, Nl80211Command,
-    Nl80211FrequencyInfo, Nl80211Handle, Nl80211HtWiphyChannelType,
-    Nl80211InterfaceType, Nl80211Survey, Nl80211SurveyInfo,
+    Ieee80211VhtMcsInfo, Nl80211Attr, Nl80211Band, Nl80211BandAttr,
+    Nl80211BandIftypeAttr, Nl80211BandType, Nl80211ChannelWidth,
+    Nl80211Command, Nl80211FrequencyAttr, Nl80211Handle,
+    Nl80211HtWiphyChannelType, Nl80211Iftype, Nl80211Survey, Nl80211SurveyInfo,
 };
 
 use crate::{
@@ -70,10 +70,10 @@ impl EhtCapability {
         he_phy: &Ieee80211HePhyCapInfo,
     ) -> Result<Vec<u8>, WifiError> {
         let mut out = Vec::new();
-        self.mac.emit_value(&mut out).map_err(encode_error)?;
-        self.phy.emit_value(&mut out).map_err(encode_error)?;
+        self.mac.emit(&mut out).map_err(encode_error)?;
+        self.phy.emit(&mut out).map_err(encode_error)?;
         let mut mcs = Vec::new();
-        self.mcs.emit_value(&mut mcs).map_err(encode_error)?;
+        self.mcs.emit(&mut mcs).map_err(encode_error)?;
         let mcs_len = eht_mcs_len(he_phy, &self.phy);
         out.extend_from_slice(&mcs[..mcs.len().min(mcs_len)]);
         out.resize(11 + mcs_len, 0);
@@ -118,10 +118,10 @@ fn eht_ppe_len(header: u16) -> usize {
 impl HeCapability {
     fn body(&self) -> Result<Vec<u8>, WifiError> {
         let mut out = Vec::new();
-        self.mac.emit_value(&mut out).map_err(encode_error)?;
-        self.phy.emit_value(&mut out).map_err(encode_error)?;
+        self.mac.emit(&mut out).map_err(encode_error)?;
+        self.phy.emit(&mut out).map_err(encode_error)?;
         let mut mcs = Vec::new();
-        self.mcs.emit_value(&mut mcs).map_err(encode_error)?;
+        self.mcs.emit(&mut mcs).map_err(encode_error)?;
         let phy = self.phy.0[0];
         let mcs_len = 4
             + if phy & (1 << 3) != 0 { 4 } else { 0 }
@@ -252,14 +252,10 @@ impl PhyIes {
             ));
         }
         let mut ht_capability = Vec::with_capacity(26);
-        ht.caps
-            .emit_value(&mut ht_capability)
-            .map_err(encode_error)?;
+        ht.caps.emit(&mut ht_capability).map_err(encode_error)?;
         ht_capability
             .push((ht.ampdu_factor & 0x03) | ((ht.ampdu_density & 0x07) << 2));
-        ht.mcs
-            .emit_value(&mut ht_capability)
-            .map_err(encode_error)?;
+        ht.mcs.emit(&mut ht_capability).map_err(encode_error)?;
         ht_capability.resize(26, 0);
         let secondary = radio.secondary_channel.unwrap_or_else(|| {
             if radio.channel_width == ChannelWidth::Mhz80 {
@@ -289,8 +285,8 @@ impl PhyIes {
                     )
                 })?;
                 let mut capability = Vec::with_capacity(12);
-                vht.caps.emit_value(&mut capability).map_err(encode_error)?;
-                vht.mcs.emit_value(&mut capability).map_err(encode_error)?;
+                vht.caps.emit(&mut capability).map_err(encode_error)?;
+                vht.mcs.emit(&mut capability).map_err(encode_error)?;
                 let channel_width = match radio.channel_width {
                     ChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
                     ChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
@@ -443,9 +439,7 @@ impl PhyIes {
                 )
             })?;
         let mut band_body = Vec::new();
-        band_capability
-            .emit_value(&mut band_body)
-            .map_err(encode_error)?;
+        band_capability.emit(&mut band_body).map_err(encode_error)?;
         let channel_width = match radio.channel_width {
             ChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
             ChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
@@ -582,21 +576,21 @@ pub(crate) async fn select_acs_channel(
 
     let mut candidates = Vec::new();
     for band in bands.iter().filter(|band| band.kind == target_kind) {
-        for info in &band.info {
-            let Nl80211BandInfo::Freqs(entries) = info else {
+        for info in &band.attributes {
+            let Nl80211BandAttr::Freqs(entries) = info else {
                 continue;
             };
             for entry in entries {
                 let Some(freq) =
-                    entry.info.iter().find_map(|info| match info {
-                        Nl80211FrequencyInfo::Freq(freq) => Some(*freq),
+                    entry.attributes.iter().find_map(|info| match info {
+                        Nl80211FrequencyAttr::Freq(freq) => Some(*freq),
                         _ => None,
                     })
                 else {
                     continue;
                 };
                 let mut flags = FrequencyCapability::default();
-                for info in &entry.info {
+                for info in &entry.attributes {
                     apply_frequency_flag(&mut flags, info);
                 }
                 if flags.disabled
@@ -953,12 +947,12 @@ fn merge_band_capabilities(
 }
 
 fn band_supports_frequency(band: &wl_nl80211::Nl80211Band, freq: u32) -> bool {
-    band.info.iter().any(|info| match info {
-        Nl80211BandInfo::Freqs(freqs) => freqs.iter().any(|candidate| {
+    band.attributes.iter().any(|info| match info {
+        Nl80211BandAttr::Freqs(freqs) => freqs.iter().any(|candidate| {
             candidate
-                .info
+                .attributes
                 .iter()
-                .any(|info| matches!(info, Nl80211FrequencyInfo::Freq(f) if *f == freq))
+                .any(|info| matches!(info, Nl80211FrequencyAttr::Freq(f) if *f == freq))
         }),
         _ => false,
     })
@@ -984,42 +978,42 @@ fn band_capabilities(
     let mut eht_phy = None;
     let mut eht_mcs = None;
     let mut eht_ppe = None;
-    for info in &band.info {
+    for info in &band.attributes {
         match info {
-            Nl80211BandInfo::Freqs(freqs) => {
+            Nl80211BandAttr::Freqs(freqs) => {
                 for entry in freqs {
-                    let selected = entry.info.iter().any(|info| {
+                    let selected = entry.attributes.iter().any(|info| {
                         matches!(
                             info,
-                            Nl80211FrequencyInfo::Freq(value)
+                            Nl80211FrequencyAttr::Freq(value)
                                 if *value == freq
                         )
                     });
                     if !selected {
                         continue;
                     }
-                    for info in &entry.info {
+                    for info in &entry.attributes {
                         apply_frequency_flag(&mut capabilities.frequency, info);
                     }
                 }
             }
-            Nl80211BandInfo::HtCapa(caps) => ht_caps = Some(*caps),
-            Nl80211BandInfo::HtMcsSet(mcs) => ht_mcs = Some(*mcs),
-            Nl80211BandInfo::HtAmpduFactor(value) => {
+            Nl80211BandAttr::HtCapa(caps) => ht_caps = Some(*caps),
+            Nl80211BandAttr::HtMcsSet(mcs) => ht_mcs = Some(*mcs),
+            Nl80211BandAttr::HtAmpduFactor(value) => {
                 ampdu_factor = *value;
             }
-            Nl80211BandInfo::HtAmpduDensity(value) => {
+            Nl80211BandAttr::HtAmpduDensity(value) => {
                 ampdu_density = *value;
             }
-            Nl80211BandInfo::VhtCap(caps) => vht_caps = Some(*caps),
-            Nl80211BandInfo::VhtMcsSet(mcs) => vht_mcs = Some(*mcs),
-            Nl80211BandInfo::IftypeData(entries) => {
+            Nl80211BandAttr::VhtCapa(caps) => vht_caps = Some(*caps),
+            Nl80211BandAttr::VhtMcsSet(mcs) => vht_mcs = Some(*mcs),
+            Nl80211BandAttr::IftypeData(entries) => {
                 for entry in entries.iter().filter(|entry| {
                     entry.attributes.iter().any(|attr| {
                         matches!(
                             attr,
-                            Nl80211BandIftypeAttr::IfTypes(types)
-                                if types.contains(&Nl80211InterfaceType::Ap)
+                            Nl80211BandIftypeAttr::Iftypes(types)
+                                if types.contains(&Nl80211Iftype::Ap)
                         )
                     })
                 }) {
@@ -1145,30 +1139,30 @@ fn he_operation_ie(radio: &RadioConfig, six_ghz: bool) -> Vec<u8> {
 
 fn apply_frequency_flag(
     capability: &mut FrequencyCapability,
-    info: &Nl80211FrequencyInfo,
+    info: &Nl80211FrequencyAttr,
 ) {
     match info {
-        Nl80211FrequencyInfo::Disabled => capability.disabled = true,
-        Nl80211FrequencyInfo::NoIr | Nl80211FrequencyInfo::NoIbss => {
+        Nl80211FrequencyAttr::Disabled => capability.disabled = true,
+        Nl80211FrequencyAttr::NoIr | Nl80211FrequencyAttr::NoIbss => {
             capability.no_ir = true;
         }
-        Nl80211FrequencyInfo::Radar => capability.radar = true,
-        Nl80211FrequencyInfo::NoHt40Minus => {
+        Nl80211FrequencyAttr::Radar => capability.radar = true,
+        Nl80211FrequencyAttr::NoHt40Minus => {
             capability.no_ht40_minus = true;
         }
-        Nl80211FrequencyInfo::NoHt40Plus => {
+        Nl80211FrequencyAttr::NoHt40Plus => {
             capability.no_ht40_plus = true;
         }
-        Nl80211FrequencyInfo::No80Mhz => capability.no_80mhz = true,
-        Nl80211FrequencyInfo::No160Mhz => capability.no_160mhz = true,
-        Nl80211FrequencyInfo::No320Mhz => capability.no_320mhz = true,
-        Nl80211FrequencyInfo::NoHe => capability.no_he = true,
-        Nl80211FrequencyInfo::NoEht => capability.no_eht = true,
-        Nl80211FrequencyInfo::No20Mhz => capability.no_20mhz = true,
-        Nl80211FrequencyInfo::DfsCacTime(value) => {
+        Nl80211FrequencyAttr::No80Mhz => capability.no_80mhz = true,
+        Nl80211FrequencyAttr::No160Mhz => capability.no_160mhz = true,
+        Nl80211FrequencyAttr::No320Mhz => capability.no_320mhz = true,
+        Nl80211FrequencyAttr::NoHe => capability.no_he = true,
+        Nl80211FrequencyAttr::NoEht => capability.no_eht = true,
+        Nl80211FrequencyAttr::No20Mhz => capability.no_20mhz = true,
+        Nl80211FrequencyAttr::DfsCacTime(value) => {
             capability.dfs_cac_time_ms = capability.dfs_cac_time_ms.max(*value);
         }
-        Nl80211FrequencyInfo::DfsState(state) if u32::from(state) == 1 => {
+        Nl80211FrequencyAttr::DfsState(state) if u32::from(*state) == 1 => {
             capability.dfs_unavailable = true;
         }
         _ => {}

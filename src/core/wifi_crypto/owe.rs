@@ -13,9 +13,8 @@ use p256::{
     elliptic_curve::{Generate, sec1::ToSec1Point},
 };
 use sha2::{Digest, Sha256};
-use wl_nl80211::Ieee80211ElementBuffer;
 
-use crate::{ErrorKind, WifiError, wifi_crypto::kdf};
+use crate::{ErrorKind, WifiError, wifi_crypto::kdf, wifi_wire::split_element};
 
 const GROUP_19: u16 = 19;
 const P256_COORD_LEN: usize = 32;
@@ -219,7 +218,7 @@ pub fn find_owe_dh_element(ies: &[u8]) -> Option<&[u8]> {
     let mut pos = 0;
     // An element that is not complete - trailing bytes that are too
     // short for their Length field - ends the parse.
-    while let Ok((header, body)) = Ieee80211ElementBuffer::split(&ies[pos..]) {
+    while let Some((header, body)) = split_element(&ies[pos..]) {
         if header.element_id_ext(body) == Some(OWE_DH_EXTENSION_ID) {
             // Return everything after the extension octet.
             return Some(&body[1..]);

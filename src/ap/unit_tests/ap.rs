@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use shuli_core::{ErrorKind, WifiError};
+use shuli_core::{
+    ErrorKind, WifiError,
+    wifi_wire::{ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, rsne_set_ocvc},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -54,8 +57,8 @@ fn open_bss_does_not_advertise_a_control_port() {
 #[test]
 fn ft_association_ies_put_rsne_before_mobility_elements() {
     let rsne = ies::ie(ies::EID_RSN, &[1, 2]);
-    let mdie = ies::ie(wl_nl80211::ELEMENT_ID_MDIE, &[3, 4]);
-    let ftie = ies::ie(wl_nl80211::ELEMENT_ID_FTIE, &[5, 6]);
+    let mdie = ies::ie(ELEMENT_ID_MDIE, &[3, 4]);
+    let ftie = ies::ie(ELEMENT_ID_FTIE, &[5, 6]);
     let ies = ft_assoc_ies(Some(rsne), mdie, ftie);
 
     assert_eq!(
@@ -65,11 +68,11 @@ fn ft_association_ies_put_rsne_before_mobility_elements() {
             2,
             1,
             2,
-            wl_nl80211::ELEMENT_ID_MDIE,
+            ELEMENT_ID_MDIE,
             2,
             3,
             4,
-            wl_nl80211::ELEMENT_ID_FTIE,
+            ELEMENT_ID_FTIE,
             2,
             5,
             6,
@@ -449,15 +452,15 @@ fn waiting_for_ptk_message_4_still_arms_the_rekey_timeout() {
 #[test]
 fn station_dump_uses_new_station_messages() {
     let mac = [0x02, 0, 0, 0, 0, 9];
-    let mut message = wl_nl80211::Nl80211Message {
-        cmd: wl_nl80211::Nl80211Command::NewStation,
-        attributes: vec![
+    let mut message = wl_nl80211::Nl80211Message::new(
+        wl_nl80211::Nl80211Command::NewStation,
+        vec![
             wl_nl80211::Nl80211Attr::Mac(mac),
-            wl_nl80211::Nl80211Attr::StationInfo(vec![
-                wl_nl80211::Nl80211StationInfo::InactiveTime(2500),
+            wl_nl80211::Nl80211Attr::StaInfo(vec![
+                wl_nl80211::Nl80211StaInfo::InactiveTime(2500),
             ]),
         ],
-    };
+    );
     assert_eq!(station_inactive_time(&message), Some((mac, 2500)));
 
     message.cmd = wl_nl80211::Nl80211Command::GetStation;
@@ -822,8 +825,6 @@ async fn acl_failure_does_not_take_the_bss_off_the_air() {
 
 #[test]
 fn start_ap_attributes_cover_every_supported_security_mode() {
-    use wl_nl80211::Nl80211Attr;
-
     for mode in [
         SecurityMode::Open,
         SecurityMode::Wpa2Psk,
@@ -845,7 +846,7 @@ fn start_ap_attributes_cover_every_supported_security_mode() {
         }
         assert!(attrs.contains(&Nl80211Attr::ControlPort));
         assert!(attrs.contains(&Nl80211Attr::WpaVersions(
-            wl_nl80211::Nl80211WpaVersions::WPA2
+            wl_nl80211::Nl80211WpaVersions::Wpa2
         )));
         assert!(
             attrs.contains(&Nl80211Attr::AkmSuites(vec![akm_suite(mode)])),
@@ -992,7 +993,7 @@ fn ocv_rejects_ocvc_without_management_frame_protection() {
     client.security.passphrase = Some("12345678".to_string());
     client.security.pmf = crate::config::Pmf::Disabled;
     let mut rsne = ies::rsne(&client).expect("RSNE");
-    wl_nl80211::rsne_set_ocvc(&mut rsne, true);
+    rsne_set_ocvc(&mut rsne, true);
     assert_eq!(
         validate_peer_security(&bss, &rsne).unwrap_err(),
         WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION

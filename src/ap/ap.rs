@@ -8,10 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::{StreamExt, TryStreamExt};
 use genetlink::RawGenlMessage;
-use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
+use netlink_packet_core::{
+    Emitable, NetlinkMessage, NetlinkPayload, Parseable,
+};
 use shuli_core::{
     ErrorKind, WifiError,
     eap::EapPacket,
@@ -31,6 +32,11 @@ use shuli_core::{
         owe::{OweAuth, find_owe_dh_element},
         sae::{SaeAuth, sae_group_lengths},
     },
+    wifi_wire::{
+        ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
+        find_ie, find_ie_pos, ie_at, mdie as build_mdie, oci_bytes, parse_ftie,
+        rsne_first_pmkid,
+    },
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -42,7 +48,7 @@ use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
     Nl80211HtWiphyChannelType, Nl80211Message, Nl80211MulticastGroup,
-    Nl80211RadarEvent, Nl80211StartAp, Nl80211StationInfo, Nl80211WpaVersions,
+    Nl80211RadarEvent, Nl80211StaInfo, Nl80211StartAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -346,14 +352,8 @@ impl BssRuntime {
 pub struct ApDaemon {
     handle: Nl80211Handle,
     _mgmt_handle: Nl80211Handle,
-    event_rx: UnboundedReceiver<(
-        NetlinkMessage<RawGenlMessage>,
-        netlink_sys::SocketAddr,
-    )>,
-    mgmt_rx: UnboundedReceiver<(
-        NetlinkMessage<RawGenlMessage>,
-        netlink_sys::SocketAddr,
-    )>,
+    event_rx: wl_nl80211::proto::NetlinkUnsolicitedStream<RawGenlMessage>,
+    mgmt_rx: wl_nl80211::proto::NetlinkUnsolicitedStream<RawGenlMessage>,
     bss: Vec<BssRuntime>,
     control_rx: mpsc::UnboundedReceiver<ControlCall>,
     eapol_rx: mpsc::UnboundedReceiver<EapolFrame>,
@@ -922,6 +922,7 @@ impl ApDaemon {
             wl_nl80211::new_multicast_connection(&[
                 Nl80211MulticastGroup::Mlme,
             ])
+            .await
             .map_err(|e| {
                 WifiError::new(
                     ErrorKind::Nl80211,
@@ -1159,12 +1160,18 @@ impl ApDaemon {
             }
             tokio::select! {
                 event = self.event_rx.next() => {
-                    let Some((msg, _addr)) = event else {
+                    let Some(event) = event else {
                         return Err(WifiError::new(
                             ErrorKind::Nl80211,
                             "nl80211 event stream ended",
                         ));
                     };
+                    let (msg, _addr) = event.map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::Nl80211,
+                            format!("nl80211 event stream error: {e}"),
+                        )
+                    })?;
                     log::trace!("received nl80211 event: {msg:?}");
                     if let Err(e) = self.handle_netlink_event(msg).await {
                         if self.bss.iter().all(|bss| !bss.running) {
@@ -1174,12 +1181,20 @@ impl ApDaemon {
                     }
                 }
                 event = self.mgmt_rx.next() => {
-                    let Some((msg, _addr)) = event else {
+                    let Some(event) = event else {
                         return Err(WifiError::new(
                             ErrorKind::Nl80211,
                             "nl80211 management event stream ended",
                         ));
                     };
+                    let (msg, _addr) = event.map_err(|e| {
+                        WifiError::new(
+                            ErrorKind::Nl80211,
+                            format!(
+                                "nl80211 management event stream error: {e}"
+                            ),
+                        )
+                    })?;
                     log::trace!("received management nl80211 event: {msg:?}");
                     if let Err(e) = self.handle_netlink_event(msg).await {
                         if self.bss.iter().all(|bss| !bss.running) {
@@ -1405,7 +1420,13 @@ impl ApDaemon {
     ) -> Result<(), WifiError> {
         match event {
             Nl80211Event::Frame(frame) => {
-                let raw = frame.to_bytes();
+                let mut raw = Vec::new();
+                frame.emit(&mut raw).map_err(|e| {
+                    WifiError::new(
+                        ErrorKind::Nl80211,
+                        format!("failed to encode management frame: {e}"),
+                    )
+                })?;
                 self.handle_frame(&raw, if_index).await
             }
             _ => Ok(()),
@@ -1518,8 +1539,7 @@ impl ApDaemon {
         raw: &[u8],
         if_index: Option<u32>,
     ) -> Result<(), WifiError> {
-        let requested =
-            wl_nl80211::find_ie(&raw[24..], ies::EID_SSID).unwrap_or(&[]);
+        let requested = find_ie(&raw[24..], ies::EID_SSID).unwrap_or(&[]);
         let mut responses = Vec::new();
         for bss in &self.bss {
             if !bss.running || if_index.is_some_and(|idx| idx != bss.if_index) {
@@ -1837,14 +1857,12 @@ impl ApDaemon {
                 .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
                 .await;
         };
-        let Some(ftie_body) =
-            wl_nl80211::find_ie(payload, wl_nl80211::ELEMENT_ID_FTIE)
-        else {
+        let Some(ftie_body) = find_ie(payload, ELEMENT_ID_FTIE) else {
             return self
                 .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
                 .await;
         };
-        let Some(ftie) = wl_nl80211::parse_ftie(ftie_body) else {
+        let Some(ftie) = parse_ftie(ftie_body) else {
             return self
                 .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
                 .await;
@@ -1907,7 +1925,7 @@ impl ApDaemon {
                 mdid,
             },
         );
-        let mut reply = wl_nl80211::mdie(mdid, 1);
+        let mut reply = build_mdie(mdid, 1);
         reply.extend_from_slice(&ftie_element(
             &[0u8; 16],
             &anonce,
@@ -2451,7 +2469,7 @@ impl ApDaemon {
                 psk_auth = Some(auth);
                 security_ies = ft_assoc_ies(
                     ies::rsne(&self.bss[index].config),
-                    wl_nl80211::mdie(mdid, 1),
+                    build_mdie(mdid, 1),
                     ftie,
                 );
             }
@@ -2723,31 +2741,25 @@ impl ApDaemon {
             .map(|station| station.eapol_replay)
             .unwrap_or(2);
         let bssid = self.bss[index].bssid;
-        let Some(rsne_pos) =
-            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_RSN)
-        else {
+        let Some(rsne_pos) = find_ie_pos(assoc_ies, ELEMENT_ID_RSN) else {
             return self
                 .send_ft_reassoc_failure(index, sta, capability, aid)
                 .await;
         };
-        let rsne = wl_nl80211::ie_at(assoc_ies, rsne_pos).to_vec();
-        let Some(mdie_pos) =
-            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_MDIE)
-        else {
+        let rsne = ie_at(assoc_ies, rsne_pos).to_vec();
+        let Some(mdie_pos) = find_ie_pos(assoc_ies, ELEMENT_ID_MDIE) else {
             return self
                 .send_ft_reassoc_failure(index, sta, capability, aid)
                 .await;
         };
-        let mdie = wl_nl80211::ie_at(assoc_ies, mdie_pos).to_vec();
-        let Some(ftie_pos) =
-            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_FTIE)
-        else {
+        let mdie = ie_at(assoc_ies, mdie_pos).to_vec();
+        let Some(ftie_pos) = find_ie_pos(assoc_ies, ELEMENT_ID_FTIE) else {
             return self
                 .send_ft_reassoc_failure(index, sta, capability, aid)
                 .await;
         };
-        let ftie_elem = wl_nl80211::ie_at(assoc_ies, ftie_pos).to_vec();
-        let Some(ftie) = wl_nl80211::parse_ftie(&ftie_elem[2..]) else {
+        let ftie_elem = ie_at(assoc_ies, ftie_pos).to_vec();
+        let Some(ftie) = parse_ftie(&ftie_elem[2..]) else {
             return self
                 .send_ft_reassoc_failure(index, sta, capability, aid)
                 .await;
@@ -2777,10 +2789,8 @@ impl ApDaemon {
         let mut mic_data = rsne.clone();
         mic_data.extend_from_slice(&mdie);
         mic_data.extend_from_slice(&ftie_zmic);
-        if let Some(pos) =
-            wl_nl80211::find_ie_pos(assoc_ies, wl_nl80211::ELEMENT_ID_RSN_EXT)
-        {
-            mic_data.extend_from_slice(wl_nl80211::ie_at(assoc_ies, pos));
+        if let Some(pos) = find_ie_pos(assoc_ies, ELEMENT_ID_RSN_EXT) {
+            mic_data.extend_from_slice(ie_at(assoc_ies, pos));
         }
         let ptk = derive_ft_ptk(
             &session.pmk_r1,
@@ -2856,7 +2866,7 @@ impl ApDaemon {
         if let Some(oci) = auth.oci.filter(|_| auth.ocv) {
             key_subelems.push({
                 let mut sub = vec![5, 3];
-                sub.extend_from_slice(&oci.to_bytes());
+                sub.extend_from_slice(&oci_bytes(oci));
                 sub
             });
         }
@@ -2865,7 +2875,7 @@ impl ApDaemon {
             Some(session.pmk_r1.name),
         )
         .unwrap_or_default();
-        let resp_mdie = wl_nl80211::mdie(session.mdid, 1);
+        let resp_mdie = build_mdie(session.mdid, 1);
         let mut resp_ftie = ftie_element(
             &[0u8; 16],
             &session.anonce,
@@ -4044,8 +4054,8 @@ impl ApDaemon {
 }
 /// First PMKID from the RSNE of an association request, if any.
 fn assoc_pmkid(assoc_ies: &[u8]) -> Option<[u8; 16]> {
-    let rsne = wl_nl80211::find_ie(assoc_ies, wl_nl80211::ELEMENT_ID_RSN)?;
-    wl_nl80211::rsne_first_pmkid(rsne)
+    let rsne = find_ie(assoc_ies, ELEMENT_ID_RSN)?;
+    rsne_first_pmkid(rsne)
 }
 
 /// Interface index of an `NL80211_CMD_FRAME` event, so broadcast probe
@@ -4234,7 +4244,7 @@ fn ftie_element(
     for subelem in key_subelems {
         body.extend_from_slice(subelem);
     }
-    ies::ie(wl_nl80211::ELEMENT_ID_FTIE, &body)
+    ies::ie(ELEMENT_ID_FTIE, &body)
 }
 
 fn extra_ies_append(out: &mut Vec<u8>, mdie: &[u8], ftie: &[u8]) {
@@ -4542,13 +4552,10 @@ async fn create_interface_without_mac(
     wiphy: u32,
     name: &str,
 ) -> Result<(), WifiError> {
-    use wl_nl80211::{Nl80211InterfaceType, Nl80211NewInterface};
-    let attrs = Nl80211NewInterface::new(
-        wiphy,
-        Nl80211InterfaceType::Ap,
-        name.to_string(),
-    )
-    .build();
+    use wl_nl80211::{Nl80211Iftype, Nl80211NewInterface};
+    let attrs =
+        Nl80211NewInterface::new(wiphy, Nl80211Iftype::Ap, name.to_string())
+            .build();
     nl::drain(handle.interface().add(attrs).execute().await).await
 }
 
@@ -4561,7 +4568,7 @@ async fn set_interface_type_ap(
             .interface()
             .set(vec![
                 Nl80211Attr::IfIndex(if_index),
-                Nl80211Attr::IfType(wl_nl80211::Nl80211InterfaceType::Ap),
+                Nl80211Attr::Iftype(wl_nl80211::Nl80211Iftype::Ap),
             ])
             .execute()
             .await,
@@ -4733,12 +4740,12 @@ fn start_ap_security_attrs(security: &SecurityConfig) -> Vec<Nl80211Attr> {
         Nl80211Attr::ControlPortEthertype(
             netlink_packet_core::EthernetProtocol::Pae,
         ),
-        Nl80211Attr::WpaVersions(Nl80211WpaVersions::WPA2),
+        Nl80211Attr::WpaVersions(Nl80211WpaVersions::Wpa2),
         Nl80211Attr::AkmSuites(vec![akm_suite(security.mode)]),
-        Nl80211Attr::CiphersPairwise(vec![cipher_suite(
+        Nl80211Attr::CipherSuitesPairwise(vec![cipher_suite(
             security.pairwise_cipher,
         )]),
-        Nl80211Attr::CipherGroup(cipher_suite(security.group_cipher)),
+        Nl80211Attr::CipherSuiteGroup(cipher_suite(security.group_cipher)),
     ]
 }
 
@@ -4858,10 +4865,10 @@ fn station_phy_capabilities(
     assoc_ies: &[u8],
 ) -> nl::StationPhyCapabilities {
     nl::StationPhyCapabilities {
-        ht: wl_nl80211::find_ie(assoc_ies, phy::EID_HT_CAPABILITY)
+        ht: find_ie(assoc_ies, phy::EID_HT_CAPABILITY)
             .filter(|capability| capability.len() >= 26)
             .map(<[u8]>::to_vec),
-        vht: wl_nl80211::find_ie(assoc_ies, phy::EID_VHT_CAPABILITY)
+        vht: find_ie(assoc_ies, phy::EID_VHT_CAPABILITY)
             .filter(|capability| capability.len() >= 12)
             .map(<[u8]>::to_vec),
         he: find_extension_ie(assoc_ies, phy::EXT_ID_HE_CAPABILITY)
@@ -4910,9 +4917,9 @@ fn station_inactive_time(message: &Nl80211Message) -> Option<([u8; 6], u32)> {
     let mac = station_mac(message)?;
     let inactive_ms =
         message.attributes.iter().find_map(|attr| match attr {
-            Nl80211Attr::StationInfo(info) => {
+            Nl80211Attr::StaInfo(info) => {
                 info.iter().find_map(|info| match info {
-                    Nl80211StationInfo::InactiveTime(ms) => Some(*ms),
+                    Nl80211StaInfo::InactiveTime(ms) => Some(*ms),
                     _ => None,
                 })
             }

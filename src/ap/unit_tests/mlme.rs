@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use shuli_core::wifi_wire::{Ieee80211FtIe, mdie, parse_ftie};
+
 use super::*;
 
 fn assoc_frame(
@@ -167,7 +169,7 @@ fn sae_commit_checks_pwe_and_group() {
     assert!(sae_group_allowed(&[19], 19));
 }
 
-fn ftie(r0kh_id: &[u8], r1kh_id: [u8; 6]) -> wl_nl80211::Ieee80211FtIe {
+fn ftie(r0kh_id: &[u8], r1kh_id: [u8; 6]) -> Ieee80211FtIe {
     let mut body = vec![0u8; 82];
     body.push(1);
     body.push(6);
@@ -175,7 +177,7 @@ fn ftie(r0kh_id: &[u8], r1kh_id: [u8; 6]) -> wl_nl80211::Ieee80211FtIe {
     body.push(3);
     body.push(r0kh_id.len() as u8);
     body.extend_from_slice(r0kh_id);
-    wl_nl80211::parse_ftie(&body).expect("parse FTIE")
+    parse_ftie(&body).expect("parse FTIE")
 }
 
 #[test]
@@ -193,7 +195,7 @@ fn ft_key_holders_must_match_the_current_ap() {
 
 #[test]
 fn ft_mdie_and_inactivity_boundaries_are_checked() {
-    let mdie = wl_nl80211::mdie([0x11, 0x22], 1);
+    let mdie = mdie([0x11, 0x22], 1);
     assert!(ft_mdie_matches(&mdie, [0x11, 0x22]));
     assert!(!ft_mdie_matches(&mdie, [0x11, 0x23]));
     assert!(!ft_mdie_matches(&[0, 0], [0x11, 0x22]));

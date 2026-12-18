@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use netlink_packet_core::NetlinkPayload;
+use netlink_packet_core::{Emitable, NetlinkPayload};
 #[cfg(feature = "enterprise")]
 use shuli_core::eapol::EapolEapFrame;
+use shuli_core::wifi_wire::{
+    EapolKeyFrameExt, ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher,
+    ft_sae_ie_cipher, owe_ie_cipher, rsne_set_ext_key_id, rsne_set_ocvc,
+    sae_ext_key_ie_cipher, sae_ie_cipher, wpa2_ent_ie_cipher,
+    wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher, wpa2_psk_sha256_ie_cipher,
+};
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211AkmSuite, Ieee80211AuthFrame,
     Ieee80211EapolFrame, Ieee80211Frame, Nl80211Attr, Nl80211Command,
-    Nl80211Message, Nl80211UseMfp, Nl80211WowlanWakeup, ft_psk_ie_cipher,
-    ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
-    rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_cipher, sae_ie_cipher,
-    wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher,
-    wpa2_psk_sha256_ie_cipher,
+    Nl80211Message, Nl80211UseMfp, Nl80211WowlanTrigger,
 };
 
 use super::{
@@ -566,7 +568,7 @@ impl WifiIface {
             Nl80211Event::Frame(Ieee80211Frame::Other(frame)) => {
                 log::debug!(
                     "unhandled management frame: {} bytes",
-                    frame.raw.len()
+                    frame.body().len() + 24
                 );
             }
 
@@ -591,12 +593,16 @@ impl WifiIface {
                 if self.roam.ft_roam.is_some() {
                     // FT roam: the target AP's FT Authentication response
                     // (transaction 2).
-                    let auth_bytes =
-                        frame.as_ref().map(Ieee80211AuthFrame::to_bytes);
-                    self.handle_ft_auth_response(
-                        auth_bytes.as_deref().unwrap_or(&[]),
-                    )
-                    .await;
+                    let mut auth_bytes = Vec::new();
+                    if let Some(frame) = frame.as_ref()
+                        && let Err(e) = frame.emit(&mut auth_bytes)
+                    {
+                        log::warn!(
+                            "failed to encode FT authentication frame: {e}"
+                        );
+                        return;
+                    }
+                    self.handle_ft_auth_response(&auth_bytes).await;
                 } else if self.link.pmksa_in_use.is_some() {
                     // PMKSA caching: the open-system authentication
                     // already succeeded; associate with the cached PMKID in
@@ -1029,7 +1035,14 @@ impl WifiIface {
                     );
                 }
                 Ieee80211EapolFrame::Key(key) => {
-                    self.handle_control_port_frame(&key.raw).await;
+                    let mut pdu = Vec::new();
+                    match key.emit(&mut pdu) {
+                        Ok(()) => self.handle_control_port_frame(&pdu).await,
+                        Err(e) => log::warn!(
+                            "failed to encode EAPOL-Key control port frame: \
+                             {e}"
+                        ),
+                    }
                 }
                 _ => {
                     log::debug!("unparseable control port frame");
@@ -1467,7 +1480,7 @@ impl WifiIface {
     /// the next suspend is covered.
     pub(crate) async fn handle_wowlan_wakeup(
         &mut self,
-        reasons: Vec<Nl80211WowlanWakeup>,
+        reasons: Vec<Nl80211WowlanTrigger>,
     ) {
         if reasons.is_empty() {
             log::debug!("WoWLAN wake event without reasons");
@@ -1530,10 +1543,10 @@ impl WifiIface {
         // parallel exchange would otherwise corrupt ours - e.g. the
         // peer's confirm fails its own send-confirm check and the
         // handshake aborts. wpa_supplicant filters the same way.
-        if sae.bssid != self.link.bss_info.bssid {
+        if sae.header.bssid != self.link.bss_info.bssid {
             log::debug!(
                 "ignoring auth frame from {:02x?} (expecting {:02x?})",
-                sae.sa,
+                sae.header.sa,
                 self.link.bss_info.bssid
             );
             return;

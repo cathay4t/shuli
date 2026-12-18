@@ -8,14 +8,17 @@
 use std::collections::{HashMap, HashSet};
 
 use futures_util::{StreamExt, future::BoxFuture};
+use netlink_packet_core::Parseable;
 use serde::{Deserialize, Serialize};
-use wl_nl80211::{
-    ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT, Ieee80211AkmSuite,
-    Ieee80211CipherSuite, Ieee80211ElementBuffer, Ieee80211ElementRsn,
-    Ieee80211RsnCapabilities, Nl80211BssInfo, Nl80211Event,
+use shuli_core::wifi_wire::{
+    ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
     ap_rsne_supports_ext_key_id, ap_rsne_supports_ocv,
     ap_rsnxe_supports_sae_h2e, ap_supports_btm, ap_supports_rm_neighbor_report,
-    ie_at, parse_group_mgmt_cipher, parse_mdie,
+    ie_at, parse_group_mgmt_cipher, parse_mdie, split_element,
+};
+use wl_nl80211::{
+    Ieee80211AkmSuite, Ieee80211CipherSuite, Ieee80211ElementRsn,
+    Ieee80211RsnCapabilities, Nl80211BssInfo, Nl80211Event,
 };
 
 use crate::{
@@ -1202,7 +1205,7 @@ pub(crate) fn detect_security_with_privacy(
     let mut pos = 0;
     // An element that is not complete - trailing bytes that are too
     // short for their Length field - ends the parse.
-    while let Ok((header, body)) = Ieee80211ElementBuffer::split(&ies[pos..]) {
+    while let Some((header, body)) = split_element(&ies[pos..]) {
         match header.element_id {
             ELEMENT_ID_RSN if rsne.is_empty() => {
                 rsne = ie_at(ies, pos).to_vec();

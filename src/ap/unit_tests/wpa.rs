@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_core::wifi_crypto::handshake4::aes_key_unwrap;
-use wl_nl80211::parse_key_data_kdes;
+use netlink_packet_core::{Emitable, Parseable};
+use shuli_core::{
+    wifi_crypto::handshake4::aes_key_unwrap,
+    wifi_wire::{EapolKeyFrameExt, mdie, parse_key_data_kdes, parse_oci_kde},
+};
 
 use super::*;
 use crate::config::{BssConfig, SecurityConfig};
+
+fn frame_pdu(frame: &Ieee80211EapolKeyFrame) -> Vec<u8> {
+    let mut pdu = Vec::new();
+    frame.emit(&mut pdu).expect("emit EAPOL-Key frame");
+    pdu
+}
 
 fn setup() -> (PskAuth, Vec<u8>) {
     let mut bss = BssConfig::new("Test-GTK-Rekey");
@@ -30,7 +39,7 @@ fn setup() -> (PskAuth, Vec<u8>) {
 #[test]
 fn ft_key_data_includes_the_mobility_domain() {
     let (mut auth, _) = setup();
-    auth.ft_mdie = wl_nl80211::mdie([0xa1, 0xb2], 1);
+    auth.ft_mdie = mdie([0xa1, 0xb2], 1);
     auth.ft_ftie = vec![0x37, 0x02, 0xaa, 0xbb];
     let key_data = build_key_data(&auth, false);
     assert!(
@@ -275,16 +284,17 @@ fn key_frame_parser_rejects_bad_eapol_framing() {
         state.replay,
         auth.desc_version,
     );
-    assert!(parse_key_frame(&frame.raw).is_some());
+    let raw = frame_pdu(&frame);
+    assert!(parse_key_frame(&raw).is_some());
 
-    let mut truncated = frame.raw.clone();
+    let mut truncated = raw.clone();
     truncated.pop();
     assert!(parse_key_frame(&truncated).is_none());
 
     let eap = shuli_core::eapol::EapolEapFrame::build(&[2, 1, 0, 5, 1]);
     assert!(parse_key_frame(&eap).is_none());
 
-    let mut bad_version = frame.raw.clone();
+    let mut bad_version = raw.clone();
     bad_version[0] = 9;
     assert!(parse_key_frame(&bad_version).is_none());
 }
@@ -511,7 +521,7 @@ fn ocv_adds_an_oci_kde_and_rejects_message_2_without_one() {
     let (mut auth, _) = setup();
     auth.configure_peer(true, true, 2412);
     let key_data = build_key_data(&auth, true);
-    let oci = wl_nl80211::parse_oci_kde(&key_data).expect("OCI KDE");
+    let oci = parse_oci_kde(&key_data).expect("OCI KDE");
     assert_eq!(oci.channel, 1);
 
     let (mut state, bssid, sta) = handshake(&auth);
@@ -638,7 +648,7 @@ fn group_rekey_delivers_bigtk_and_oci_and_rejects_missing_oci() {
     let plain = aes_key_unwrap(&kek, &frame.key_data).unwrap();
     let kdes = parse_key_data_kdes(&plain);
     assert_eq!(kdes.bigtk.expect("BIGTK").key, auth.group.bigtk);
-    assert_eq!(wl_nl80211::parse_oci_kde(&plain).expect("OCI").channel, 1);
+    assert_eq!(parse_oci_kde(&plain).expect("OCI").channel, 1);
     assert!(
         build_group_msg1(&auth, &[0u8; 16], 3)
             .unwrap_err()

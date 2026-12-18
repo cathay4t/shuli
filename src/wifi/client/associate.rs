@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use wl_nl80211::{
-    Nl80211Pmksa, Nl80211UseMfp, rsne_set_ext_key_id, rsne_set_ocvc,
-};
+use shuli_core::wifi_wire::{rsne_set_ext_key_id, rsne_set_ocvc};
+use wl_nl80211::{Ieee80211Pmkid, Nl80211Pmksa, Nl80211UseMfp};
 
 use super::{
     FastReconnect, MicAlg, PmksaEntry, WifiIface, WifiState, kdf,
@@ -333,7 +332,7 @@ impl WifiIface {
     /// (`NL80211_CMD_DEL_PMKSA`), best effort.
     pub(crate) async fn driver_del_pmksa(&mut self, entry: &PmksaEntry) {
         let attrs = Nl80211Pmksa::new(self.core.nl.if_index)
-            .pmkid(entry.pmkid.to_vec())
+            .pmkid(Ieee80211Pmkid(entry.pmkid))
             .mac(entry.bssid)
             .build();
         if let Err(e) = self.core.nl.del_pmksa(attrs).await {

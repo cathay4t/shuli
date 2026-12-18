@@ -2,6 +2,11 @@
 
 //! Pure AP MLME parsing and admission decisions.
 
+use netlink_packet_core::Parseable;
+use shuli_core::wifi_wire::{
+    ELEMENT_ID_RSN, Ieee80211FtIe, find_ie_pos, ie_at, parse_mdie,
+};
+
 use crate::{config::SaePwe, nl::StationPhyCapabilities};
 
 /// Fixed fields of an authentication frame.
@@ -179,8 +184,8 @@ pub(crate) struct PeerSecurity {
 /// Parse the station's RSNE from an association request. Returns `None`
 /// for an open association without an RSNE or a malformed element.
 pub(crate) fn peer_security(ies: &[u8]) -> Option<PeerSecurity> {
-    let pos = wl_nl80211::find_ie_pos(ies, wl_nl80211::ELEMENT_ID_RSN)?;
-    let element = wl_nl80211::ie_at(ies, pos);
+    let pos = find_ie_pos(ies, ELEMENT_ID_RSN)?;
+    let element = ie_at(ies, pos);
     if element.len() < 2 {
         return None;
     }
@@ -199,7 +204,7 @@ pub(crate) fn peer_security(ies: &[u8]) -> Option<PeerSecurity> {
 
 /// Validate the key holders named by an FT reassociation request.
 pub(crate) fn ft_key_holders_match(
-    ftie: &wl_nl80211::Ieee80211FtIe,
+    ftie: &Ieee80211FtIe,
     bssid: [u8; 6],
     r0kh_id: &[u8],
 ) -> bool {
@@ -212,8 +217,7 @@ pub(crate) fn ft_key_holders_match(
 
 pub(crate) fn ft_mdie_matches(mdie: &[u8], expected: [u8; 2]) -> bool {
     mdie.len() >= 3
-        && wl_nl80211::parse_mdie(&mdie[2..])
-            .is_some_and(|(mdid, _)| mdid == expected)
+        && parse_mdie(&mdie[2..]).is_some_and(|(mdid, _)| mdid == expected)
 }
 
 pub(crate) fn inactivity_expired(inactive_ms: u32, timeout_secs: u16) -> bool {

@@ -20,7 +20,10 @@ use netlink_packet_core::{
     NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST,
     NetlinkMessage, NetlinkPayload,
 };
-use netlink_packet_xfrm::{IPPROTO_ESP, XfrmMessage};
+use netlink_packet_xfrm::{
+    XfrmAddressFamily, XfrmMessage, XfrmPolicyModifyMessage, XfrmSelector,
+    XfrmStateModifyMessage, XfrmStateProtocol,
+};
 use netlink_proto::{ConnectionHandle, sys::SocketAddr};
 use tokio::task::JoinHandle;
 
@@ -77,12 +80,8 @@ pub struct InstallSpec {
 }
 
 impl InstallSpec {
-    fn direction_addr(&self) -> u16 {
-        if self.local_address.is_ipv4() {
-            netlink_packet_xfrm::AF_INET
-        } else {
-            netlink_packet_xfrm::AF_INET6
-        }
+    fn direction_family(&self) -> XfrmAddressFamily {
+        XfrmAddressFamily::from(self.local_address)
     }
 }
 
@@ -106,7 +105,7 @@ struct SaRecord {
     destination: IpAddr,
     spi: u32,
     proto: u8,
-    family: u16,
+    family: XfrmAddressFamily,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,11 +113,11 @@ struct PolicyRecord {
     /// Manager-local ownership token, not a kernel policy index.
     id: u64,
     direction: u8,
-    selector: netlink_packet_xfrm::Selector,
+    selector: XfrmSelector,
     if_id: u32,
     mark: Option<u32>,
     mark_mask: u32,
-    message: netlink_packet_xfrm::policy::ModifyMessage,
+    message: XfrmPolicyModifyMessage,
 }
 
 impl PolicyRecord {
@@ -160,7 +159,7 @@ impl XfrmManager {
     pub async fn new() -> Result<Self, IpsecError> {
         let (conn, handle, _messages) = netlink_proto::new_connection::<
             XfrmMessage,
-        >(libc::NETLINK_XFRM as isize)
+        >(libc::NETLINK_XFRM)
         .map_err(|e| IpsecError::new(IpsecErrorKind::Netlink, e.to_string()))?;
         let conn_task = tokio::spawn(conn);
 
@@ -294,15 +293,15 @@ impl XfrmManager {
                 source: spec.local_address,
                 destination: spec.remote_address,
                 spi: child.remote_spi,
-                proto: IPPROTO_ESP,
-                family: spec.direction_addr(),
+                proto: u8::from(XfrmStateProtocol::Esp),
+                family: spec.direction_family(),
             };
             let inbound_id = SaRecord {
                 source: spec.remote_address,
                 destination: spec.local_address,
                 spi: child.local_spi,
-                proto: IPPROTO_ESP,
-                family: spec.direction_addr(),
+                proto: u8::from(XfrmStateProtocol::Esp),
+                family: spec.direction_family(),
             };
 
             self.add_or_update_sa(outbound, &outbound_id).await?;
@@ -361,18 +360,14 @@ impl XfrmManager {
             source: installed.local_address,
             destination: installed.remote_address,
             spi: installed.remote_spi,
-            proto: IPPROTO_ESP,
-            family: if installed.local_address.is_ipv4() {
-                netlink_packet_xfrm::AF_INET
-            } else {
-                netlink_packet_xfrm::AF_INET6
-            },
+            proto: u8::from(XfrmStateProtocol::Esp),
+            family: XfrmAddressFamily::from(installed.local_address),
         };
         let inbound = SaRecord {
             source: installed.remote_address,
             destination: installed.local_address,
             spi: installed.local_spi,
-            proto: IPPROTO_ESP,
+            proto: u8::from(XfrmStateProtocol::Esp),
             family: outbound.family,
         };
         for id in [&inbound, &outbound] {
@@ -455,11 +450,11 @@ impl XfrmManager {
 
     async fn add_or_update_sa(
         &self,
-        message: netlink_packet_xfrm::state::ModifyMessage,
+        message: XfrmStateModifyMessage,
         id: &SaRecord,
     ) -> Result<(), IpsecError> {
         let mut request =
-            NetlinkMessage::from(XfrmMessage::AddSa(message.clone()));
+            NetlinkMessage::from(XfrmMessage::NewSa(message.clone()));
         request.header.flags =
             NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
         match self.request(request).await {
@@ -489,7 +484,7 @@ impl XfrmManager {
             id.destination,
             id.spi,
             id.proto,
-            id.family,
+            u16::from(id.family),
         )
         .await?;
         self.sas.remove(id);
@@ -647,7 +642,7 @@ impl XfrmManager {
         child: &ChildSaHandle,
         spec: &InstallSpec,
         outbound: bool,
-    ) -> Result<netlink_packet_xfrm::state::ModifyMessage, IpsecError> {
+    ) -> Result<XfrmStateModifyMessage, IpsecError> {
         state::build(child, spec, outbound)
     }
 
@@ -681,12 +676,12 @@ async fn request_once(
         })?;
         match message.payload {
             NetlinkPayload::Error(error) => {
-                if let Some(code) = error.code {
+                if error.code != 0 {
                     return Err(IpsecError::new(
                         IpsecErrorKind::Netlink,
                         format!(
                             "netlink request failed: {}",
-                            std::io::Error::from_raw_os_error(code.get().abs())
+                            std::io::Error::from_raw_os_error(error.code.abs())
                         ),
                     ));
                 }

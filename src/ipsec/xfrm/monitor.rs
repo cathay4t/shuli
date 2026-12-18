@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use futures_util::StreamExt;
 use netlink_packet_core::NetlinkPayload;
-use netlink_packet_xfrm::{XfrmMessage, constants::AF_INET};
+use netlink_packet_xfrm::{XfrmAddress, XfrmAddressFamily, XfrmMessage};
 use netlink_sys::{AsyncSocket, TokioSocket};
 
 use crate::error::{IpsecError, IpsecErrorKind};
@@ -39,20 +39,16 @@ pub enum XfrmEvent {
 }
 
 pub(crate) struct XfrmMonitor {
-    messages: futures_channel::mpsc::UnboundedReceiver<(
-        netlink_packet_core::NetlinkMessage<XfrmMessage>,
-        netlink_proto::sys::SocketAddr,
-    )>,
+    messages: netlink_proto::NetlinkUnsolicitedStream<XfrmMessage>,
     _task:
         tokio::task::JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
 }
 
 impl XfrmMonitor {
     pub(crate) fn new() -> Result<Self, IpsecError> {
-        let socket =
-            TokioSocket::new(libc::NETLINK_XFRM as isize).map_err(|e| {
-                IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
-            })?;
+        let socket = TokioSocket::new(libc::NETLINK_XFRM).map_err(|e| {
+            IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
+        })?;
         socket.socket_ref().bind_auto().map_err(|e| {
             IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
         })?;
@@ -82,7 +78,10 @@ impl XfrmMonitor {
 
     pub(crate) async fn next(&mut self) -> Option<XfrmEvent> {
         loop {
-            let (message, _address) = self.messages.next().await?;
+            let item = self.messages.next().await?;
+            let Ok((message, _address)) = item else {
+                return None;
+            };
             if let NetlinkPayload::InnerMessage(message) = message.payload
                 && let Some(event) = convert(message)
             {
@@ -105,17 +104,17 @@ fn convert(message: XfrmMessage) -> Option<XfrmEvent> {
                     &acquire.selector.daddr,
                     acquire.selector.family,
                 ),
-                proto: acquire.id.proto,
+                proto: u8::from(acquire.id.protocol),
                 spi: acquire.id.spi,
             })
         }
         XfrmMessage::Expire(message) => Some(XfrmEvent::Expire {
             reqid: message.expire.state.reqid,
             spi: message.expire.state.id.spi,
-            hard: message.expire.hard != 0,
+            hard: message.expire.hard,
         }),
         XfrmMessage::PolicyExpire(message) => Some(XfrmEvent::PolicyExpire {
-            hard: message.expire.hard != 0,
+            hard: message.expire.hard,
         }),
         XfrmMessage::Report(message) => Some(XfrmEvent::Report {
             source: selector_address(
@@ -126,22 +125,19 @@ fn convert(message: XfrmMessage) -> Option<XfrmEvent> {
                 &message.report.selector.daddr,
                 message.report.selector.family,
             ),
-            proto: message.report.proto,
+            proto: u8::from(message.report.protocol),
         }),
         _ => None,
     }
 }
 
 fn selector_address(
-    address: &netlink_packet_xfrm::Address,
-    family: u16,
+    address: &XfrmAddress,
+    family: XfrmAddressFamily,
 ) -> IpAddr {
-    if family == AF_INET {
-        IpAddr::V4(Ipv4Addr::from(
-            address.addr[..4].try_into().unwrap_or([0; 4]),
-        ))
-    } else {
-        IpAddr::V6(Ipv6Addr::from(address.addr))
+    match family {
+        XfrmAddressFamily::Inet => IpAddr::V4(address.to_ipv4()),
+        _ => IpAddr::V6(address.to_ipv6()),
     }
 }
 
@@ -149,47 +145,32 @@ fn selector_address(
 mod tests {
     use std::net::Ipv4Addr;
 
+    use netlink_packet_core::DefaultMessage;
     use netlink_packet_xfrm::{
-        Address, Id, Selector, UserAcquire, UserExpire, UserPolicyExpire,
-        UserPolicyInfo, UserReport, UserSaInfo,
-        monitor::{
-            AcquireMessage, ExpireMessage, PolicyExpireMessage, ReportMessage,
-        },
+        XfrmAcquireMessage, XfrmExpireMessage, XfrmId, XfrmPolicyExpireMessage,
+        XfrmReportMessage, XfrmSelector, XfrmStateProtocol, XfrmUserAcquire,
+        XfrmUserExpire, XfrmUserPolicyExpire, XfrmUserPolicyInfo,
+        XfrmUserReport, XfrmUserSaInfo,
     };
 
     use super::*;
-
-    fn address(last: u8) -> Address {
-        Address::from_ip(&IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)))
-    }
 
     fn ip(last: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
     }
 
-    fn selector() -> Selector {
-        Selector {
-            family: AF_INET,
-            saddr: address(1),
-            daddr: address(2),
-            ..Selector::default()
-        }
+    fn selector() -> XfrmSelector {
+        XfrmSelector::default()
+            .with_source_prefix(ip(1), 32)
+            .with_destination_prefix(ip(2), 32)
     }
 
     #[test]
     fn converts_acquire_events() {
-        let message = XfrmMessage::Acquire(AcquireMessage {
-            acquire: UserAcquire {
-                id: Id {
-                    spi: 0x1122_3344,
-                    proto: 50,
-                    ..Id::default()
-                },
-                selector: selector(),
-                ..UserAcquire::default()
-            },
-            nlas: Vec::new(),
-        });
+        let mut acquire = XfrmUserAcquire::default();
+        acquire.id = XfrmId::new(ip(2), 0x1122_3344, XfrmStateProtocol::Esp);
+        acquire.selector = selector();
+        let message = XfrmMessage::Acquire(XfrmAcquireMessage::new(acquire));
         assert_eq!(
             convert(message),
             Some(XfrmEvent::Acquire {
@@ -203,17 +184,12 @@ mod tests {
 
     #[test]
     fn converts_expire_events() {
-        let state = UserSaInfo {
-            reqid: 7,
-            id: Id {
-                spi: 0x5566_7788,
-                ..Id::default()
-            },
-            ..UserSaInfo::default()
-        };
-        let message = XfrmMessage::Expire(ExpireMessage {
-            expire: UserExpire { state, hard: 1 },
-        });
+        let mut state = XfrmUserSaInfo::default();
+        state.reqid = 7;
+        state.id.spi = 0x5566_7788;
+        let message = XfrmMessage::Expire(XfrmExpireMessage::new(
+            XfrmUserExpire::new(state, true),
+        ));
         assert_eq!(
             convert(message),
             Some(XfrmEvent::Expire {
@@ -226,13 +202,9 @@ mod tests {
 
     #[test]
     fn converts_policy_expire_events() {
-        let message = XfrmMessage::PolicyExpire(PolicyExpireMessage {
-            expire: UserPolicyExpire {
-                pol: UserPolicyInfo::default(),
-                hard: 0,
-            },
-            nlas: Vec::new(),
-        });
+        let message = XfrmMessage::PolicyExpire(XfrmPolicyExpireMessage::new(
+            XfrmUserPolicyExpire::new(XfrmUserPolicyInfo::default(), false),
+        ));
         assert_eq!(
             convert(message),
             Some(XfrmEvent::PolicyExpire { hard: false })
@@ -241,13 +213,9 @@ mod tests {
 
     #[test]
     fn converts_report_events_and_ignores_other_messages() {
-        let message = XfrmMessage::Report(ReportMessage {
-            report: UserReport {
-                proto: 50,
-                selector: selector(),
-            },
-            nlas: Vec::new(),
-        });
+        let message = XfrmMessage::Report(XfrmReportMessage::new(
+            XfrmUserReport::new(XfrmStateProtocol::Esp, selector()),
+        ));
         assert_eq!(
             convert(message),
             Some(XfrmEvent::Report {
@@ -256,6 +224,9 @@ mod tests {
                 proto: 50,
             })
         );
-        assert_eq!(convert(XfrmMessage::Other((99, Vec::new()))), None);
+        assert_eq!(
+            convert(XfrmMessage::Other(DefaultMessage::new(99, Vec::new()))),
+            None
+        );
     }
 }

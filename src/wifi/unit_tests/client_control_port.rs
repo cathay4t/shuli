@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use shuli_core::wifi_wire::EapolKeyFrameExt;
 use wl_nl80211::Ieee80211EapolKeyFrame;
 
 use super::*;

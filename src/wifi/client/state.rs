@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use wl_nl80211::Nl80211WowlanTriggersSupport;
+use wl_nl80211::Nl80211WowlanTriggerSupport;
 
 #[cfg(feature = "enterprise")]
 use super::EapPeer;
@@ -324,7 +324,7 @@ pub(crate) struct WiphyCaps {
     /// `GtkRekeyFailure`), as reported by
     /// `NL80211_ATTR_WOWLAN_TRIGGERS_SUPPORTED`. Empty when the driver
     /// has no WoWLAN support.
-    pub(crate) wowlan_supported_triggers: Vec<Nl80211WowlanTriggersSupport>,
+    pub(crate) wowlan_supported_triggers: Vec<Nl80211WowlanTriggerSupport>,
 }
 
 /// Host scan and hardware scheduled-scan (PNO) state, including the
@@ -475,7 +475,7 @@ pub(crate) struct FourWayCompletion {
     /// happened before `msg4_sent`.
     pub(crate) msg4: Vec<u8>,
     /// Message 3 KDEs (GTK, IGTK, BIGTK) that still need installing.
-    pub(crate) kdes: wl_nl80211::Ieee80211KeyDataKdes,
+    pub(crate) kdes: shuli_core::wifi_wire::Ieee80211KeyDataKdes,
     /// GTK receive sequence counter from Message 3.
     pub(crate) key_rsc: Vec<u8>,
     /// Extended Key ID selected by the AP, when negotiated.

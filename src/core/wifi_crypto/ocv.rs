@@ -12,9 +12,10 @@
 //! The OCI codec itself lives in `wl_nl80211`; this module keeps only
 //! the policy check on top of it.
 
-use wl_nl80211::parse_oci_kde;
-
-use crate::{ErrorKind, WifiError};
+use crate::{
+    ErrorKind, WifiError,
+    wifi_wire::{oci_bytes, parse_oci_kde},
+};
 
 /// Validate an OCI KDE against the expected frequency; returns an error
 /// when OCV is enabled but the OCI is missing or mismatched.
@@ -30,7 +31,7 @@ pub fn verify_oci(key_data: &[u8], freq_mhz: u32) -> Result<(), WifiError> {
             ErrorKind::HandshakeFailed,
             format!(
                 "OCV: AP OCI {:02x?} does not match freq {freq_mhz}",
-                oci.to_bytes()
+                oci_bytes(oci)
             ),
         ));
     }

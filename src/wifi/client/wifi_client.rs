@@ -5,7 +5,6 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
 };
 
-use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 #[cfg(test)]
 use futures_util::TryStreamExt;
@@ -14,8 +13,8 @@ use netlink_packet_core::NetlinkPayload;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211Command, Nl80211Message, Nl80211StationBssParam,
-    Nl80211StationInfo,
+    Nl80211Attr, Nl80211Command, Nl80211Message, Nl80211StaBssParam,
+    Nl80211StaInfo, proto::NetlinkUnsolicitedStream,
 };
 #[cfg(test)]
 use wl_nl80211::{Nl80211Handle, Nl80211MulticastGroup};
@@ -105,6 +104,7 @@ impl WifiDriver {
                 Nl80211MulticastGroup::Mlme,
                 Nl80211MulticastGroup::Config,
             ])
+            .await
             .map_err(|e| WifiError::new(ErrorKind::Config, e.to_string()))?;
         tokio::spawn(conn);
 
@@ -425,10 +425,7 @@ impl Drop for WifiDriver {
     }
 }
 pub(crate) fn run_event_dispatcher(
-    mut event_receiver: UnboundedReceiver<(
-        Nl80211EventMsg,
-        netlink_sys::SocketAddr,
-    )>,
+    mut event_receiver: NetlinkUnsolicitedStream<genetlink::RawGenlMessage>,
     iface_tx_by_if_index: Arc<RwLock<HashMap<u32, WifiEventSender>>>,
     mut shutdown_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
 ) -> JoinHandle<()> {
@@ -438,8 +435,15 @@ pub(crate) fn run_event_dispatcher(
                 biased;
                 _ = shutdown_rx.recv() => break,
                 event = event_receiver.next() => {
-                    let Some((raw_msg, _addr)) = event else {
+                    let Some(event) = event else {
                         break;
+                    };
+                    let (raw_msg, _addr) = match event {
+                        Ok(item) => item,
+                        Err(e) => {
+                            log::warn!("nl80211 event stream error: {e}");
+                            continue;
+                        }
                     };
                     let routes = iface_tx_by_if_index
                         .read()
@@ -490,19 +494,19 @@ pub(crate) fn station_bss_parameters_from_message(
     let mut beacon_interval = None;
     let mut dtim_period = None;
     for attr in &message.attributes {
-        let Nl80211Attr::StationInfo(info) = attr else {
+        let Nl80211Attr::StaInfo(info) = attr else {
             continue;
         };
         for item in info {
-            let Nl80211StationInfo::BssParam(params) = item else {
+            let Nl80211StaInfo::BssParam(params) = item else {
                 continue;
             };
             for param in params {
                 match param {
-                    Nl80211StationBssParam::BeaconInterval(value) => {
+                    Nl80211StaBssParam::BeaconInterval(value) => {
                         beacon_interval = Some(*value);
                     }
-                    Nl80211StationBssParam::DtimPeriod(value) => {
+                    Nl80211StaBssParam::DtimPeriod(value) => {
                         dtim_period = Some(*value);
                     }
                     _ => {}

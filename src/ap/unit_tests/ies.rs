@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use netlink_packet_core::Parseable;
+use shuli_core::wifi_wire::{
+    ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN_EXT, ap_rsne_supports_ocv,
+    find_ie_pos, ie_at,
+};
+
 use super::*;
 use crate::config::SecurityConfig;
 
@@ -343,9 +349,9 @@ fn beacon_tail_uses_hostapd_element_order() {
             EID_EXT_SUPPORTED_RATES,
             EID_RSN,
             EID_RM_ENABLED_CAPAB,
-            wl_nl80211::ELEMENT_ID_MDIE,
+            ELEMENT_ID_MDIE,
             EID_EXT_CAPAB,
-            wl_nl80211::ELEMENT_ID_RSN_EXT,
+            ELEMENT_ID_RSN_EXT,
             EID_VENDOR_SPECIFIC,
         ]
     );
@@ -373,9 +379,9 @@ fn probe_response_uses_hostapd_element_order() {
             EID_EXT_SUPPORTED_RATES,
             EID_RSN,
             EID_RM_ENABLED_CAPAB,
-            wl_nl80211::ELEMENT_ID_MDIE,
+            ELEMENT_ID_MDIE,
             EID_EXT_CAPAB,
-            wl_nl80211::ELEMENT_ID_RSN_EXT,
+            ELEMENT_ID_RSN_EXT,
             EID_VENDOR_SPECIFIC,
         ]
     );
@@ -386,7 +392,7 @@ fn association_response_puts_security_between_rm_and_extensions() {
     let bss = configured_order_bss();
     let mut security_ies = rsne(&bss).expect("RSNE");
     security_ies.extend_from_slice(&ft_mdie(&bss));
-    security_ies.extend_from_slice(&ie(wl_nl80211::ELEMENT_ID_FTIE, &[0u8; 4]));
+    security_ies.extend_from_slice(&ie(ELEMENT_ID_FTIE, &[0u8; 4]));
     let response_ies =
         association_tail(&bss, &security_ies, &PhyIes::default());
     let body = assoc_resp_body(1, 1, &G_RATES, &response_ies);
@@ -397,10 +403,10 @@ fn association_response_puts_security_between_rm_and_extensions() {
             EID_EXT_SUPPORTED_RATES,
             EID_RM_ENABLED_CAPAB,
             EID_RSN,
-            wl_nl80211::ELEMENT_ID_MDIE,
-            wl_nl80211::ELEMENT_ID_FTIE,
+            ELEMENT_ID_MDIE,
+            ELEMENT_ID_FTIE,
             EID_EXT_CAPAB,
-            wl_nl80211::ELEMENT_ID_RSN_EXT,
+            ELEMENT_ID_RSN_EXT,
             EID_VENDOR_SPECIFIC,
         ]
     );
@@ -469,7 +475,7 @@ fn ocv_and_beacon_protection_are_advertised_in_rsne_and_ext_capabilities() {
         ..Default::default()
     };
     let rsne = rsne(&bss).expect("RSNE");
-    assert!(wl_nl80211::ap_rsne_supports_ocv(&rsne));
+    assert!(ap_rsne_supports_ocv(&rsne));
     let tail = beacon_tail(
         &bss,
         &[0x82],
@@ -477,9 +483,9 @@ fn ocv_and_beacon_protection_are_advertised_in_rsne_and_ext_capabilities() {
         None,
         &PhyIes::default(),
     );
-    let pos = wl_nl80211::find_ie_pos(&tail, EID_EXT_CAPAB)
+    let pos = find_ie_pos(&tail, EID_EXT_CAPAB)
         .expect("Extended Capabilities element");
-    let ext = wl_nl80211::ie_at(&tail, pos);
+    let ext = ie_at(&tail, pos);
     assert_eq!(ext[1], 11);
     assert_ne!(ext[2 + 10] & (1 << 4), 0, "beacon protection bit 84");
 }

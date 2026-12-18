@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use wl_nl80211::{
-    Ieee80211ReasonCode, Nl80211WowlanTriggersSupport, Nl80211WowlanWakeup,
+    Ieee80211ReasonCode, Nl80211WowlanTrigger, Nl80211WowlanTriggerSupport,
 };
 
 use super::{
@@ -88,18 +88,24 @@ fn transient_disconnect_reasons() {
 #[test]
 fn wowlan_desired_triggers_filtered_by_support() {
     let all = vec![
-        Nl80211WowlanTriggersSupport::Disconnect,
-        Nl80211WowlanTriggersSupport::GtkRekeyFailure,
+        Nl80211WowlanTriggerSupport::Disconnect,
+        Nl80211WowlanTriggerSupport::GtkRekeyFailure,
     ];
-    assert_eq!(desired_wowlan_triggers(&all), all);
-
-    let rekey_only = vec![Nl80211WowlanTriggersSupport::GtkRekeyFailure];
     assert_eq!(
-        desired_wowlan_triggers(&rekey_only),
-        vec![Nl80211WowlanTriggersSupport::GtkRekeyFailure]
+        desired_wowlan_triggers(&all),
+        vec![
+            Nl80211WowlanTrigger::Disconnect,
+            Nl80211WowlanTrigger::GtkRekeyFailure,
+        ]
     );
 
-    let none = vec![Nl80211WowlanTriggersSupport::MagicPkt];
+    let rekey_only = vec![Nl80211WowlanTriggerSupport::GtkRekeyFailure];
+    assert_eq!(
+        desired_wowlan_triggers(&rekey_only),
+        vec![Nl80211WowlanTrigger::GtkRekeyFailure]
+    );
+
+    let none = vec![Nl80211WowlanTriggerSupport::MagicPkt];
     assert!(desired_wowlan_triggers(&none).is_empty());
 }
 
@@ -109,16 +115,16 @@ fn wowlan_desired_triggers_filtered_by_support() {
 #[test]
 fn wowlan_wakeup_reconnect_reasons() {
     assert!(wowlan_wakeup_requires_reconnect(&[
-        Nl80211WowlanWakeup::GtkRekeyFailure
+        Nl80211WowlanTrigger::GtkRekeyFailure
     ]));
     assert!(wowlan_wakeup_requires_reconnect(&[
-        Nl80211WowlanWakeup::Disconnect
+        Nl80211WowlanTrigger::Disconnect
     ]));
     assert!(!wowlan_wakeup_requires_reconnect(&[
-        Nl80211WowlanWakeup::MagicPkt
+        Nl80211WowlanTrigger::MagicPkt
     ]));
     assert!(!wowlan_wakeup_requires_reconnect(&[
-        Nl80211WowlanWakeup::Any
+        Nl80211WowlanTrigger::Any
     ]));
     assert!(!wowlan_wakeup_requires_reconnect(&[]));
 }
@@ -242,10 +248,9 @@ fn stale_associate_and_connect_results_keep_the_old_generation() {
     fn message(
         cmd: Nl80211Command,
     ) -> netlink_packet_core::NetlinkMessage<RawGenlMessage> {
-        let genl = GenlMessage::from_payload(Nl80211Message {
-            cmd,
-            attributes: Vec::new(),
-        });
+        let mut genl =
+            GenlMessage::from_payload(Nl80211Message::new(cmd, Vec::new()));
+        genl.set_resolved_family_id(0x32);
         NetlinkMessage::new(
             netlink_packet_core::NetlinkHeader::default(),
             netlink_packet_core::NetlinkPayload::InnerMessage(

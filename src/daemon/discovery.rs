@@ -41,7 +41,7 @@ impl InterfaceDiscovery for SystemInterfaceDiscovery {
                     )
                 })?;
             tokio::spawn(conn);
-            let mut links = handle.link().get().execute();
+            let mut links = handle.link().dump().execute();
             while let Some(link) = links.try_next().await.map_err(|e| {
                 WifiError::new(ErrorKind::Nl80211, format!("link get: {e}"))
             })? {
