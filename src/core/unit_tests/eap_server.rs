@@ -8,7 +8,10 @@ use crate::{
     eap::{
         CODE_RESPONSE, EapAction, EapPacket, EapPeer, TYPE_IDENTITY, TYPE_TLS,
     },
-    eap_tls::{EapTlsMethod, cert_from_pem, client_config, key_from_pem},
+    eap_tls::{
+        EapTlsMethod, cert_from_pem, client_config, crypto_provider,
+        key_from_pem,
+    },
 };
 
 const CA_PEM: &str = include_str!("../../../testdata/certs/ca.pem");
@@ -201,11 +204,11 @@ fn test_eap_tls_server_requires_client_certificate() {
     let ca = cert_from_pem(CA_PEM).expect("CA PEM");
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca).expect("CA root");
-    let config = rustls::ClientConfig::builder_with_protocol_versions(&[
-        &rustls::version::TLS13,
-    ])
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 client config")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let mut peer = EapPeer::new("shuli-test".to_string());
     peer.set_method(Box::new(
         EapTlsMethod::new(std::sync::Arc::new(config), SERVER_NAME)

@@ -60,6 +60,18 @@ pub fn parse_tls_message(body: &[u8]) -> Result<(u8, &[u8]), WifiError> {
     Ok((flags, data))
 }
 
+/// Return the explicit rustls crypto provider used by EAP-TLS.
+///
+/// rustls deprecates the ring provider because it lacks post-quantum key
+/// exchange, but shuli deliberately uses ring rather than aws-lc-rs.
+#[expect(
+    deprecated,
+    reason = "rustls offers no non-deprecated ring-backed provider"
+)]
+pub(crate) fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Build a TLS 1.3-only client config with mutual TLS (client
 /// certificate required, as EAP-TLS deployments expect).
 pub(crate) fn client_config(
@@ -71,12 +83,12 @@ pub(crate) fn client_config(
     for cert in ca_der {
         roots.add(cert.clone()).map_err(tls_err)?;
     }
-    let config = ClientConfig::builder_with_protocol_versions(&[
-        &rustls::version::TLS13,
-    ])
-    .with_root_certificates(roots)
-    .with_client_auth_cert(cert_chain, key)
-    .map_err(tls_err)?;
+    let config = ClientConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(tls_err)?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(cert_chain, key)
+        .map_err(tls_err)?;
     Ok(Arc::new(config))
 }
 

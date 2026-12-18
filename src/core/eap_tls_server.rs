@@ -19,7 +19,7 @@ use crate::{
     eap_server::{EapServerMethod, EapServerMethodAction},
     eap_tls::{
         EAP_TLS_FLAG_L, EAP_TLS_FLAG_M, EAP_TLS_FLAG_START, build_tls_message,
-        certs_from_pem, key_from_pem, parse_tls_message,
+        certs_from_pem, crypto_provider, key_from_pem, parse_tls_message,
     },
 };
 
@@ -67,18 +67,22 @@ impl EapTlsServerConfig {
         for cert in certs_from_pem(ca_pem)? {
             roots.add(cert).map_err(tls_err)?;
         }
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-            .build()
-            .map_err(tls_err)?;
+        let provider = crypto_provider();
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .map_err(tls_err)?;
         let certs: Vec<CertificateDer<'static>> =
             certs_from_pem(server_cert_pem)?;
         let key: PrivateKeyDer<'static> = key_from_pem(private_key_pem)?;
-        let config = ServerConfig::builder_with_protocol_versions(&[
-            &rustls::version::TLS13,
-        ])
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(certs, key)
-        .map_err(tls_err)?;
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(tls_err)?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(certs, key)
+            .map_err(tls_err)?;
         Ok(Self {
             config: Arc::new(config),
             users,

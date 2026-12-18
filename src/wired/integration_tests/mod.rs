@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustls::{ServerConfig, ServerConnection};
+use rustls::{ServerConfig, ServerConnection, crypto::ring};
 use shuli_core::{
     EapConfig,
     eap::{CODE_REQUEST, CODE_SUCCESS, EapPacket, TYPE_IDENTITY, TYPE_TLS},
@@ -113,13 +113,19 @@ impl Drop for WiredVethEnv {
 }
 
 /// TLS 1.3 server config for the in-test wired authenticator.
+#[expect(
+    deprecated,
+    reason = "rustls offers no non-deprecated ring-backed provider"
+)]
 fn wired_server_config() -> ServerConfig {
     let cert =
         cert_from_pem(include_str!("../../../testdata/certs/server.pem"))
             .unwrap();
     let key = key_from_pem(include_str!("../../../testdata/certs/server.key"))
         .unwrap();
-    ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .unwrap()

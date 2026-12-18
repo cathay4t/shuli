@@ -16,7 +16,7 @@ use crate::{
     eap_tls::{
         EAP_TLS_FLAG_L, EAP_TLS_FLAG_M, EAP_TLS_FLAG_START, EapTlsConfig,
         EapTlsMethod, build_tls_message, cert_from_pem, certs_from_pem,
-        client_config, key_from_pem, parse_tls_message,
+        client_config, crypto_provider, key_from_pem, parse_tls_message,
     },
 };
 
@@ -40,12 +40,12 @@ fn client_method() -> EapTlsMethod {
 fn server_connection() -> ServerConnection {
     let cert = cert_from_pem(SERVER_PEM).expect("server PEM");
     let key = key_from_pem(SERVER_KEY_PEM).expect("server key PEM");
-    let config = ServerConfig::builder_with_protocol_versions(&[
-        &rustls::version::TLS13,
-    ])
-    .with_no_client_auth()
-    .with_single_cert(vec![cert], key)
-    .expect("server config");
+    let config = ServerConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 server config")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("server config");
     ServerConnection::new(Arc::new(config)).expect("server connection")
 }
 
@@ -233,12 +233,12 @@ fn test_eap_tls_verifies_server_certificate() {
     let roots = rustls::RootCertStore::empty();
     let cert = cert_from_pem(CLIENT_PEM).expect("client PEM");
     let key = key_from_pem(CLIENT_KEY_PEM).expect("client key PEM");
-    let config = rustls::ClientConfig::builder_with_protocol_versions(&[
-        &rustls::version::TLS13,
-    ])
-    .with_root_certificates(roots)
-    .with_client_auth_cert(vec![cert], key)
-    .expect("client config");
+    let config = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 client config")
+        .with_root_certificates(roots)
+        .with_client_auth_cert(vec![cert], key)
+        .expect("client config");
     let mut client =
         EapTlsMethod::new(Arc::new(config), SERVER_NAME).expect("method");
     let mut server = server_connection();
