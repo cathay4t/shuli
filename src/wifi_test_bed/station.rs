@@ -26,6 +26,8 @@ pub(crate) async fn run(options: StOptions) -> Result<(), String> {
         None => platform::detect_interface("station")?,
     };
     platform::reset_driver(&interface)?;
+    let phy = platform::phy_name(&interface)?;
+    let beacon_protection = platform::supports_beacon_protection_client(&phy)?;
     let interface_mac = platform::mac_address(&interface)?
         .map(|byte| format!("{byte:02x}"))
         .join(":");
@@ -39,6 +41,7 @@ pub(crate) async fn run(options: StOptions) -> Result<(), String> {
     hello.insert("version".to_string(), json!(PROTOCOL_VERSION));
     hello.insert("iface".to_string(), json!(interface));
     hello.insert("iface_mac".to_string(), json!(interface_mac));
+    hello.insert("beacon_protection".to_string(), json!(beacon_protection));
     connection
         .send(Value::Object(hello))
         .await

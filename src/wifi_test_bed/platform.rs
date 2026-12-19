@@ -78,10 +78,7 @@ pub(crate) fn phy_name(interface: &str) -> Result<String, String> {
         })
 }
 
-/// Maximum number of AP interfaces the wiphy advertises in any valid
-/// interface combination. `None` means the driver did not report a
-/// combination containing AP mode.
-pub(crate) fn max_ap_interfaces(phy: &str) -> Result<Option<usize>, String> {
+fn phy_info(phy: &str) -> Result<String, String> {
     let output = Command::new("iw")
         .args(["phy", phy, "info"])
         .stdout(Stdio::piped())
@@ -96,7 +93,43 @@ pub(crate) fn max_ap_interfaces(phy: &str) -> Result<Option<usize>, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    Ok(ap_interface_limit(&String::from_utf8_lossy(&output.stdout)))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn ext_feature_supported(info: &str, feature: &str) -> bool {
+    info.lines().any(|line| {
+        line.trim()
+            .strip_prefix("* [ ")
+            .and_then(|rest| rest.split_once(" ]"))
+            .is_some_and(|(name, _)| name == feature)
+    })
+}
+
+/// Whether the wiphy advertises a named nl80211 extended feature.
+pub(crate) fn supports_ext_feature(
+    phy: &str,
+    feature: &str,
+) -> Result<bool, String> {
+    Ok(ext_feature_supported(&phy_info(phy)?, feature))
+}
+
+/// Whether the wiphy can act as an AP with beacon protection.
+pub(crate) fn supports_beacon_protection(phy: &str) -> Result<bool, String> {
+    supports_ext_feature(phy, "BEACON_PROTECTION")
+}
+
+/// Whether the wiphy can act as a station with beacon protection.
+pub(crate) fn supports_beacon_protection_client(
+    phy: &str,
+) -> Result<bool, String> {
+    supports_ext_feature(phy, "BEACON_PROTECTION_CLIENT")
+}
+
+/// Maximum number of AP interfaces the wiphy advertises in any valid
+/// interface combination. `None` means the driver did not report a
+/// combination containing AP mode.
+pub(crate) fn max_ap_interfaces(phy: &str) -> Result<Option<usize>, String> {
+    Ok(ap_interface_limit(&phy_info(phy)?))
 }
 
 fn ap_interface_limit(info: &str) -> Option<usize> {
@@ -285,7 +318,7 @@ fn run_optional(program: &str, args: &[&str]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ap_interface_limit;
+    use super::{ap_interface_limit, ext_feature_supported};
 
     #[test]
     fn ap_interface_limit_uses_the_largest_advertised_combination() {
@@ -298,6 +331,19 @@ mod tests {
 	HT Capability overrides:
         "#;
         assert_eq!(ap_interface_limit(info), Some(2));
+    }
+
+    #[test]
+    fn extended_features_are_matched_by_exact_name() {
+        let info = r#"
+	Supported extended features:
+		* [ CONTROL_PORT_OVER_NL80211 ]: control port over nl80211
+		* [ BEACON_PROTECTION ]: beacon protection
+		* [ BEACON_PROTECTION_CLIENT ]: beacon protection client
+        "#;
+        assert!(ext_feature_supported(info, "BEACON_PROTECTION"));
+        assert!(ext_feature_supported(info, "BEACON_PROTECTION_CLIENT"));
+        assert!(!ext_feature_supported(info, "BEACON_PROTECTION_NONE"));
     }
 
     #[test]

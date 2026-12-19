@@ -48,6 +48,7 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     let phy = platform::phy_name(&interface)?;
     let primary_bssid = platform::mac_address(&interface)?;
     let ap_interface_limit = platform::max_ap_interfaces(&phy)?;
+    let beacon_protection = platform::supports_beacon_protection(&phy)?;
     let all_cases = cases::selected(&options.cases)?;
     let eap = cases::eap_paths(&repo);
     std::fs::write(
@@ -95,6 +96,8 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
         protocol::field_str(&hello, "iface").unwrap_or("unknown");
     let station_mac =
         protocol::field_str(&hello, "iface_mac").and_then(cases::parse_mac);
+    let station_beacon_protection =
+        protocol::field_bool(&hello, "beacon_protection");
     println!(
         "station connected: peer={} iface={station_interface}",
         connection.peer()
@@ -113,6 +116,27 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
 
     let mut results = Vec::new();
     for case in all_cases {
+        if case.bsses.iter().any(|bss| bss.security.beacon_prot)
+            && (!beacon_protection || !station_beacon_protection)
+        {
+            println!("\n[{}] {}", case.name, case.description);
+            let detail = if !beacon_protection {
+                format!("phy {phy} does not support beacon protection")
+            } else {
+                format!(
+                    "station {station_interface} does not support beacon \
+                     protection"
+                )
+            };
+            println!("  SKIP {detail}");
+            results.push(json!({
+                "case": case.name,
+                "result": "skip",
+                "seconds": 0.0,
+                "detail": detail,
+            }));
+            continue;
+        }
         if let Some(limit) = ap_interface_limit
             && case.bsses.len() > limit
         {

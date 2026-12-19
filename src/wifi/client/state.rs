@@ -486,6 +486,10 @@ pub(crate) struct FourWayCompletion {
     pub(crate) ptk_rx_done: bool,
     /// Message 4 transmitted.
     pub(crate) msg4_sent: bool,
+    /// The kernel confirmed that Message 4 was transmitted and ACKed.
+    /// A rekey must not install the new PTK before this is true: the
+    /// driver may still select the TX key when the frame is dequeued.
+    pub(crate) msg4_tx_done: bool,
     /// PTK installed/activated.
     pub(crate) ptk_done: bool,
     /// GTK installed.

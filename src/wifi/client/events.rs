@@ -17,7 +17,7 @@ use wl_nl80211::{
 
 use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
-    AuthMethod, ErrorKind, FastReconnect, FourWayCompletion,
+    AuthMethod, ControlPortMode, ErrorKind, FastReconnect, FourWayCompletion,
     Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MicAlg, MlmeMode,
     Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
     Nl80211RekeyOffload, OweAuth, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX,
@@ -208,6 +208,32 @@ fn is_ptk_rekey(fourway: Option<&FourWayState>) -> bool {
     fourway.is_some_and(|fw| fw.ptk_is_installed())
 }
 
+/// Decode a `NL80211_CMD_CONTROL_PORT_FRAME_TX_STATUS` event.
+fn control_port_tx_status(
+    message: &Nl80211Message,
+) -> Option<(bool, Option<&[u8]>)> {
+    if message.cmd != Nl80211Command::ControlPortFrameTxStatus {
+        return None;
+    }
+    let acked = message
+        .attributes
+        .iter()
+        .any(|attr| matches!(attr, Nl80211Attr::Ack));
+    let frame = message.attributes.iter().find_map(|attr| match attr {
+        Nl80211Attr::Frame(frame) => Some(frame.as_slice()),
+        _ => None,
+    });
+    Some((acked, frame))
+}
+
+/// Whether a TX-status event belongs to the pending Message 4.
+fn msg4_tx_status_matches(message: &Nl80211Message, msg4: &[u8]) -> bool {
+    matches!(
+        control_port_tx_status(message),
+        Some((true, Some(frame))) if frame.ends_with(msg4)
+    )
+}
+
 /// Whether handling `event` is authentication progress and should re-arm
 /// the authentication timeout.
 ///
@@ -223,6 +249,10 @@ fn is_authentication_progress(event: &Nl80211Event) -> bool {
             | Nl80211Event::Frame(Ieee80211Frame::Auth(_))
             | Nl80211Event::ControlPortFrame(_)
             | Nl80211Event::PortAuthorized
+    ) || matches!(
+        event,
+        Nl80211Event::Unknown(message)
+            if message.cmd == Nl80211Command::ControlPortFrameTxStatus
     )
 }
 
@@ -1146,6 +1176,10 @@ impl WifiIface {
             }
             Nl80211Event::Unknown(message) => {
                 let cmd = message.cmd;
+                if cmd == Nl80211Command::ControlPortFrameTxStatus {
+                    self.handle_control_port_tx_status(&message).await;
+                    return;
+                }
                 if cmd == Nl80211Command::SchedScanStopped
                     && self.scan.sched_scan_stop_pending
                 {
@@ -1859,6 +1893,22 @@ impl WifiIface {
             self.link.pending_fourway = Some(pending.clone());
         }
 
+        // The PTK must not be replaced while Message 4 is still queued:
+        // mac80211 selects the TX key when the frame is dequeued, so a
+        // new key installed first would encrypt Message 4 with the new
+        // PTK while the AP still has the old one. Wait for the kernel's
+        // TX-status event before installing the rekey PTK.
+        if pending.ptk_rekey
+            && self.caps.control_port == ControlPortMode::Nl80211
+            && !pending.msg4_tx_done
+        {
+            self.link.pending_fourway = Some(pending);
+            log::debug!(
+                "waiting for Message 4 TX status before installing rekey PTK"
+            );
+            return;
+        }
+
         if !pending.ptk_done {
             if let Some(tk) = self.link.fourway.as_ref().and_then(|fw| fw.tk())
             {
@@ -2026,6 +2076,28 @@ impl WifiIface {
         self.arm_wowlan_if_enabled().await;
     }
 
+    /// Finish a rekey only after the kernel reports that Message 4 was
+    /// transmitted and ACKed.
+    async fn handle_control_port_tx_status(
+        &mut self,
+        message: &Nl80211Message,
+    ) {
+        let Some(mut pending) = self.link.pending_fourway.take() else {
+            return;
+        };
+        if !pending.msg4_sent
+            || pending.msg4_tx_done
+            || !msg4_tx_status_matches(message, &pending.msg4)
+        {
+            self.link.pending_fourway = Some(pending);
+            return;
+        }
+        pending.msg4_tx_done = true;
+        log::debug!("Message 4 TX status: ACK");
+        self.link.pending_fourway = Some(pending);
+        self.finish_fourway().await;
+    }
+
     /// Handle an EAPOL-Key frame (4-way handshake / group rekey).
     pub(crate) async fn handle_control_port_frame(&mut self, frame: &[u8]) {
         // 802.1X EAP frames (EAPOL type 0) arrive on the
@@ -2092,6 +2164,9 @@ impl WifiIface {
             // whose Message 2 we failed to send; the completed handshake
             // must still cache the PMKSA.
             self.link.ptk_rekey = is_ptk_rekey(self.link.fourway.as_ref());
+            if self.link.ptk_rekey {
+                self.link.pending_fourway = None;
+            }
             if self.link.fourway.is_none() {
                 if self.link.bss_info.security.is_ft() {
                     // Initial association with an FT AKM: the 4-way
@@ -2459,6 +2534,7 @@ impl WifiIface {
                 ptk_rekey: self.link.ptk_rekey,
                 ptk_rx_done: false,
                 msg4_sent: false,
+                msg4_tx_done: false,
                 ptk_done: false,
                 gtk_done: false,
                 igtk_done: false,

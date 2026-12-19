@@ -14,10 +14,10 @@ use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
     Ieee80211ElementVhtCap, Nl80211AclPolicy, Nl80211Attr, Nl80211AttrsBuilder,
     Nl80211BandAttr, Nl80211ChannelWidth, Nl80211Command, Nl80211Error,
-    Nl80211Event, Nl80211Features, Nl80211FrequencyAttr, Nl80211Handle,
-    Nl80211Iftype, Nl80211MacAcl, Nl80211MulticastGroup, Nl80211NewInterface,
-    Nl80211RadarDetect, Nl80211Reg, Nl80211RegRule, Nl80211RegRuleAttr,
-    Nl80211RegisterFrame,
+    Nl80211Event, Nl80211ExtFeature, Nl80211Features, Nl80211FrequencyAttr,
+    Nl80211Handle, Nl80211Iftype, Nl80211MacAcl, Nl80211MulticastGroup,
+    Nl80211NewInterface, Nl80211RadarDetect, Nl80211Reg, Nl80211RegRule,
+    Nl80211RegRuleAttr, Nl80211RegisterFrame,
 };
 
 const REGULATORY_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -412,6 +412,49 @@ pub(crate) async fn wiphy_supports_ap_uapsd(
         WifiError::new(
             ErrorKind::InterfaceNotFound,
             format!("wiphy {wiphy} disappeared while reading U-APSD support"),
+        )
+    })
+}
+
+/// Whether `wiphy` advertises AP-side beacon protection.
+fn has_beacon_protection(attrs: &[Nl80211Attr]) -> bool {
+    attrs.iter().any(|attr| {
+        matches!(
+            attr,
+            Nl80211Attr::ExtFeatures(features)
+                if features.contains(&Nl80211ExtFeature::BeaconProtection)
+        )
+    })
+}
+
+/// Whether `wiphy` advertises AP-side beacon protection.
+pub(crate) async fn wiphy_supports_beacon_protection(
+    handle: &mut Nl80211Handle,
+    wiphy: u32,
+) -> Result<bool, WifiError> {
+    let mut dump = handle.wiphy().get().execute().await;
+    let mut supported = None;
+    while let Some(msg) = dump.try_next().await? {
+        if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
+            continue;
+        }
+        let attrs = &msg.payload.attributes;
+        let index = attrs.iter().find_map(|attr| match attr {
+            Nl80211Attr::Wiphy(index) => Some(index),
+            _ => None,
+        });
+        if index == Some(&wiphy) {
+            let message_supported = has_beacon_protection(attrs);
+            supported = Some(supported.unwrap_or(false) || message_supported);
+        }
+    }
+    supported.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::InterfaceNotFound,
+            format!(
+                "wiphy {wiphy} disappeared while reading beacon-protection \
+                 support"
+            ),
         )
     })
 }

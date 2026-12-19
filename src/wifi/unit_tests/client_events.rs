@@ -554,3 +554,50 @@ fn firmware_roam_only_requires_a_reconnect_on_fullmac() {
     assert!(firmware_roam_requires_reconnect(MlmeMode::FullMac));
     assert!(!firmware_roam_requires_reconnect(MlmeMode::SoftMac));
 }
+
+#[test]
+fn msg4_tx_status_requires_ack_and_matching_frame() {
+    let msg4 = vec![0x02, 0x03, 0x00, 0x5f, 0x02, 0x03, 0x0a];
+    let mut frame = vec![
+        0xe8, 0x4e, 0x06, 0xaf, 0xd8, 0x53, // destination
+        0xe8, 0x4e, 0x06, 0xad, 0x15, 0xb6, // source
+        0x88, 0x8e, // EtherType PAE
+    ];
+    frame.extend_from_slice(&msg4);
+    let status = Nl80211Message::new(
+        Nl80211Command::ControlPortFrameTxStatus,
+        vec![Nl80211Attr::Frame(frame), Nl80211Attr::Ack],
+    );
+    assert!(msg4_tx_status_matches(&status, &msg4));
+
+    let no_ack = Nl80211Message::new(
+        Nl80211Command::ControlPortFrameTxStatus,
+        vec![Nl80211Attr::Frame({
+            let mut frame = vec![0u8; 14];
+            frame.extend_from_slice(&msg4);
+            frame
+        })],
+    );
+    assert!(!msg4_tx_status_matches(&no_ack, &msg4));
+
+    let other_msg4 = Nl80211Message::new(
+        Nl80211Command::ControlPortFrameTxStatus,
+        vec![
+            Nl80211Attr::Frame({
+                let mut frame = vec![0u8; 14];
+                frame.extend_from_slice(&[0x02, 0x03, 0x00, 0x5f]);
+                frame
+            }),
+            Nl80211Attr::Ack,
+        ],
+    );
+    assert!(!msg4_tx_status_matches(&other_msg4, &msg4));
+
+    assert_eq!(
+        control_port_tx_status(&Nl80211Message::new(
+            Nl80211Command::ControlPortFrame,
+            vec![],
+        )),
+        None
+    );
+}

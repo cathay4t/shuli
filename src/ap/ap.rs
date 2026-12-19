@@ -990,6 +990,21 @@ impl ApDaemon {
                 nl::wiphy_supports_ap_uapsd(&mut handle, wiphy).await?;
             let inactivity_timer_supported =
                 nl::wiphy_supports_inactivity_timer(&mut handle, wiphy).await?;
+            let beacon_protection_supported =
+                nl::wiphy_supports_beacon_protection(&mut handle, wiphy)
+                    .await?;
+            if !beacon_protection_supported
+                && radio.bss.iter().any(|bss| bss.security.beacon_prot)
+            {
+                return Err(WifiError::new(
+                    ErrorKind::NoSupport,
+                    format!(
+                        "wiphy {wiphy} does not advertise \
+                         NL80211_EXT_FEATURE_BEACON_PROTECTION; beacon \
+                         protection is unsupported by this radio"
+                    ),
+                ));
+            }
             if !inactivity_timer_supported
                 && radio.bss.iter().any(|bss| bss.ap_max_inactivity > 0)
             {

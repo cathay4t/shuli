@@ -3,7 +3,8 @@
 use wl_nl80211::Nl80211Attr;
 
 use super::{
-    desired_link_flags, gtk_attrs, ptk_attrs, regulatory_country_error,
+    desired_link_flags, gtk_attrs, has_beacon_protection, ptk_attrs,
+    regulatory_country_error,
 };
 
 #[test]
@@ -13,6 +14,19 @@ fn link_up_change_preserves_other_flags() {
     assert_ne!(up, original);
     assert_eq!(desired_link_flags(up, true), up);
     assert_eq!(desired_link_flags(up, false), original);
+}
+
+#[test]
+fn beacon_protection_requires_the_ap_ext_feature() {
+    let attrs = [Nl80211Attr::ExtFeatures(vec![
+        wl_nl80211::Nl80211ExtFeature::BeaconProtection,
+    ])];
+    assert!(has_beacon_protection(&attrs));
+
+    let attrs = [Nl80211Attr::ExtFeatures(vec![
+        wl_nl80211::Nl80211ExtFeature::BeaconProtectionClient,
+    ])];
+    assert!(!has_beacon_protection(&attrs));
 }
 
 #[test]
