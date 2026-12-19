@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -22,11 +22,11 @@ documentation = "https://github.com/nispor/shuli"
 repository = "https://github.com/nispor/shuli"
 
 [workspace.dependencies]
-shuli-core = { path = "src/core", default-features = false }
-shuli-wifi = { path = "src/wifi" }
-shuli-wired = { path = "src/wired" }
-shuli-ipsec = { path = "src/ipsec" }
-shuli-ap = { path = "src/ap" }
+shuli-core = { version = "0.5.0", path = "src/core", default-features = false }
+shuli-wifi = { version = "0.5.0", path = "src/wifi" }
+shuli-wired = { version = "0.5.0", path = "src/wired" }
+shuli-ipsec = { version = "0.5.0", path = "src/ipsec" }
+shuli-ap = { version = "0.5.0", path = "src/ap" }
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }

@@ -1,4 +1,59 @@
 # Changelog
+## [0.5.0] - 2026-12-19
+### Breaking changes
+ - N/A
+
+### Bug fixes
+ - Avoid publishing a stale `Connected` state after a shutdown request; the
+   final snapshot is now marked unavailable once the worker exits. (8f7a612)
+ - Drop a cached PMKSA and request a fresh scan after an MLME
+   authentication/association timeout, allowing the next full SAE/PSK attempt
+   to recover after mac80211 removes the BSS from cfg80211's scan cache.
+   (71599b3)
+ - Drain split `GET_WIPHY` dumps to completion and coalesce their attributes
+   before reusing the nl80211 socket, fixing `-EBUSY` failures when starting a
+   second AP radio. (ef0ee04)
+ - Wait for `NL80211_CMD_CONTROL_PORT_FRAME_TX_STATUS` before installing a
+   rekey PTK, preventing Message 4 from being encrypted with the new key while
+   the AP still uses the old one. (49ca44b)
+ - Reject beacon protection at AP start when the wiphy lacks
+   `NL80211_EXT_FEATURE_BEACON_PROTECTION`, reporting the missing capability
+   instead of advertising an unsupported feature. (49ca44b)
+ - Clear one-shot MACsec transmit keys and packet numbers after they reach the
+   kernel so later configuration updates do not replace or rewind live SAs.
+   (10834dc)
+ - Build `shuli-wifi` without the `enterprise` feature by gating the EAP
+   request-buffering helper. (10834dc)
+
+### Testing
+ - Add hwsim coverage for shutdown state publication, PMKSA timeout recovery,
+   Message 4 TX-status matching, extended-feature parsing, and beacon
+   protection capability handling. (8f7a612, 71599b3, 49ca44b)
+ - Bound the station connection wait in the WiFi test bed, expose
+   `--station-timeout-secs`, and add CLI coverage. (78f7f7e)
+ - Make the physical test bed self-healing: isolate per-VM Cargo target
+   directories, repair ownership after privileged builds, archive both hosts'
+   logs, and bound station startup. (64fb73f)
+ - Fix generic-netlink test message encoding after the netlink upgrade and use
+   the published `wl-nl80211` release candidate in the fuzz workspace.
+   (b13dd03)
+
+### Documentation
+ - Update the Rust library example to depend on `shuli-wifi` 0.5.0 instead of
+   the removed monolithic `shuli` crate.
+
+### CI, build, dependencies, and other changes
+ - Add version requirements to the workspace's internal dependencies so the
+   split crates can be packaged for release.
+ - Keep root integration builds out of `target/debug` and build the daemons
+   before running integration tests. (0522d00)
+ - Update the rust-netlink crates to published releases and remove the Git
+   patches. Move the IEEE 802.11 element codecs used by the AP into
+   `shuli-core` and adapt the nl80211, XFRM, and MACsec call sites to the new
+   APIs. (5030661)
+ - Use explicit ring-backed rustls crypto providers for EAP-TLS instead of
+   deprecated builder APIs. (e1f6c2d)
+
 ## [0.4.0] - 2026-12-09
 ### Breaking changes
  - Replace the polled multi-interface `WifiClient::run()` API with a manager

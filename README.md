@@ -326,14 +326,13 @@ It requires root or passwordless sudo and writes to
 `~/tmp/wifi_debug/<timestamp>/` (override with `WIFI_DEBUG_DIR`). Stop it
 with Ctrl-C. See the script header for the other environment variables.
 
-## Using the `shuli` crate
+## Using the `shuli-wifi` crate
 
-Add these lines to your Cargo.toml:
+Add this dependency to your Cargo.toml:
 
 ```toml
-[dependencies.shuli]
-package = "shuli"
-version = "0.3.0"
+[dependencies.shuli-wifi]
+version = "0.5.0"
 ```
 
 A `WifiClient` manages one or more wifi-phy interfaces with a single
@@ -344,10 +343,10 @@ so callers do not poll `run()`.
 Single interface:
 
 ```rust
-use shuli::{LinkStatus, WifiClient, WifiConfig};
+use shuli_wifi::{LinkStatus, WifiClient, WifiConfig};
 
 #[tokio::main]
-async fn main() -> Result<(), shuli::WifiError> {
+async fn main() -> Result<(), shuli_wifi::WifiError> {
     let mut config = WifiConfig::new("wlan0");
     config.add_network("Test-WIFI", Some("12345678"))
         .add_network("Office-WIFI", Some("office-secret"))
@@ -374,10 +373,10 @@ Multiple interfaces with one client:
 ```rust
 use std::collections::HashSet;
 
-use shuli::{LinkStatus, WifiClient, WifiConfig};
+use shuli_wifi::{LinkStatus, WifiClient, WifiConfig};
 
 #[tokio::main]
-async fn main() -> Result<(), shuli::WifiError> {
+async fn main() -> Result<(), shuli_wifi::WifiError> {
     let mut wlan0 = WifiConfig::new("wlan0");
     wlan0.add_network("Home", Some("home-secret"));
     let mut wlan1 = WifiConfig::new("wlan1");
@@ -399,7 +398,7 @@ async fn main() -> Result<(), shuli::WifiError> {
         };
         let event = event.expect("subscriber should not lag");
         match event.as_ref() {
-            shuli::WifiSubscriptionEvent::StateChanged { state } => {
+            shuli_wifi::WifiSubscriptionEvent::StateChanged { state } => {
                 if state.link == LinkStatus::Connected {
                     connected.insert(state.id);
                     if let Some(link) = &state.current_link {
@@ -407,7 +406,7 @@ async fn main() -> Result<(), shuli::WifiError> {
                     }
                 }
             }
-            shuli::WifiSubscriptionEvent::InterfaceError { error, .. } => {
+            shuli_wifi::WifiSubscriptionEvent::InterfaceError { error, .. } => {
                 eprintln!("{error}");
             }
             _ => {}
