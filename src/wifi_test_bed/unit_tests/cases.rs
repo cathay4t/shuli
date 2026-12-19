@@ -33,6 +33,7 @@ fn options() -> ApOptions {
         max_num_sta: None,
         ap_max_inactivity: None,
         timeout_secs: 45,
+        station_timeout_secs: 120,
         keep_going: true,
         output_dir: "/tmp/shuli-test".into(),
     }

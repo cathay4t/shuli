@@ -45,6 +45,7 @@ pub(crate) struct ApOptions {
     pub max_num_sta: Option<u16>,
     pub ap_max_inactivity: Option<u16>,
     pub timeout_secs: u64,
+    pub station_timeout_secs: u64,
     pub keep_going: bool,
     pub output_dir: PathBuf,
 }
@@ -105,6 +106,7 @@ fn parse_ap(
         max_num_sta: None,
         ap_max_inactivity: None,
         timeout_secs: 45,
+        station_timeout_secs: 120,
         keep_going: true,
         output_dir: PathBuf::from("/tmp").join(format!(
             "shuli-wifi-testbed-{timestamp}-{}",
@@ -232,6 +234,18 @@ fn parse_ap(
                     .parse()
                     .map_err(|error| format!("invalid timeout: {error}"))?
             }
+            "--station-timeout-secs" => {
+                let value: u64 =
+                    next(&mut args, &arg)?.parse().map_err(|error| {
+                        format!("invalid station timeout: {error}")
+                    })?;
+                if value == 0 {
+                    return Err(
+                        "station timeout must be greater than zero".to_string()
+                    );
+                }
+                options.station_timeout_secs = value;
+            }
             "--stop-on-failure" => options.keep_going = false,
             "--output-dir" => {
                 options.output_dir = PathBuf::from(next(&mut args, &arg)?)
@@ -332,6 +346,8 @@ AP options:
   --max-num-sta N           station limit override
   --ap-max-inactivity N     inactivity timeout override
   --timeout-secs N          per-case timeout (default: 45)
+  --station-timeout-secs N  seconds to wait for the station
+                            to connect (default: 120)
   --stop-on-failure         stop after the first failed case
   --output-dir PATH         AP-side log directory
                             (default: /tmp/shuli-wifi-testbed-*)

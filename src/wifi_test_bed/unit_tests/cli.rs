@@ -103,3 +103,26 @@ fn default_output_dir_is_under_tmp() {
     };
     assert!(options.output_dir.starts_with("/tmp"));
 }
+
+#[test]
+fn station_timeout_is_configurable_and_nonzero() {
+    let command = parse(
+        ["ap", "--station-timeout-secs", "30"]
+            .into_iter()
+            .map(str::to_string),
+    )
+    .expect("parse station timeout");
+    let Command::Ap(options) = command else {
+        panic!("expected AP command");
+    };
+    assert_eq!(options.station_timeout_secs, 30);
+
+    assert!(
+        parse(
+            ["ap", "--station-timeout-secs", "0"]
+                .into_iter()
+                .map(str::to_string)
+        )
+        .is_err()
+    );
+}
