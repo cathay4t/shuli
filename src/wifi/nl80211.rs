@@ -537,15 +537,19 @@ async fn wiphy_max_scan_count(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<u8, WifiError> {
-    let mut dump = handle.wiphy().get().wiphy_index(wiphy_idx).execute().await;
-    while let Some(msg) = dump.try_next().await? {
-        for attr in &msg.payload.attributes {
-            if let Nl80211Attr::MaxNumScanSsids(n) = attr {
-                return Ok(*n);
-            }
-        }
-    }
-    Ok(0)
+    // Drain the whole dump; an abandoned dump makes the next `GET_WIPHY`
+    // on this socket fail with `EBUSY`.
+    let wiphys = handle
+        .wiphy()
+        .get()
+        .wiphy_index(wiphy_idx)
+        .execute_parsed()
+        .await?;
+    Ok(wiphys
+        .into_iter()
+        .find(|wiphy| wiphy.wiphy == Some(wiphy_idx))
+        .and_then(|wiphy| wiphy.max_num_scan_ssids)
+        .unwrap_or(0))
 }
 
 #[cfg(test)]

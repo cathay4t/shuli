@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Small nl80211/netdev helpers used by the AP runtime.
+//!
+//! Dump requests must be read to completion. The kernel allows only one
+//! active netlink dump per socket, so abandoning a dump after its first
+//! matching message makes the next dump on that socket fail with `EBUSY`.
 
 use std::{ffi::CString, path::Path, time::Duration};
 
@@ -176,6 +180,7 @@ async fn dfs_channel_available(
     freq: u32,
 ) -> Result<bool, WifiError> {
     let mut dump = handle.wiphy().get().execute().await;
+    let mut available = false;
     while let Some(message) = dump.try_next().await? {
         if message.payload.cmd != Nl80211Command::NewWiphy {
             continue;
@@ -206,14 +211,14 @@ async fn dfs_channel_available(
                                 )
                             })
                         {
-                            return Ok(true);
+                            available = true;
                         }
                     }
                 }
             }
         }
     }
-    Ok(false)
+    Ok(available)
 }
 
 /// Program the kernel/driver station MAC ACL.
@@ -329,31 +334,17 @@ pub(crate) async fn resolve_wiphy(
     handle: &mut Nl80211Handle,
     name: &str,
 ) -> Result<u32, WifiError> {
-    let mut dump = handle.wiphy().get().execute().await;
-    while let Some(msg) = dump.try_next().await? {
-        if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
-            continue;
-        }
-        let attrs = &msg.payload.attributes;
-        let matches_name = attrs
-            .iter()
-            .any(|a| matches!(a, Nl80211Attr::WiphyName(n) if n == name));
-        if !matches_name {
-            continue;
-        }
-        return attrs
-            .iter()
-            .find_map(|a| match a {
-                Nl80211Attr::Wiphy(i) => Some(i),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::Nl80211,
-                    format!("wiphy {name} has no index"),
-                )
-            })
-            .copied();
+    let wiphys = handle.wiphy().get().execute_parsed().await?;
+    if let Some(wiphy) = wiphys
+        .into_iter()
+        .find(|wiphy| wiphy.wiphy_name.as_deref() == Some(name))
+    {
+        return wiphy.wiphy.ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::Nl80211,
+                format!("wiphy {name} has no index"),
+            )
+        });
     }
     Err(WifiError::new(
         ErrorKind::InterfaceNotFound,
@@ -377,20 +368,21 @@ pub(crate) async fn resolve_radio_wiphy(
         )
     })?;
     let if_index = if_index(iface)?;
-    let mut dump = handle.wiphy().get().if_index(if_index).execute().await;
-    while let Some(msg) = dump.try_next().await? {
-        if let Some(wiphy) = msg.payload.attributes.iter().find_map(|a| match a
-        {
-            Nl80211Attr::Wiphy(i) => Some(i),
-            _ => None,
-        }) {
-            return Ok(*wiphy);
-        }
-    }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
-        format!("could not resolve the wiphy of {iface}"),
-    ))
+    let wiphys = handle
+        .wiphy()
+        .get()
+        .if_index(if_index)
+        .execute_parsed()
+        .await?;
+    wiphys
+        .into_iter()
+        .find_map(|wiphy| wiphy.wiphy)
+        .ok_or_else(|| {
+            WifiError::new(
+                ErrorKind::InterfaceNotFound,
+                format!("could not resolve the wiphy of {iface}"),
+            )
+        })
 }
 
 /// Whether `wiphy` advertises AP-side U-APSD support.
@@ -399,6 +391,7 @@ pub(crate) async fn wiphy_supports_ap_uapsd(
     wiphy: u32,
 ) -> Result<bool, WifiError> {
     let mut dump = handle.wiphy().get().execute().await;
+    let mut supported = None;
     while let Some(msg) = dump.try_next().await? {
         if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
             continue;
@@ -409,15 +402,18 @@ pub(crate) async fn wiphy_supports_ap_uapsd(
             _ => None,
         });
         if index == Some(&wiphy) {
-            return Ok(attrs
+            let message_supported = attrs
                 .iter()
-                .any(|attr| matches!(attr, Nl80211Attr::SupportApUapsd)));
+                .any(|attr| matches!(attr, Nl80211Attr::SupportApUapsd));
+            supported = Some(supported.unwrap_or(false) || message_supported);
         }
     }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
-        format!("wiphy {wiphy} disappeared while reading U-APSD support"),
-    ))
+    supported.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::InterfaceNotFound,
+            format!("wiphy {wiphy} disappeared while reading U-APSD support"),
+        )
+    })
 }
 
 /// Whether `wiphy` advertises the kernel station inactivity timer.
@@ -426,6 +422,7 @@ pub(crate) async fn wiphy_supports_inactivity_timer(
     wiphy: u32,
 ) -> Result<bool, WifiError> {
     let mut dump = handle.wiphy().get().execute().await;
+    let mut supported = None;
     while let Some(msg) = dump.try_next().await? {
         if !matches!(msg.payload.cmd, Nl80211Command::NewWiphy) {
             continue;
@@ -436,21 +433,25 @@ pub(crate) async fn wiphy_supports_inactivity_timer(
             _ => None,
         });
         if index == Some(&wiphy) {
-            return Ok(attrs.iter().any(|attr| {
+            let message_supported = attrs.iter().any(|attr| {
                 matches!(
                     attr,
                     Nl80211Attr::FeatureFlags(features)
                         if features.contains(Nl80211Features::InactivityTimer)
                 )
-            }));
+            });
+            supported = Some(supported.unwrap_or(false) || message_supported);
         }
     }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
-        format!(
-            "wiphy {wiphy} disappeared while reading inactivity-timer support"
-        ),
-    ))
+    supported.ok_or_else(|| {
+        WifiError::new(
+            ErrorKind::InterfaceNotFound,
+            format!(
+                "wiphy {wiphy} disappeared while reading inactivity-timer \
+                 support"
+            ),
+        )
+    })
 }
 
 /// Whether a network interface with `name` exists.

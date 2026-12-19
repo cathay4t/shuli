@@ -179,31 +179,24 @@ pub(crate) async fn wiphy_sched_scan_caps(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<WiphySchedScanCaps, WifiError> {
-    let mut dump = handle.wiphy().get().execute().await;
-    while let Some(msg) = dump.try_next().await? {
-        let mut idx = None;
-        let mut max_ssids = 0u8;
-        let mut max_match_sets = 0u8;
-        for attr in &msg.payload.attributes {
-            match attr {
-                Nl80211Attr::Wiphy(i) => idx = Some(*i),
-                Nl80211Attr::MaxNumSchedScanSsids(n) => max_ssids = *n,
-                Nl80211Attr::MaxMatchSets(n) => max_match_sets = *n,
-                _ => {}
-            }
-        }
-        if idx == Some(wiphy_idx) {
-            return Ok(WiphySchedScanCaps {
-                supported: max_ssids > 0,
-                max_ssids: max_ssids as usize,
-                max_match_sets: max_match_sets as usize,
-            });
-        }
-    }
+    // Drain the whole dump; an abandoned dump keeps the socket's next
+    // `GET_WIPHY` request from starting and the kernel returns `EBUSY`.
+    let wiphys = handle.wiphy().get().execute_parsed().await?;
+    let Some(wiphy) = wiphys
+        .into_iter()
+        .find(|wiphy| wiphy.wiphy == Some(wiphy_idx))
+    else {
+        return Ok(WiphySchedScanCaps {
+            supported: false,
+            max_ssids: 0,
+            max_match_sets: 0,
+        });
+    };
+    let max_ssids = wiphy.max_num_sched_scan_ssids.unwrap_or(0);
     Ok(WiphySchedScanCaps {
-        supported: false,
-        max_ssids: 0,
-        max_match_sets: 0,
+        supported: max_ssids > 0,
+        max_ssids: max_ssids as usize,
+        max_match_sets: wiphy.max_match_sets.unwrap_or(0) as usize,
     })
 }
 
@@ -214,24 +207,13 @@ pub(crate) async fn wiphy_wowlan_support(
     handle: &Nl80211Handle,
     wiphy_idx: u32,
 ) -> Result<Vec<Nl80211WowlanTriggerSupport>, WifiError> {
-    let mut dump = handle.wiphy().get().execute().await;
-    while let Some(msg) = dump.try_next().await? {
-        let mut idx = None;
-        let mut triggers = Vec::new();
-        for attr in &msg.payload.attributes {
-            match attr {
-                Nl80211Attr::Wiphy(i) => idx = Some(*i),
-                Nl80211Attr::WowlanTriggersSupported(supported) => {
-                    triggers = supported.clone()
-                }
-                _ => {}
-            }
-        }
-        if idx == Some(wiphy_idx) {
-            return Ok(triggers);
-        }
-    }
-    Ok(Vec::new())
+    // Drain the whole dump; see `wiphy_sched_scan_caps`.
+    let wiphys = handle.wiphy().get().execute_parsed().await?;
+    Ok(wiphys
+        .into_iter()
+        .find(|wiphy| wiphy.wiphy == Some(wiphy_idx))
+        .map(|wiphy| wiphy.wowlan_triggers_supported)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
