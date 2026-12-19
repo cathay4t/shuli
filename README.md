@@ -246,10 +246,12 @@ commands without a target apply to every BSS.
 ### Physical WiFi test bed
 
 `tools/run_physical_test_bed.sh` runs the two-VM test bed over SSH: the
-AP worker on `dev`, the station on `fed`, and a timestamped log archive
-under a unique `/tmp/shuli-wifi-testbed.*` directory. Override the hosts,
-interfaces, control address, selected cases, or artifact paths with
-environment variables documented in the script.
+AP worker on `dev`, the station on `fed`, and timestamped AP/STA log
+archives plus console logs under a unique `/tmp/shuli-wifi-testbed.*`
+directory. The script prepares isolated per-VM Cargo target directories,
+repairing ownership left by earlier privileged builds. Override the
+hosts, interfaces, control address, selected cases, or artifact paths
+with environment variables documented in the script.
 
 ```sh
 tools/run_physical_test_bed.sh
