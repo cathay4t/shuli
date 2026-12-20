@@ -262,6 +262,24 @@ fn failed_ip_setup_uses_capped_exponential_backoff() {
 }
 
 #[test]
+fn resume_expedites_a_pending_ip_retry() {
+    let groups = group("Home");
+    let mut reconciler = WifiReconciler::default();
+    let now = Instant::now();
+    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    reconciler.observe(&connected("Home"), &groups);
+    reconciler.ip_result("wlan0", "Home", Err(&error), now);
+
+    let resume_at = now + Duration::from_secs(3600);
+    reconciler.expedite_retries(resume_at);
+    assert_eq!(reconciler.retry_deadline("wlan0"), Some(resume_at));
+    assert_eq!(
+        reconciler.due_retries(&groups, resume_at),
+        vec![apply_action("Home", NetworkSettings::default())]
+    );
+}
+
+#[test]
 fn ip_success_cancels_a_pending_retry() {
     let groups = group("Home");
     let mut reconciler = WifiReconciler::default();

@@ -46,6 +46,7 @@ pub(crate) async fn run_wifi_interfaces<S, B>(
     source: &mut S,
     groups: &[(String, Vec<WifiEntry>)],
     mut shutdown_rx: watch::Receiver<bool>,
+    mut resume_rx: watch::Receiver<u64>,
     mut reconciler: WifiReconciler,
     mut networks: NetworkManager<B>,
 ) -> Result<WifiRuntimeOutcome<B>, WifiError>
@@ -67,6 +68,7 @@ where
         .await;
     }
 
+    let mut resume_enabled = true;
     loop {
         let retry_at = reconciler.next_retry_at();
         let retry_due = async {
@@ -81,6 +83,45 @@ where
             _ = shutdown_rx.changed() => {
                 log::info!("shutting down wifi interfaces");
                 break;
+            }
+            changed = resume_rx.changed(), if resume_enabled => {
+                match changed {
+                    Ok(()) => {
+                        log::info!(
+                            "system resume detected; re-checking WiFi state"
+                        );
+                        // A tokio timer uses CLOCK_MONOTONIC, which stops
+                        // during suspend. A retry armed before sleep would
+                        // otherwise wait out its full remaining delay after
+                        // resume. Make the pending work due now, then
+                        // reconcile the current snapshots in case an event
+                        // was lost while the host was asleep.
+                        reconciler.expedite_retries(Instant::now());
+                        for snapshot in source.current() {
+                            update_wifi_state(
+                                &snapshot,
+                                groups,
+                                &mut reconciler,
+                                &mut networks,
+                                &dhcp_updates,
+                            )
+                            .await;
+                        }
+                        let actions = reconciler
+                            .due_retries(groups, Instant::now());
+                        execute_wifi_actions(
+                            actions,
+                            &mut reconciler,
+                            &mut networks,
+                            &dhcp_updates,
+                        )
+                        .await;
+                    }
+                    Err(_) => {
+                        log::debug!("resume channel closed");
+                        resume_enabled = false;
+                    }
+                }
             }
             event = source.next() => {
                 match event {

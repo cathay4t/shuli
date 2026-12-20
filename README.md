@@ -424,6 +424,15 @@ instead of blocking interface workers. Commands such as
 interface worker and remain valid if the caller stops waiting for the
 completion future.
 
+Suspend/resume is not delivered by nl80211. Call
+`WifiClient::notify_resume()` from the platform resume notification
+(systemd-logind's `PrepareForSleep`, a systemd sleep hook, or the
+equivalent on your platform). The client then re-checks each interface's
+kernel association, cancels a pending retry backoff when the link is
+gone, and starts a fast reconnect. `shulid` detects resume by comparing
+`CLOCK_BOOTTIME` with `CLOCK_MONOTONIC` every 30 seconds and also accepts
+`SIGUSR1` as a manual, immediate resume notification.
+
 Interface handles carry a stable `WifiInterfaceId`. Removing and
 re-adding an interface with the same kernel name creates a new identity,
 so late commands on an old handle cannot affect the replacement.

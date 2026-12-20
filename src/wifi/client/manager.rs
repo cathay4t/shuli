@@ -532,6 +532,15 @@ impl WifiClient {
     }
 
     /// Notify every managed interface that the host resumed from suspend.
+    ///
+    /// Suspend/resume is a platform event, not an nl80211 event: the
+    /// kernel does not guarantee a netlink notification on resume, and
+    /// drivers differ in whether they report the link loss. A consumer
+    /// must therefore call this method from its platform resume source
+    /// (for example systemd-logind's `PrepareForSleep` signal, or a
+    /// `CLOCK_BOOTTIME`/`CLOCK_MONOTONIC` delta check). The interface
+    /// workers then re-check the kernel association and cancel any retry
+    /// backoff if the link is gone.
     pub fn notify_resume(&self) {
         self.service
             .resume_tx

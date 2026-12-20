@@ -192,6 +192,18 @@ impl WifiReconciler {
         self.retries.values().map(|retry| retry.deadline).min()
     }
 
+    /// Make every pending IP-config retry due immediately.
+    ///
+    /// Retry deadlines use `Instant` (CLOCK_MONOTONIC), which does not
+    /// advance while the host is suspended. After a resume the daemon wants
+    /// to retry the configuration now instead of waiting out a delay that
+    /// was mostly spent asleep.
+    pub(crate) fn expedite_retries(&mut self, now: Instant) {
+        for retry in self.retries.values_mut() {
+            retry.deadline = now;
+        }
+    }
+
     /// Observe one interface snapshot and return the configuration work
     /// it requires.
     pub(crate) fn observe(

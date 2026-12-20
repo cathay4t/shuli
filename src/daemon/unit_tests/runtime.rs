@@ -195,6 +195,7 @@ impl WifiEventSource for FakeSource {
 struct Harness {
     events_tx: Option<mpsc::UnboundedSender<WifiRuntimeEvent>>,
     shutdown_tx: watch::Sender<bool>,
+    resume_tx: watch::Sender<u64>,
     backend_events: Arc<Mutex<Vec<String>>>,
     handle: JoinHandle<(FakeSource, WifiRuntimeOutcome<TestBackend>)>,
 }
@@ -207,8 +208,27 @@ impl Harness {
         cleanup_fails: bool,
         fail_first_apply: bool,
     ) -> Self {
+        Self::start_with_retry_initial(
+            initial,
+            current,
+            script,
+            cleanup_fails,
+            fail_first_apply,
+            Duration::from_millis(20),
+        )
+    }
+
+    fn start_with_retry_initial(
+        initial: Vec<WifiSnapshot>,
+        current: Vec<WifiSnapshot>,
+        script: Script,
+        cleanup_fails: bool,
+        fail_first_apply: bool,
+        retry_initial: Duration,
+    ) -> Self {
         let (events_tx, rx) = mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (resume_tx, resume_rx) = watch::channel(0_u64);
         let backend_events = Arc::new(Mutex::new(Vec::new()));
         let backend = TestBackend {
             events: backend_events.clone(),
@@ -229,7 +249,8 @@ impl Harness {
                 &mut source,
                 &groups,
                 shutdown_rx,
-                WifiReconciler::with_retry_initial(Duration::from_millis(20)),
+                resume_rx,
+                WifiReconciler::with_retry_initial(retry_initial),
                 NetworkManager::new(backend),
             )
             .await
@@ -239,6 +260,7 @@ impl Harness {
         Self {
             events_tx: Some(events_tx),
             shutdown_tx,
+            resume_tx,
             backend_events,
             handle,
         }
@@ -250,6 +272,11 @@ impl Harness {
 
     fn close(&mut self) {
         self.events_tx.take();
+    }
+
+    fn resume(&self) {
+        self.resume_tx
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
     async fn wait_for(&self, expected: &str) {
@@ -521,6 +548,48 @@ async fn retry_scheduler_reapplies_after_a_failed_initial_apply() {
         vec!["apply wlan0 Home", "apply wlan0 Home", "cleanup wlan0 Home",]
     );
     assert_eq!(outcome.reconciler.applied_ssid("wlan0"), Some("Home"));
+}
+
+#[tokio::test]
+async fn resume_expedites_a_pending_configuration_retry() {
+    let harness = Harness::start_with_retry_initial(
+        vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
+        Vec::new(),
+        Script::None,
+        false,
+        true,
+        Duration::from_secs(3600),
+    );
+    harness.wait_for_count("apply wlan0 Home", 1).await;
+    // Let the failed apply record its one-hour retry before resuming.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    harness.resume();
+    harness.wait_for_count("apply wlan0 Home", 2).await;
+
+    let (_, outcome, events) = harness.shutdown().await;
+    assert_eq!(outcome.reconciler.applied_ssid("wlan0"), Some("Home"));
+    assert_eq!(
+        events,
+        vec!["apply wlan0 Home", "apply wlan0 Home", "cleanup wlan0 Home",]
+    );
+}
+
+#[tokio::test]
+async fn resume_reconciles_the_current_snapshots() {
+    let harness = Harness::start(
+        Vec::new(),
+        vec![snapshot(1, WifiLinkState::Connected, Some("Home"))],
+        Script::None,
+        false,
+        false,
+    );
+    harness.resume();
+    harness.wait_for("apply wlan0 Home").await;
+
+    let (source, outcome, events) = harness.shutdown().await;
+    assert!(source.shutdown_called);
+    assert!(outcome.connected);
+    assert_eq!(events, vec!["apply wlan0 Home", "cleanup wlan0 Home"]);
 }
 
 #[tokio::test]
