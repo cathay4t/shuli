@@ -28,6 +28,9 @@ jobs:
       - name: Reject silent skips and empty tests
         run: python3 scripts/check_test_hygiene.py
 
+      - name: Test fuzz smoke runner
+        run: python3 -m unittest tests.test_fuzz_smoke
+
   rustfmt_clippy:
     name: Rustfmt and clippy check
     runs-on: ubuntu-latest
