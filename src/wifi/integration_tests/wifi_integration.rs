@@ -20,6 +20,9 @@
 //! ```
 //!
 //! The radios themselves are created exactly once per test process.
+//! Tests that are not specifically exercising scan selection hint the
+//! client with the AP's current channel, so each scenario still runs a
+//! real scan but does not sweep every 2.4/5 GHz channel.
 //!
 //! A stray wifi daemon on the node (wpa_supplicant, NetworkManager, iwd)
 //! will grab the fresh hwsim radios, run its own scans / connect them, and
@@ -326,6 +329,8 @@ struct WifiTestEnv {
     apd_child: Option<Child>,
     apd_socket: Option<PathBuf>,
     apd_config: Option<PathBuf>,
+    ap_interfaces: Vec<String>,
+    scan_frequencies_mhz: Vec<u32>,
     original_country: Option<String>,
 }
 
@@ -357,7 +362,106 @@ impl WifiTestEnv {
             apd_child: None,
             apd_socket: None,
             apd_config: None,
+            ap_interfaces: Vec::new(),
+            scan_frequencies_mhz: Vec::new(),
             original_country: fixture.original_country.clone(),
+        }
+    }
+
+    /// Build a client config whose first scan is restricted to the AP's
+    /// current channel. The normal full scan remains the fallback when
+    /// the hint misses.
+    fn client_config(&self, ssid: &str, password: Option<&str>) -> WifiConfig {
+        self.client_config_for(TEST_NIC, ssid, password)
+    }
+
+    fn client_config_for(
+        &self,
+        interface: &str,
+        ssid: &str,
+        password: Option<&str>,
+    ) -> WifiConfig {
+        let mut config = WifiConfig::new(interface);
+        self.add_network(&mut config, ssid, password);
+        config
+    }
+
+    /// Add a network with the AP frequency hints used by
+    /// [`Self::client_config`].
+    fn add_network(
+        &self,
+        config: &mut WifiConfig,
+        ssid: &str,
+        password: Option<&str>,
+    ) {
+        config.add_network(ssid, password);
+        self.hint_scan_frequencies(config);
+    }
+
+    /// Restrict scans for networks without explicit hints to the AP
+    /// frequencies observed in this environment. This avoids sweeping
+    /// every 2.4/5 GHz channel in each hwsim test while still exercising
+    /// the real scan, result parsing, and BSS selection paths.
+    fn hint_scan_frequencies(&self, config: &mut WifiConfig) {
+        if self.scan_frequencies_mhz.is_empty() {
+            return;
+        }
+        for network in &mut config.networks {
+            if network.hints.frequencies_mhz.is_empty() {
+                network.hints.frequencies_mhz =
+                    self.scan_frequencies_mhz.clone();
+            }
+        }
+    }
+
+    /// Refresh the AP channel hints after the AP changed channel (for
+    /// example after DFS recovery).
+    fn refresh_ap_scan_frequencies(&mut self) {
+        let mut frequencies = Vec::new();
+        for interface in &self.ap_interfaces {
+            if let Some(frequency) =
+                link_frequency_mhz(Some(TEST_NS.as_str()), interface)
+            {
+                frequencies.push(frequency);
+            }
+        }
+        frequencies.sort_unstable();
+        frequencies.dedup();
+        if !frequencies.is_empty() {
+            self.scan_frequencies_mhz = frequencies;
+        }
+    }
+
+    /// Wait until the AP reports a different channel after a channel switch
+    /// such as DFS recovery, then cache the new frequency for scan hints.
+    fn refresh_ap_scan_frequencies_after_change(&mut self) {
+        let previous = self.scan_frequencies_mhz.clone();
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            self.refresh_ap_scan_frequencies();
+            if self.scan_frequencies_mhz != previous {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "AP did not report a new channel after switching"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn wait_until_ap_visible(&self, timeout: std::time::Duration) {
+        let ready = self.scan_frequencies_mhz.first().copied().zip(
+            self.ap_interfaces.first().and_then(|interface| {
+                link_mac(Some(TEST_NS.as_str()), interface)
+                    .and_then(|mac| parse_mac(&mac))
+            }),
+        );
+        if let Some((frequency_mhz, bssid)) = ready {
+            wait_for_bssid_scan(TEST_NIC, frequency_mhz, bssid, timeout);
+        } else {
+            wait_for_bssid_scan_any(TEST_NIC, HWSIM1_PERM_MAC, timeout);
         }
     }
 
@@ -436,19 +540,22 @@ impl WifiTestEnv {
         self.apd_child = Some(child);
         self.apd_socket = Some(socket.clone());
         self.apd_config = Some(config_path.clone());
+        self.ap_interfaces = config
+            .radios
+            .iter()
+            .filter_map(|radio| radio.interface.clone())
+            .collect();
 
         let deadline = std::time::Instant::now() + startup_timeout;
         while std::time::Instant::now() < deadline {
             if control_request(&socket, "status").is_ok() {
                 wait_for_ap_log_timeout(&["started BSS"], startup_timeout);
+                self.refresh_ap_scan_frequencies();
                 // Populate the kernel scan cache before the client starts.
-                // Besides proving the BSS is visible this keeps the client's
-                // own scan short instead of sweeping every channel.
-                wait_for_bssid_scan_any(
-                    TEST_NIC,
-                    HWSIM1_PERM_MAC,
-                    startup_timeout,
-                );
+                // Scan only the AP's channel: a full scan here used to sweep
+                // every channel once per test (and spent ~90 s on the 5 GHz
+                // band) without adding coverage.
+                self.wait_until_ap_visible(startup_timeout);
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1426,9 +1533,13 @@ fn wait_for_bssid_scan_any(
     }
 }
 
-fn wait_for_bssid_scan(iface: &str, frequency_mhz: u32, bssid: [u8; 6]) {
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+fn wait_for_bssid_scan(
+    iface: &str,
+    frequency_mhz: u32,
+    bssid: [u8; 6],
+    timeout: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + timeout;
     let bssid = bssid
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -1445,6 +1556,7 @@ fn wait_for_bssid_scan(iface: &str, frequency_mhz: u32, bssid: [u8; 6]) {
                 "dev",
                 iface,
                 "scan",
+                "flush",
                 "freq",
                 frequency.as_str(),
             ])
@@ -1562,8 +1674,7 @@ async fn wifi_client_open_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-NOPASS", None);
+    let config = _env.client_config("Test-WIFI-NOPASS", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -1602,8 +1713,7 @@ async fn wifi_client_ht20_connect() {
         "the AP did not start on a 20 MHz channel:\n{ap_info}"
     );
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-HT20", None);
+    let config = _env.client_config("Test-WIFI-HT20", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     ping_ap_via(TEST_NIC);
@@ -1643,8 +1753,7 @@ async fn wifi_client_ht40_connect() {
         "the AP did not start on a 40 MHz channel:\n{ap_info}"
     );
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-HT40", None);
+    let config = _env.client_config("Test-WIFI-HT40", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     ping_ap_via(TEST_NIC);
@@ -1676,8 +1785,7 @@ async fn wifi_client_acs_selects_a_usable_channel() {
     require_root();
     let _env = WifiTestEnv::setup_ap(acs_5ghz_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-ACS", None);
+    let config = _env.client_config("Test-WIFI-ACS", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     let info = client
@@ -1695,8 +1803,7 @@ async fn wifi_client_vht80_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(vht80_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-VHT80", None);
+    let config = _env.client_config("Test-WIFI-VHT80", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     ping_ap_via(TEST_NIC);
@@ -1728,8 +1835,7 @@ async fn wifi_client_he80_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(he80_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-HE80", None);
+    let config = _env.client_config("Test-WIFI-HE80", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     ping_ap_via(TEST_NIC);
@@ -1782,8 +1888,7 @@ async fn wifi_client_he40_connect() {
         "the AP did not start on a 40 MHz HE channel:\n{ap_info}"
     );
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-HE40", None);
+    let config = _env.client_config("Test-WIFI-HE40", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     ping_ap_via(TEST_NIC);
@@ -1815,8 +1920,7 @@ async fn wifi_client_eht80_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(eht80_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-EHT80", None);
+    let config = _env.client_config("Test-WIFI-EHT80", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     ping_ap_via(TEST_NIC);
@@ -1835,8 +1939,7 @@ async fn wifi_client_ap_bridge_attachment() {
     require_root();
     let _env = WifiTestEnv::setup_ap(bridge_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-BRIDGE", None);
+    let config = _env.client_config("Test-WIFI-BRIDGE", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     let output = Command::new("ip")
@@ -1872,8 +1975,7 @@ async fn wifi_client_ap_isolation_blocks_station_to_station_traffic() {
     require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(isolated_ap_config(), 3);
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-ISOLATE", None);
+    let config = _env.client_config("Test-WIFI-ISOLATE", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     sh_ok(&format!(
@@ -1906,8 +2008,7 @@ async fn wifi_client_ap_mac_allow_list() {
     std::fs::write(&path, format!("{HWSIM0_PERM_MAC}\n"))
         .expect("write accept list");
     let _env = WifiTestEnv::setup_ap_with_radios(acl_ap_config(true, &path), 3);
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-ACL", None);
+    let config = _env.client_config("Test-WIFI-ACL", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20)
         .await
@@ -1937,8 +2038,7 @@ async fn wifi_client_ap_mac_deny_list() {
         .expect("write deny list");
     let _env =
         WifiTestEnv::setup_ap_with_radios(acl_ap_config(false, &path), 3);
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-ACL", None);
+    let config = _env.client_config("Test-WIFI-ACL", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20)
         .await
@@ -1969,6 +2069,7 @@ async fn wifi_client_ap_base_compatibility() {
     let mut network = crate::NetworkConfig::new("Test-WIFI-Base-Compat");
     network.hidden = true;
     config.networks.push(network);
+    _env.hint_scan_frequencies(&mut config);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2018,8 +2119,7 @@ async fn hidden_mode_connect(mode: u8) {
     let _env = WifiTestEnv::setup_ap(hidden_psk_ap_config(mode));
 
     let ssid = format!("Test-WIFI-Hidden-{mode}");
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network(&ssid, Some("12345678"));
+    let mut config = _env.client_config(&ssid, Some("12345678"));
     config.networks[0].hidden = true;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2051,8 +2151,7 @@ async fn wifi_client_ap_wmm_uapsd_advertisement() {
     require_root();
     let _env = WifiTestEnv::setup_ap(uapsd_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-UAPSD", None);
+    let config = _env.client_config("Test-WIFI-UAPSD", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     let info = client
@@ -2074,8 +2173,7 @@ async fn wifi_client_ap_open_5ghz_country() {
     require_root();
     let _env = WifiTestEnv::setup_ap(open_5ghz_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-5GHz", None);
+    let config = _env.client_config("Test-WIFI-5GHz", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2124,13 +2222,9 @@ async fn wifi_client_ap_recovers_from_radar_detection() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    wait_for_bssid_scan_any(
-        TEST_NIC,
-        HWSIM1_PERM_MAC,
-        std::time::Duration::from_secs(30),
-    );
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-DFS", None);
+    env.refresh_ap_scan_frequencies_after_change();
+    env.wait_until_ap_visible(std::time::Duration::from_secs(30));
+    let config = env.client_config("Test-WIFI-DFS", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20)
         .await
@@ -2153,8 +2247,7 @@ async fn wifi_client_ap_rejects_station_over_limit() {
     require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(limited_ap_config(1), 3);
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-Limited", None);
+    let config = _env.client_config("Test-WIFI-Limited", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20)
         .await
@@ -2217,8 +2310,7 @@ async fn wifi_manager_reports_listen_interval_rejection() {
     require_root();
     let _env = WifiTestEnv::setup_ap(listen_interval_ap_config(1));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-Listen", None);
+    let config = _env.client_config("Test-WIFI-Listen", None);
     let manager = WifiManager::start(vec![config]).await.expect("manager");
     let mut subscription = manager.subscribe();
 
@@ -2277,8 +2369,7 @@ async fn wifi_client_ap_inactivity_expires_station() {
     require_root();
     let _env = WifiTestEnv::setup_ap(inactivity_ap_config(2));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-Inactivity", None);
+    let config = _env.client_config("Test-WIFI-Inactivity", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20)
         .await
@@ -2308,8 +2399,7 @@ async fn wifi_client_owe_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-OWE", None);
+    let config = _env.client_config("Test-WIFI-OWE", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2327,8 +2417,7 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
     require_root();
     let _env = WifiTestEnv::setup_ap(tkip_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-TKIP", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-TKIP", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
 
     // The AP is on air with an unsupported security mode: the client
@@ -2469,8 +2558,7 @@ async fn wifi_client_init_clears_stale_connection() {
     }
     assert!(connected, "iw connect to the open AP never succeeded");
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-NOPASS", None);
+    let config = _env.client_config("Test-WIFI-NOPASS", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2488,8 +2576,7 @@ async fn wifi_client_scan_free_reconnect_using_exported_hints() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client =
         WifiClient::init(vec![config.clone()]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2541,8 +2628,7 @@ async fn wifi_client_wowlan_unsupported_graceful() {
     require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-NOPASS", None);
+    let mut config = _env.client_config("Test-WIFI-NOPASS", None);
     config.networks[0].wowlan = true;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     assert!(
@@ -2571,8 +2657,7 @@ async fn wifi_client_sae_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2590,8 +2675,7 @@ async fn wifi_client_sae_h2e_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_h2e_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-SAE-H2E", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-SAE-H2E", Some("12345678"));
     config.networks[0].sae_pwe = crate::SaePwe::H2E;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2610,8 +2694,7 @@ async fn wifi_client_sae_group_configuration() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_group_ap_config(19));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-GROUP-19", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-GROUP-19", Some("12345678"));
     config.networks[0].set_sae_group(19);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2633,8 +2716,8 @@ async fn wifi_client_sae_group_p384_p521(#[case] group: u16) {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_group_ap_config(group));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network(&format!("Test-WIFI-GROUP-{group}"), Some("12345678"));
+    let mut config = _env
+        .client_config(&format!("Test-WIFI-GROUP-{group}"), Some("12345678"));
     config.networks[0].set_sae_group(group);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 30).await.expect("connect");
@@ -2658,8 +2741,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("wrong-password"));
+    let config = _env.client_config("Test-WIFI", Some("wrong-password"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let err = run_until_connected(&mut client, 20)
         .await
@@ -2683,8 +2765,7 @@ async fn wifi_client_sae_anti_clogging() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_anti_clogging_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2706,8 +2787,7 @@ async fn wifi_client_sae_hnp_anti_clogging() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_hnp_anti_clogging_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2738,8 +2818,7 @@ async fn wifi_client_sae_hnp_fallback() {
     // Auto (default): the AP's RSNXE doesn't advertise H2E, so the
     // client picks hunting-and-pecking up front and connects without
     // ever needing the reactive restart.
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2761,8 +2840,7 @@ async fn wifi_client_sae_hnp_fallback() {
     shutdown_client(&mut client).await;
 
     // H2E-only: the same AP must defeat an H2E-only network.
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI", Some("12345678"));
     config.networks[0].sae_pwe = crate::SaePwe::H2E;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await;
@@ -2784,8 +2862,7 @@ async fn wifi_client_sae_password_identifier() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_password_id_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PWID", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PWID", Some("12345678"));
     config.networks[0].set_sae_password_id(Some("corp-id"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2807,8 +2884,7 @@ async fn wifi_client_sae_bip_gmac256() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_bip_gmac256_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-BIP", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-BIP", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2886,8 +2962,7 @@ async fn wifi_client_sae_transition_disable() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_transition_disable_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-TD", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-TD", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2907,8 +2982,7 @@ async fn wifi_client_sae_ext_key_id() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ext_key_id_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-EKID", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-EKID", Some("12345678"));
     config.networks[0].ext_key_id = true;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2927,8 +3001,7 @@ async fn wifi_client_sae_ocv_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ocv_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-OCV", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-OCV", Some("12345678"));
     config.networks[0].set_ocv(true);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -2948,8 +3021,7 @@ async fn wifi_client_sae_beacon_protection_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_beacon_prot_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-BEACON-PROT", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-BEACON-PROT", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3064,8 +3136,7 @@ async fn wifi_client_sae_pmf_sa_query() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3133,8 +3204,7 @@ async fn wifi_client_wpa2_psk_pmf_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(pmf_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3154,8 +3224,8 @@ async fn wifi_client_wpa2_psk_pmf_required_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(pmf_required_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK-PMF-REQUIRED", Some("12345678"));
+    let config =
+        _env.client_config("Test-WIFI-PSK-PMF-REQUIRED", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3169,8 +3239,7 @@ async fn wifi_client_wpa2_psk_pmf_required_connect() {
 
 async fn exercise_wpa2_rekey(group_rekey: u32, ptk_rekey: u32, counter: &str) {
     let _env = WifiTestEnv::setup_ap(rekey_ap_config(group_rekey, ptk_rekey));
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-Rekey", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-Rekey", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3212,8 +3281,7 @@ async fn wifi_client_wpa2_per_station_psk_file() {
     require_root();
     let _env = WifiTestEnv::setup_ap(psk_file_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK-File", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK-File", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3238,8 +3306,7 @@ async fn wifi_client_wpa2_psk_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3262,8 +3329,7 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
     require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3275,8 +3341,8 @@ async fn wifi_client_add_iface_keeps_existing_connection() {
 
     // A second wifi-phy is handed to the running client.
     sh_ok(&format!("ip link set {TEST_NIC2} up"));
-    let mut config2 = WifiConfig::new(TEST_NIC2);
-    config2.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config2 =
+        _env.client_config_for(TEST_NIC2, "Test-WIFI-PSK", Some("12345678"));
     client.add_iface(config2).await.expect("add_iface");
 
     // The existing interface is still associated with the kernel: the
@@ -3356,10 +3422,9 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
     require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
-    let mut config1 = WifiConfig::new(TEST_NIC);
-    config1.add_network("Test-WIFI-PSK", Some("12345678"));
-    let mut config2 = WifiConfig::new(TEST_NIC2);
-    config2.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config1 = _env.client_config("Test-WIFI-PSK", Some("12345678"));
+    let config2 =
+        _env.client_config_for(TEST_NIC2, "Test-WIFI-PSK", Some("12345678"));
 
     sh_ok(&format!("ip link set {TEST_NIC2} up"));
     let manager = WifiManager::start(vec![config1, config2])
@@ -3433,8 +3498,7 @@ async fn wifi_manager_shutdown_does_not_publish_stale_connected_state() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let manager = WifiManager::start(vec![config]).await.expect("manager");
     let iface = manager.interface(TEST_NIC).expect("interface");
     let iface_id = iface.id();
@@ -3486,10 +3550,9 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
     require_root();
     let _env = WifiTestEnv::setup_ap_with_radios(base_psk_ap_config(), 3);
 
-    let mut config1 = WifiConfig::new(TEST_NIC);
-    config1.add_network("Test-WIFI-PSK", Some("12345678"));
-    let mut config2 = WifiConfig::new(TEST_NIC2);
-    config2.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config1 = _env.client_config("Test-WIFI-PSK", Some("12345678"));
+    let config2 =
+        _env.client_config_for(TEST_NIC2, "Test-WIFI-PSK", Some("12345678"));
 
     let manager = WifiManager::start(vec![config1]).await.expect("manager");
     let first = manager.interface(TEST_NIC).expect("first interface");
@@ -3532,8 +3595,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let networks = config.networks.clone();
     let manager = WifiManager::start(vec![config])
         .await
@@ -3587,8 +3649,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("wrong-password"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("wrong-password"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let err = run_until_connected(&mut client, 20)
         .await
@@ -3612,8 +3673,7 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sha256_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK-SHA256", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK-SHA256", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -3655,8 +3715,7 @@ async fn wifi_client_wpa2_eap_connect() {
 
     let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-EAP", None);
+    let mut config = _env.client_config("Test-WIFI-EAP", None);
     let mut eap = crate::EapConfig::default();
     eap.identity = "shuli-test".to_string();
     eap.ca_cert = Some(format!("{cert_dir}/ca.pem").into());
@@ -3713,8 +3772,7 @@ async fn wifi_client_wpa3_eap_connect() {
     write_test_certs();
     let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-EAP3", None);
+    let mut config = _env.client_config("Test-WIFI-EAP3", None);
     let mut eap = crate::EapConfig::default();
     eap.identity = "shuli-test".to_string();
     eap.ca_cert = Some(test_path("certs/ca.pem"));
@@ -3799,8 +3857,8 @@ async fn wifi_client_sae_pmksa_expiry_forces_full_sae() {
     require_root();
     let _env = WifiTestEnv::setup_ap(pmksa_lifetime_ap_config(2));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PMKSA-LIFETIME", Some("12345678"));
+    let config =
+        _env.client_config("Test-WIFI-PMKSA-LIFETIME", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     run_until_ap_count(&mut client, "pmksa_entries", 1).await;
@@ -3845,8 +3903,7 @@ async fn wifi_client_wpa2_okc_roam() {
          {AP_NIC}_2"
     ));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-OKC", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-OKC", Some("12345678"));
     config.networks[0].hints.known_bss =
         vec![KnownBss::new(OKC_PRIMARY_BSSID, 2412)];
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -3915,8 +3972,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4027,8 +4083,7 @@ async fn wifi_client_ft_sae_pmksa_reconnect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-FT", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     config.networks[0].bssid = Some([0x02, 0, 0, 0, 1, 0]);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -4083,8 +4138,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4160,8 +4214,7 @@ async fn wifi_client_sae_pmksa_rejected_falls_back_to_sae() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4275,8 +4328,7 @@ async fn wifi_client_pmksa_auth_timeout_rescans_before_full_auth() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4365,8 +4417,7 @@ async fn wifi_client_wpa2_psk_pmksa_reconnect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4482,8 +4533,7 @@ async fn wifi_client_ap_disconnect_after_association_retries() {
     require_root();
     let _env = WifiTestEnv::provision();
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let iface = client.ifaces.values_mut().next().unwrap();
     iface.state = WifiState::Authenticating;
@@ -4511,8 +4561,7 @@ async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {
     require_root();
     let _env = WifiTestEnv::provision();
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
 
     // Reproduce the vulnerable window: the association succeeded, and
@@ -4579,8 +4628,7 @@ async fn wifi_client_transient_assoc_reject_retries_same_bss() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4719,8 +4767,7 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let config = _env.client_config("Test-WIFI", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4805,8 +4852,7 @@ async fn wifi_client_same_bss_retry_falls_back_to_scan() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -4876,9 +4922,8 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
     require_root();
     let _env = WifiTestEnv::setup_ap(two_ssid_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
-    config.add_network("Test-WIFI-OTHER", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
+    _env.add_network(&mut config, "Test-WIFI-OTHER", Some("12345678"));
     config.networks[0].set_prefered(true);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -4964,8 +5009,7 @@ async fn wifi_client_bssid_pin_connects_to_the_pinned_bss() {
     let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let pinned_bssid = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     config.networks[0].set_bssid(Some(pinned_bssid));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -4994,8 +5038,7 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
     let _env = WifiTestEnv::setup_ap(same_ssid_two_bss_ap_config());
 
     let absent_bssid = [0x02, 0x00, 0x00, 0x00, 0x03, 0x99];
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     config.networks[0].set_bssid(Some(absent_bssid));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_scan_started(&mut client, 3).await;
@@ -5029,8 +5072,7 @@ async fn wifi_client_exhausted_ssid_fallback_scan_keeps_retry_backoff() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -5085,8 +5127,7 @@ async fn wifi_client_resume_cancels_retry_backoff() {
     require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-NOPASS", None);
+    let config = _env.client_config("Test-WIFI-NOPASS", None);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -5268,8 +5309,7 @@ async fn wifi_client_ft_psk_per_station_psk_file() {
     require_root();
     let _env = WifiTestEnv::setup_ap(ft_psk_file_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-FT", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     config.networks[0].bssid = Some([0x02, 0, 0, 0, 1, 0]);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -5315,8 +5355,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, _test_name: &str) {
         SaePwe::H2e
     }));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-FT", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -5475,8 +5514,7 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
     require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-FT", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -5593,8 +5631,7 @@ async fn wifi_client_ft_psk_signal_roam() {
     require_root();
     let _env = WifiTestEnv::setup_two_ap(ft_psk_signal_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-FT", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     // hwsim reports a fixed (weak) signal; any threshold above it starts
     // the roam engine.
     config.networks[0].roaming_threshold = -10;
@@ -5627,7 +5664,12 @@ async fn wifi_client_ft_psk_signal_roam() {
         .expect("two BSSes in scan results")
         .clone();
 
-    wait_for_bssid_scan(TEST_NIC, target.freq_mhz, target.bssid);
+    wait_for_bssid_scan(
+        TEST_NIC,
+        target.freq_mhz,
+        target.bssid,
+        std::time::Duration::from_secs(5),
+    );
     drain_pending_events(&mut client).await;
 
     // Signal check interval is 5 s; give the roam engine a few rounds.
@@ -5761,8 +5803,7 @@ async fn wifi_client_roam_scan_stays_connected() {
     // must decide to stay.
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     // hwsim reports a fixed (weak) signal; any threshold above it starts
     // the roam engine.
     config.networks[0].roaming_threshold = -10;
@@ -5918,8 +5959,7 @@ async fn wifi_client_disconnect_during_roam_scan_reconnects() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -5979,6 +6019,7 @@ struct TwoApEnv {
     child: Option<Child>,
     socket: PathBuf,
     config: PathBuf,
+    scan_frequencies_mhz: Vec<u32>,
     original_country: Option<String>,
 }
 
@@ -6054,10 +6095,11 @@ impl TwoApEnv {
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(stderr));
         let child = command.spawn().expect("spawn two-AP shuli-apd");
-        let env = TwoApEnv {
+        let mut env = TwoApEnv {
             child: Some(child),
             socket,
             config: config_path,
+            scan_frequencies_mhz: Vec::new(),
             original_country: fixture.original_country.clone(),
         };
         let deadline =
@@ -6076,17 +6118,53 @@ impl TwoApEnv {
             &["SSID Test-WIFI-A", "SSID Test-WIFI-B"],
             std::time::Duration::from_secs(10),
         );
-        wait_for_bssid_scan_any(
-            TEST_NIC,
-            HWSIM1_PERM_MAC,
-            std::time::Duration::from_secs(10),
-        );
-        wait_for_bssid_scan_any(
-            TEST_NIC,
-            HWSIM2_PERM_MAC,
-            std::time::Duration::from_secs(10),
-        );
+        for interface in [AP_NIC, AP_NIC2] {
+            let frequency =
+                link_frequency_mhz(Some(TEST_NS.as_str()), interface)
+                    .unwrap_or_else(|| panic!("{interface} has no frequency"));
+            let bssid = link_mac(Some(TEST_NS.as_str()), interface)
+                .and_then(|mac| parse_mac(&mac))
+                .unwrap_or_else(|| panic!("{interface} has no BSSID"));
+            env.scan_frequencies_mhz.push(frequency);
+            wait_for_bssid_scan(
+                TEST_NIC,
+                frequency,
+                bssid,
+                std::time::Duration::from_secs(10),
+            );
+        }
+        env.scan_frequencies_mhz.sort_unstable();
+        env.scan_frequencies_mhz.dedup();
         (env, phy1, phy2)
+    }
+
+    fn client_config(&self, ssid: &str, password: Option<&str>) -> WifiConfig {
+        let mut config = WifiConfig::new(TEST_NIC);
+        config.add_network(ssid, password);
+        self.hint_scan_frequencies(&mut config);
+        config
+    }
+
+    fn add_network(
+        &self,
+        config: &mut WifiConfig,
+        ssid: &str,
+        password: Option<&str>,
+    ) {
+        config.add_network(ssid, password);
+        self.hint_scan_frequencies(config);
+    }
+
+    fn hint_scan_frequencies(&self, config: &mut WifiConfig) {
+        if self.scan_frequencies_mhz.is_empty() {
+            return;
+        }
+        for network in &mut config.networks {
+            if network.hints.frequencies_mhz.is_empty() {
+                network.hints.frequencies_mhz =
+                    self.scan_frequencies_mhz.clone();
+            }
+        }
     }
 
     /// Set the transmit power (mBm) of a given AP radio. The hwsim
@@ -6132,9 +6210,8 @@ async fn wifi_client_cross_ssid_critical_switch() {
     // lands on AP1.
     TwoApEnv::set_ap_txpower(&ap2_phy, 0);
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-A", Some("12345678"));
-    config.add_network("Test-WIFI-B", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-A", Some("12345678"));
+    _env.add_network(&mut config, "Test-WIFI-B", Some("12345678"));
     for network in &mut config.networks {
         // hwsim signals slide between -50 dBm (0 mBm) and -30 dBm
         // (20 dBm) as the tx power changes: tune the roam thresholds so
@@ -6223,9 +6300,8 @@ async fn wifi_client_cross_ssid_critical_switch_rejects_open_downgrade() {
     let (_env, ap1_phy, ap2_phy) = TwoApEnv::provision_with_open_ap2();
     TwoApEnv::set_ap_txpower(&ap2_phy, 0);
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-A", Some("12345678"));
-    config.add_network("Test-WIFI-B", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-A", Some("12345678"));
+    _env.add_network(&mut config, "Test-WIFI-B", Some("12345678"));
     for network in &mut config.networks {
         network.roaming_threshold = -40;
         network.switch_ssid_lower_than_dbm = -45;
@@ -6448,6 +6524,42 @@ fn link_mac(netns: Option<&str>, name: &str) -> Option<String> {
         .get("address")
         .and_then(|value| value.as_str())
         .map(str::to_string)
+}
+
+fn parse_mac(value: &str) -> Option<[u8; 6]> {
+    let octets: Vec<_> = value
+        .trim()
+        .split(':')
+        .map(|octet| u8::from_str_radix(octet, 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    octets.try_into().ok()
+}
+
+/// Current operating frequency of a wireless interface.
+fn link_frequency_mhz(netns: Option<&str>, name: &str) -> Option<u32> {
+    let output = if let Some(netns) = netns {
+        Command::new("ip")
+            .args(["netns", "exec", netns, "iw", "dev", name, "info"])
+            .output()
+            .ok()?
+    } else {
+        Command::new("iw")
+            .args(["dev", name, "info"])
+            .output()
+            .ok()?
+    };
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("channel ")?;
+        let open = line.find('(')?;
+        let close = line[open..].find(" MHz")? + open;
+        line[open + 1..close].parse().ok()
+    })
 }
 
 fn pin_link_mac(netns: Option<&str>, name: &str, mac: &str) {
@@ -6777,8 +6889,7 @@ async fn wifi_client_fullmac_open_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-NOPASS"));
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-NOPASS", None);
+    let mut config = _env.client_config("Test-WIFI-NOPASS", None);
     force_fullmac(&mut config, ControlPortMode::Nl80211);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -6800,8 +6911,7 @@ async fn wifi_client_fullmac_wpa2_psk_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     force_fullmac(&mut config, ControlPortMode::Nl80211);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -6824,8 +6934,7 @@ async fn wifi_client_fullmac_wpa2_psk_raw_eapol_connect() {
     require_root();
     let _env = WifiTestEnv::setup_ap(base_psk_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-PSK", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     force_fullmac(&mut config, ControlPortMode::RawEapol);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
@@ -6852,8 +6961,7 @@ async fn wifi_client_fullmac_wpa2_eap_raw_eapol_connect() {
 
     let _env = WifiTestEnv::setup_ap(wpa2_eap_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-EAP", None);
+    let mut config = _env.client_config("Test-WIFI-EAP", None);
     let mut eap = crate::EapConfig::default();
     eap.identity = "shuli-test".to_string();
     eap.ca_cert = Some(format!("{cert_dir}/ca.pem").into());
@@ -6887,8 +6995,7 @@ async fn wifi_client_fullmac_wpa3_eap_connect() {
 
     let _env = WifiTestEnv::setup_ap(wpa3_eap_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-EAP3", None);
+    let mut config = _env.client_config("Test-WIFI-EAP3", None);
     let mut eap = crate::EapConfig::default();
     eap.identity = "shuli-test".to_string();
     eap.ca_cert = Some(format!("{cert_dir}/ca.pem").into());
@@ -6919,8 +7026,7 @@ async fn wifi_client_fullmac_rejects_sae() {
     require_root();
     let _env = WifiTestEnv::setup_ap(sae_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI", Some("12345678"));
+    let mut config = _env.client_config("Test-WIFI", Some("12345678"));
     force_fullmac(&mut config, ControlPortMode::Nl80211);
 
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -6941,8 +7047,7 @@ async fn wifi_client_fullmac_rejects_owe() {
     require_root();
     let _env = WifiTestEnv::setup_ap(owe_ap_config());
 
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network("Test-WIFI-OWE", None);
+    let mut config = _env.client_config("Test-WIFI-OWE", None);
     force_fullmac(&mut config, ControlPortMode::Nl80211);
 
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -6999,8 +7104,7 @@ async fn wifi_client_rstest_connect_matrix(#[case] case: BasicConnectCase) {
     require_root();
 
     let _env = WifiTestEnv::setup_ap(case.ap_config());
-    let mut config = WifiConfig::new(TEST_NIC);
-    config.add_network(case.ssid(), case.password());
+    let config = _env.client_config(case.ssid(), case.password());
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
