@@ -430,8 +430,8 @@ Suspend/resume is not delivered by nl80211. Call
 equivalent on your platform). The client then re-checks each interface's
 kernel association, cancels a pending retry backoff when the link is
 gone, and starts a fast reconnect. `shulid` detects resume by comparing
-`CLOCK_BOOTTIME` with `CLOCK_MONOTONIC` every 30 seconds and also accepts
-`SIGUSR1` as a manual, immediate resume notification.
+`CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. The comparison is driven by a
+`TFD_TIMER_CANCEL_ON_SET` timerfd, so there is no periodic polling.
 
 Interface handles carry a stable `WifiInterfaceId`. Removing and
 re-adding an interface with the same kernel name creates a new identity,

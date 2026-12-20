@@ -538,6 +538,7 @@ impl WifiClient {
     /// drivers differ in whether they report the link loss. A consumer
     /// must therefore call this method from its platform resume source
     /// (for example systemd-logind's `PrepareForSleep` signal, or a
+    /// `TFD_TIMER_CANCEL_ON_SET` wakeup followed by a
     /// `CLOCK_BOOTTIME`/`CLOCK_MONOTONIC` delta check). The interface
     /// workers then re-check the kernel association and cancel any retry
     /// backoff if the link is gone.

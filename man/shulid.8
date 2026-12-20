@@ -285,17 +285,6 @@ Installed systemd unit.
 .B SIGINT, SIGTERM
 Cleanly disconnect from the AP, clear WoWLAN triggers, and
 exit.
-.TP
-.B SIGUSR1
-Treat this as a system-resume notification: re-check the kernel
-association, cancel a pending retry backoff when the link is gone, and
-start a fast reconnect.  Normally unnecessary: shulid compares
-.B CLOCK_BOOTTIME
-with
-.B CLOCK_MONOTONIC
-every 30 seconds and does this automatically after a suspend.  The
-signal is useful when an immediate check is wanted instead of waiting
-for the next clock comparison, or for manual testing.
 .SH EXIT STATUS
 .TP
 .B 0

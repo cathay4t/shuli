@@ -11,6 +11,12 @@ fn sample(boottime: Duration, monotonic: Instant) -> ClockSample {
     }
 }
 
+#[tokio::test]
+async fn timerfd_accepts_cancel_on_set() {
+    let timer = ResumeTimer::new().expect("create resume timerfd");
+    timer.arm().expect("arm resume timerfd");
+}
+
 #[test]
 fn equal_clock_advance_is_not_a_resume() {
     let base = Instant::now();

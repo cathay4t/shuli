@@ -105,13 +105,13 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
     // every interface task ends on its own (e.g. the event channel
     // closed) instead of idling with zero live tasks.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let (resume_signal, wifi_resume_rx) = match client.as_ref() {
+    let wifi_resume_rx = match client.as_ref() {
         Some(client) => {
             let (signal, resume_rx) = resume::ResumeSignal::new(client.clone());
-            resume::spawn_clock_watcher(signal.clone(), shutdown_rx.clone());
-            (Some(signal), Some(resume_rx))
+            resume::spawn_resume_watcher(signal, shutdown_rx.clone());
+            Some(resume_rx)
         }
-        None => (None, None),
+        None => None,
     };
     let mut sigterm = unix_signal(SignalKind::terminate()).map_err(|e| {
         shuli_core::WifiError::new(
@@ -119,14 +119,6 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
             format!("failed to register SIGTERM handler: {e}"),
         )
     })?;
-    let mut sigusr1 =
-        unix_signal(SignalKind::user_defined1()).map_err(|e| {
-            shuli_core::WifiError::new(
-                shuli_core::ErrorKind::ConnectFailed,
-                format!("failed to register SIGUSR1 handler: {e}"),
-            )
-        })?;
-
     let mut tasks = futures_util::stream::FuturesUnordered::new();
     if let Some(client) = client {
         let wifi_shutdown_rx = shutdown_rx.clone();
@@ -165,14 +157,6 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
             _ = sigterm.recv() => {
                 log::info!("received SIGTERM, shutting down");
                 break;
-            }
-            _ = sigusr1.recv() => {
-                log::info!(
-                    "received SIGUSR1, re-checking WiFi after system resume"
-                );
-                if let Some(signal) = &resume_signal {
-                    signal.notify();
-                }
             }
             result = tasks.next(), if !tasks.is_empty() => {
                 if let Some(result) = result {
