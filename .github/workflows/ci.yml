@@ -328,7 +328,7 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$HOME" \
             "SHULI_TEST_KEEP=$SHULI_TEST_KEEP" \
             "SHULI_TEST_RUN_DIR=$SHULI_TEST_RUN_DIR" \
-            pytest -q tests 2>&1 | tee artifacts/pytest/test.log
+            pytest -vv tests 2>&1 | tee artifacts/pytest/test.log
 
       - name: Collect failure artifacts
         if: failure()
