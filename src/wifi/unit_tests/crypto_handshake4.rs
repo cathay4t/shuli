@@ -761,8 +761,9 @@ fn test_unencrypted_key_data_is_rejected() {
         0x00,
     ];
     kde.extend_from_slice(&gtk);
-    // No encrypted-key-data bit: Message 3 must be rejected.
-    let key_info = 0x0008 | 0x0040 | 0x0080 | 0x0200;
+    // No encrypted-key-data bit: Message 3 must be rejected. The Key MIC
+    // Present bit is required so the parser can locate the Key Data field.
+    let key_info = 0x0008 | 0x0040 | 0x0080 | 0x0100 | 0x0200;
     let mut msg3 = Ieee80211EapolKeyFrame::build(
         key_info, 16, 2, &anonce, &[0u8; 16], &[0u8; 8], &[0u8; 8], &[0u8; 16],
         &kde,
