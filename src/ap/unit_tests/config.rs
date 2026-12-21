@@ -891,7 +891,7 @@ fn eap_methods_are_validated() {
 #[test]
 fn example_apd_config_parses() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/apd_config.yml");
+        .join("../../docs/examples/apd_config.yml");
     ApConfig::load(&path).expect("example AP config");
 }
 

@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
-FUZZ_SMOKE = PROJECT_ROOT / "scripts" / "run-fuzz-smoke.sh"
+FUZZ_SMOKE = PROJECT_ROOT / "tools" / "run-fuzz-smoke.sh"
 FUZZ_TARGETS = (
     "eap",
     "ap_frames",
@@ -36,7 +36,7 @@ class FuzzSmokeTest(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
-            script_dir = root / "scripts"
+            script_dir = root / "tools"
             script_dir.mkdir()
             script = script_dir / FUZZ_SMOKE.name
             shutil.copy2(FUZZ_SMOKE, script)

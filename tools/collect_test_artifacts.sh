@@ -6,7 +6,7 @@ OUT_DIR=${1:-artifacts}
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$OUT_DIR"
 
-"$ROOT_DIR/scripts/record_test_environment.sh" "$OUT_DIR" || true
+"$ROOT_DIR/tools/record_test_environment.sh" "$OUT_DIR" || true
 
 capture() {
     local name=$1

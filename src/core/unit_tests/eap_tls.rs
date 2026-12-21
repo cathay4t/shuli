@@ -22,11 +22,15 @@ use crate::{
 
 /// Self-signed test CA / server / client certificates (test fixtures
 /// only - generated once with openssl, never used in production).
-const CA_PEM: &str = include_str!("../../../testdata/certs/ca.pem");
-const SERVER_PEM: &str = include_str!("../../../testdata/certs/server.pem");
-const SERVER_KEY_PEM: &str = include_str!("../../../testdata/certs/server.key");
-const CLIENT_PEM: &str = include_str!("../../../testdata/certs/client.pem");
-const CLIENT_KEY_PEM: &str = include_str!("../../../testdata/certs/client.key");
+const CA_PEM: &str = include_str!("../../../tests/testdata/certs/ca.pem");
+const SERVER_PEM: &str =
+    include_str!("../../../tests/testdata/certs/server.pem");
+const SERVER_KEY_PEM: &str =
+    include_str!("../../../tests/testdata/certs/server.key");
+const CLIENT_PEM: &str =
+    include_str!("../../../tests/testdata/certs/client.pem");
+const CLIENT_KEY_PEM: &str =
+    include_str!("../../../tests/testdata/certs/client.key");
 const SERVER_NAME: &str = "eap-tls.test";
 
 fn client_method() -> EapTlsMethod {
@@ -55,7 +59,7 @@ fn server_connection() -> ServerConnection {
 #[test]
 fn test_eap_tls_config_is_reusable() {
     let certs = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/certs");
+        .join("../../tests/testdata/certs");
     let config = crate::EapConfig {
         identity: "user".to_string(),
         ca_cert: Some(certs.join("ca.pem")),

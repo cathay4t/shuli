@@ -78,8 +78,8 @@ struct DaemonProcess {
 impl DaemonProcess {
     fn start(interface: &str, signal: &str) -> Self {
         let suffix = std::process::id() % 1_000_000;
-        let certs =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/certs");
+        let certs = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/testdata/certs");
         let log =
             std::env::temp_dir().join(format!("shulid-{signal}-{suffix}.log"));
         let config =

@@ -8,7 +8,7 @@ Install `cargo-fuzz`, then run a smoke pass from the repository root:
 
 ```sh
 cargo install cargo-fuzz --locked
-scripts/run-fuzz-smoke.sh 1000
+tools/run-fuzz-smoke.sh 1000
 ```
 
 Run one target interactively while developing:

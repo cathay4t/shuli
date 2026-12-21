@@ -33,8 +33,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
-BENCH_DIR = ROOT / "benchmark"
+BENCH_DIR = Path(__file__).resolve().parent
+ROOT = BENCH_DIR.parent.parent
+BENCH_REL_DIR = BENCH_DIR.relative_to(ROOT).as_posix()
 DEFAULT_OUTPUT_DIR = BENCH_DIR / "results"
 PAIR_SPECS = {
     "hostapd+wpa_supplicant": ("hostapd", "wpa_supplicant"),
@@ -238,7 +239,7 @@ class Runner:
         argv += command
         helper = [
             "python3",
-            f"{node.repo}/benchmark/launch_process.py",
+            f"{node.repo}/{BENCH_REL_DIR}/launch_process.py",
             "--pid-file",
             pid_file,
             "--log-file",
@@ -838,7 +839,7 @@ wifis:
     # ------------------------------------------------------------------
     def start_sampler(self, node: Node, pid: int) -> subprocess.Popen:
         command = (
-            f"sudo -n python3 {shlex.quote(node.repo)}/benchmark/"
+            f"sudo -n python3 {shlex.quote(node.repo)}/{BENCH_REL_DIR}/"
             f"process_sampler.py --pid {pid} --interval 0.25"
         )
         return subprocess.Popen(
@@ -1146,7 +1147,7 @@ wifis:
                 )
 
         if self.args.plot:
-            plot_script = ROOT / "benchmark" / "plot_results.py"
+            plot_script = BENCH_DIR / "plot_results.py"
             plot_command = [
                 sys.executable,
                 str(plot_script),

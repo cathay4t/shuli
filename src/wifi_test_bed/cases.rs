@@ -146,7 +146,7 @@ pub(crate) const EAP_SERVER_NAME: &str = "eap-tls.test";
 pub(crate) const EAP_USER_FILE: &str = "eap-users";
 pub(crate) const PSK_FILE: &str = "wpa-psk-file";
 pub(crate) const MAC_FILE: &str = "mac-acl";
-const CERT_DIR: &str = "testdata/certs";
+const CERT_DIR: &str = "tests/testdata/certs";
 const FT_KEY: &str =
     "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f";
 

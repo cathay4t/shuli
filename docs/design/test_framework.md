@@ -209,7 +209,7 @@ environment. They must not:
 - depend on wall-clock time, sleep, global randomness, or test order;
 - leave files outside a temporary directory.
 
-Allowed inputs are in-memory data, immutable fixtures from `testdata/`,
+Allowed inputs are in-memory data, immutable fixtures from `tests/testdata/`,
 temporary files, and injected test doubles. Time, randomness, and other
 external effects must be provided through injectable traits or explicit
 parameters.
@@ -475,9 +475,9 @@ tests/interface_any_test.py   daemon interface and IP integration
 tests/test_packet_capture.py  hermetic packet-capture checks
 tests/test_wifi_matrix.py     hermetic scenario and matrix checks
 tests/testlib/                shared Python AP/STA harness
-testdata/                     immutable test fixtures
+tests/testdata/               immutable test fixtures
 tools/run_physical_test_bed.sh
-design/test_framework.md
+docs/design/test_framework.md
 ```
 
 The legacy duplicate Python modules have been removed. New
@@ -488,9 +488,9 @@ selection and IP configuration that the interop matrix does not.
 
 ## 8. Test Data and Artifacts
 
-- Static fixtures live under `testdata/` and are read-only.
+- Static fixtures live under `tests/testdata/` and are read-only.
 - Certificates and keys used by tests are test-only assets under
-  `testdata/certs/` and must never be production credentials.
+  `tests/testdata/certs/` and must never be production credentials.
 - Each integration run gets a unique temporary directory containing
   generated configurations, logs, events, and result metadata.
 - Artifacts from failed CI tests are uploaded with the job result.

@@ -12,14 +12,16 @@ use shuli_core::{
 use super::EapSession;
 use crate::{IpsecErrorKind, config::EapTlsConfig};
 
-const CA_PEM: &str = include_str!("../../../testdata/certs/ca.pem");
-const SERVER_PEM: &str = include_str!("../../../testdata/certs/server.pem");
-const SERVER_KEY_PEM: &str = include_str!("../../../testdata/certs/server.key");
+const CA_PEM: &str = include_str!("../../../tests/testdata/certs/ca.pem");
+const SERVER_PEM: &str =
+    include_str!("../../../tests/testdata/certs/server.pem");
+const SERVER_KEY_PEM: &str =
+    include_str!("../../../tests/testdata/certs/server.key");
 const SERVER_NAME: &str = "eap-tls.test";
 
 fn cert_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/certs")
+        .join("../../tests/testdata/certs")
         .join(name)
 }
 

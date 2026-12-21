@@ -8,7 +8,7 @@
 #
 # Both nodes must be reachable over SSH with the current user and must see
 # this checkout at the same path.  The benchmark uses passwordless sudo on
-# each node.  Extra options are passed to benchmark/run_benchmark.py.
+# each node.  Extra options are passed to tools/benchmark/run_benchmark.py.
 
 set -euo pipefail
 
@@ -26,7 +26,7 @@ Useful environment variables:
                            '-o StrictHostKeyChecking=no'
   SHULI_BENCH_SSH          ssh client path (default: ssh)
 
-See benchmark/README.md for the full test-bed and methodology details.
+See tools/benchmark/README.md for the full test-bed and methodology details.
 EOF
     exit 2
 fi
@@ -42,7 +42,7 @@ if [ -z "${MPLCONFIGDIR:-}" ]; then
     mkdir -p "$MPLCONFIGDIR"
     export MPLCONFIGDIR
 fi
-exec python3 "$ROOT_DIR/benchmark/run_benchmark.py" \
+exec python3 "$ROOT_DIR/tools/benchmark/run_benchmark.py" \
     --ap-host "$AP_NODE_IP" \
     --sta-host "$STA_NODE_IP" \
     "$@"

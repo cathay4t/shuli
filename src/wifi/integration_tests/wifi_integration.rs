@@ -610,7 +610,7 @@ fn write_test_certs() {
         "client.key",
     ] {
         let src = format!(
-            "{}/../../testdata/certs/{name}",
+            "{}/../../tests/testdata/certs/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::copy(&src, cert_dir.join(name)).expect("copy cert");

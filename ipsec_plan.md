@@ -429,7 +429,7 @@ API properties required by nipart:
 - no secrets in `Debug` output or logs;
 - public types documented and versioned for cross-repository use.
 
-A standalone example under `examples/` must implement this flow using
+A standalone example under `docs/examples/` must implement this flow using
 only public APIs. That example is the acceptance test for "sufficient
 API for nipart-plugin-ipsec".
 
@@ -915,7 +915,7 @@ The feasibility decisions are now recorded here:
 - `shulid` `ipsecs` YAML, IKE/XFRM lifecycle, host address assignment,
   routes to remote selectors, DNS application, and shutdown cleanup.
 - Unit, self-connection, certificate, rekey, and root XFRM tests, plus the
-  `examples/nipart_flow` public-API consumer.
+  `docs/examples/nipart_flow` public-API consumer.
 
 ### Remaining interoperability work (M7)
 

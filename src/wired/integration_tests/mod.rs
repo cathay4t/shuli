@@ -119,10 +119,11 @@ impl Drop for WiredVethEnv {
 )]
 fn wired_server_config() -> ServerConfig {
     let cert =
-        cert_from_pem(include_str!("../../../testdata/certs/server.pem"))
+        cert_from_pem(include_str!("../../../tests/testdata/certs/server.pem"))
             .unwrap();
-    let key = key_from_pem(include_str!("../../../testdata/certs/server.key"))
-        .unwrap();
+    let key =
+        key_from_pem(include_str!("../../../tests/testdata/certs/server.key"))
+            .unwrap();
     ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -354,7 +355,7 @@ fn write_test_certs() {
     std::fs::create_dir_all(CERT_DIR).expect("create cert dir");
     for name in ["ca.pem", "client.pem", "client.key"] {
         let src = format!(
-            "{}/../../testdata/certs/{name}",
+            "{}/../../tests/testdata/certs/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::copy(src, format!("{CERT_DIR}/{name}")).expect("copy cert");

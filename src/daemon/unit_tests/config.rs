@@ -290,23 +290,23 @@ fn example_configs_parse() {
     for (name, text) in [
         (
             "wifi_config.yml",
-            include_str!("../../../examples/wifi_config.yml"),
+            include_str!("../../../docs/examples/wifi_config.yml"),
         ),
         (
             "eap_config.yml",
-            include_str!("../../../examples/eap_config.yml"),
+            include_str!("../../../docs/examples/eap_config.yml"),
         ),
         (
             "eap_macsec_config.yml",
-            include_str!("../../../examples/eap_macsec_config.yml"),
+            include_str!("../../../docs/examples/eap_macsec_config.yml"),
         ),
         (
             "macsec_config.yml",
-            include_str!("../../../examples/macsec_config.yml"),
+            include_str!("../../../docs/examples/macsec_config.yml"),
         ),
         (
             "ipsec_config.yml",
-            include_str!("../../../examples/ipsec_config.yml"),
+            include_str!("../../../docs/examples/ipsec_config.yml"),
         ),
     ] {
         let config = parse(text);
@@ -326,7 +326,7 @@ fn example_configs_parse() {
 
 #[test]
 fn ipsec_entry_maps_to_library_config() {
-    let config = parse(include_str!("../../../examples/ipsec_config.yml"));
+    let config = parse(include_str!("../../../docs/examples/ipsec_config.yml"));
     let configs = config.ipsec_configs().expect("valid ipsec config");
     assert_eq!(configs.len(), 1);
     let entry = &configs[0];

@@ -44,7 +44,7 @@ class WifiScenario:
         return None
 
 
-CERT_DIR = Path(__file__).resolve().parents[2] / "testdata" / "certs"
+CERT_DIR = Path(__file__).resolve().parents[1] / "testdata" / "certs"
 EAP_IDENTITY = "shuli-test"
 EAP_SERVER_NAME = "eap-tls.test"
 

@@ -14,11 +14,15 @@ use crate::{
     },
 };
 
-const CA_PEM: &str = include_str!("../../../testdata/certs/ca.pem");
-const SERVER_PEM: &str = include_str!("../../../testdata/certs/server.pem");
-const SERVER_KEY_PEM: &str = include_str!("../../../testdata/certs/server.key");
-const CLIENT_PEM: &str = include_str!("../../../testdata/certs/client.pem");
-const CLIENT_KEY_PEM: &str = include_str!("../../../testdata/certs/client.key");
+const CA_PEM: &str = include_str!("../../../tests/testdata/certs/ca.pem");
+const SERVER_PEM: &str =
+    include_str!("../../../tests/testdata/certs/server.pem");
+const SERVER_KEY_PEM: &str =
+    include_str!("../../../tests/testdata/certs/server.key");
+const CLIENT_PEM: &str =
+    include_str!("../../../tests/testdata/certs/client.pem");
+const CLIENT_KEY_PEM: &str =
+    include_str!("../../../tests/testdata/certs/client.key");
 const SERVER_NAME: &str = "eap-tls.test";
 
 fn server_config(users: Option<Vec<String>>) -> EapTlsServerConfig {

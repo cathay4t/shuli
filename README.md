@@ -67,12 +67,12 @@ dependency.
 ## Using the daemon for simple WiFi configuration
 
 Full configuration examples are stored in
-[`examples/wifi_config.yml`](examples/wifi_config.yml),
-[`examples/eap_config.yml`](examples/eap_config.yml),
-[`examples/eap_macsec_config.yml`](examples/eap_macsec_config.yml),
-[`examples/macsec_config.yml`](examples/macsec_config.yml),
-[`examples/ipsec_config.yml`](examples/ipsec_config.yml), and
-[`examples/apd_config.yml`](examples/apd_config.yml).
+[`docs/examples/wifi_config.yml`](docs/examples/wifi_config.yml),
+[`docs/examples/eap_config.yml`](docs/examples/eap_config.yml),
+[`docs/examples/eap_macsec_config.yml`](docs/examples/eap_macsec_config.yml),
+[`docs/examples/macsec_config.yml`](docs/examples/macsec_config.yml),
+[`docs/examples/ipsec_config.yml`](docs/examples/ipsec_config.yml), and
+[`docs/examples/apd_config.yml`](docs/examples/apd_config.yml).
 
 `shulid` reads YAML from `/etc/shuli/config.yml` (or a path given on the
 command line).  It targets small systems that don't run nipart: each WiFi
@@ -162,8 +162,8 @@ describing one or more radios and the BSSes served by each radio, creates
 missing AP/BSS interfaces itself, and runs the userspace AP MLME,
 WPA2/WPA3-Personal, OWE, Enterprise (EAP-TLS/EAP-MSCHAPv2), FT,
 802.11k/v, OCV, and beacon protection.  See
-[`examples/apd_config.yml`](examples/apd_config.yml) and
-`man/shuli-apd.8` for the complete schema.
+[`docs/examples/apd_config.yml`](docs/examples/apd_config.yml) and
+`docs/man/shuli-apd.8` for the complete schema.
 
 5 GHz and 6 GHz operation requires the `wireless-regdb` regulatory
 database. Without it the kernel stays at country `00` and `shuli-apd`
@@ -260,12 +260,12 @@ CASES=open,he40 tools/run_physical_test_bed.sh
 
 ## Performance benchmark
 
-`benchmark/` compares the shuli daemons against the reference WiFi stack on
-the physical MT7921U test bed.  It exercises all four AP/STA pairings, so
-`shuli-apd` is measured with both `wpa_supplicant` and `shulid`, and `shulid`
-is measured with both `hostapd` and `shuli-apd`.  The test uses WPA2-PSK,
-2.4 GHz HT20, three runs per pairing, six seconds of idle sampling, and ten
-seconds of iperf3 TCP traffic in each direction.
+`tools/benchmark/` compares the shuli daemons against the reference WiFi
+stack on the physical MT7921U test bed.  It exercises all four AP/STA
+pairings, so `shuli-apd` is measured with both `wpa_supplicant` and
+`shulid`, and `shulid` is measured with both `hostapd` and `shuli-apd`.
+The test uses WPA2-PSK, 2.4 GHz HT20, three runs per pairing, six seconds
+of idle sampling, and ten seconds of iperf3 TCP traffic in each direction.
 
 ```sh
 ./run_benchmark.sh <AP_NODE_IP> <STA_NODE_IP>
@@ -273,10 +273,10 @@ seconds of iperf3 TCP traffic in each direction.
 
 The harness records process CPU from per-thread scheduler runtime, RSS from
 `/proc/<pid>/status`, and receiver TCP throughput from iperf3.  See
-[`benchmark/README.md`](benchmark/README.md) for prerequisites, options, and
-the measurement details.
+[`tools/benchmark/README.md`](tools/benchmark/README.md) for
+prerequisites, options, and the measurement details.
 
-![Benchmark chart](benchmark/results/benchmark.png)
+![Benchmark chart](tools/benchmark/results/benchmark.png)
 
 | Process | Role | Idle CPU (median) | TCP-load CPU (median) | RSS (median) |
 | --- | --- | ---: | ---: | ---: |
@@ -304,11 +304,11 @@ Build and install the daemons, the systemd units, and the default config:
 cargo build --release
 sudo install -Dm755 target/release/shulid /usr/bin/shulid
 sudo install -Dm644 packaging/shulid.service /etc/systemd/system/shulid.service
-sudo install -Dm644 examples/wifi_config.yml /etc/shuli/config.yml
+sudo install -Dm644 docs/examples/wifi_config.yml /etc/shuli/config.yml
 sudo install -Dm755 target/release/shuli-apd /usr/bin/shuli-apd
 sudo install -Dm755 target/release/shuli-apctl /usr/bin/shuli-apctl
 sudo install -Dm644 packaging/shuli-apd.service /etc/systemd/system/shuli-apd.service
-sudo install -Dm644 examples/apd_config.yml /etc/shuli-apd.yml
+sudo install -Dm644 docs/examples/apd_config.yml /etc/shuli-apd.yml
 sudo systemctl daemon-reload
 sudo systemctl enable --now shulid
 sudo systemctl enable --now shuli-apd

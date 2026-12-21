@@ -34,7 +34,7 @@ jobs:
           tool: cargo-fuzz
 
       - name: Run parser fuzz targets
-        run: scripts/run-fuzz-smoke.sh 2000
+        run: tools/run-fuzz-smoke.sh 2000
 
       - name: Upload fuzz artifacts
         if: failure()
