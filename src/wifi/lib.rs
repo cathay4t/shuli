@@ -46,7 +46,7 @@ pub use self::{
         DEFAULT_ROAM_THRESHOLD_DBM, DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
         KnownBss, NetworkConfig, NetworkConfigHints, SaePwe, WifiConfig,
     },
-    scan::{BssInfo, SecurityType},
+    scan::{BssInfo, SecurityType, WifiScanResult},
 };
 
 #[cfg(feature = "fuzzing")]

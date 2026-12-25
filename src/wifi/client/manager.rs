@@ -31,13 +31,12 @@ use super::{
 use crate::{
     BssInfo, ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
     SecurityType, ShuliNl80211Connection, StationBssParameters, WifiConfig,
-    WifiError,
+    WifiError, WifiScanResult,
     scan::{get_scan_result, scan_standalone},
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-type ScanResult = Vec<(BssInfo, Vec<u8>)>;
 
 /// Stable identity of one registered interface.
 ///
@@ -197,11 +196,11 @@ impl WifiSubscription {
 /// Dropping this handle stops waiting for the result but does not cancel
 /// the scan work already spawned by the manager.
 pub struct ScanOperation {
-    result: oneshot::Receiver<Result<ScanResult, WifiError>>,
+    result: oneshot::Receiver<Result<Vec<WifiScanResult>, WifiError>>,
 }
 
 impl ScanOperation {
-    pub async fn wait(self) -> Result<ScanResult, WifiError> {
+    pub async fn wait(self) -> Result<Vec<WifiScanResult>, WifiError> {
         self.result.await.map_err(|_| {
             WifiError::new(
                 ErrorKind::ScanFailed,
@@ -663,7 +662,7 @@ impl WifiClient {
     /// Dump the kernel's current scan cache for an interface.
     pub async fn get_scan_result(
         iface_name: &str,
-    ) -> Result<ScanResult, WifiError> {
+    ) -> Result<Vec<WifiScanResult>, WifiError> {
         get_scan_result(iface_name).await
     }
 
@@ -671,7 +670,7 @@ impl WifiClient {
     pub async fn scan(
         iface_name: &str,
         hidden_ssids: Vec<String>,
-    ) -> Result<ScanResult, WifiError> {
+    ) -> Result<Vec<WifiScanResult>, WifiError> {
         scan_standalone(iface_name, hidden_ssids).await
     }
 

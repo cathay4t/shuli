@@ -179,6 +179,26 @@ pub struct MdieInfo {
     pub ft_capab: u8,
 }
 
+/// One BSS returned by a kernel scan dump or standalone scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WifiScanResult {
+    /// Parsed BSS metadata.
+    pub bss: BssInfo,
+    /// Raw information elements from the scan result.
+    pub ies: Vec<u8>,
+}
+
+impl WifiScanResult {
+    /// Create one scan result from parsed BSS metadata and raw IEs.
+    pub fn new(bss: BssInfo, ies: impl Into<Vec<u8>>) -> Self {
+        Self {
+            bss,
+            ies: ies.into(),
+        }
+    }
+}
+
 /// The best BSS candidate for the configured SSID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1550,7 +1570,7 @@ fn extract_phy_metadata(ies: &[u8]) -> PhyMetadata {
 /// into `(BssInfo, raw IE buffer)` entries, one per BSS.
 pub(crate) fn scan_results_from_bss_list(
     bss_list: &[Vec<Nl80211BssInfo>],
-) -> Vec<(BssInfo, Vec<u8>)> {
+) -> Vec<WifiScanResult> {
     // A hidden AP answers directed probe requests with its SSID while its
     // beacons carry none; remember which BSSes had a beacon SSID so the
     // caller can tell a hidden network from a visible one.
@@ -1620,7 +1640,7 @@ pub(crate) fn scan_results_from_bss_list(
             channel_width_mhz: phy.channel_width_mhz,
         };
         if seen_bssids.insert(bssid) {
-            results.push((info, ies.to_vec()));
+            results.push(WifiScanResult::new(info, ies.to_vec()));
         }
     }
     results
@@ -1634,7 +1654,7 @@ pub(crate) fn scan_results_from_bss_list(
 /// (e.g. from an earlier probe or association).
 pub(crate) async fn get_scan_result(
     iface_name: &str,
-) -> Result<Vec<(BssInfo, Vec<u8>)>, WifiError> {
+) -> Result<Vec<WifiScanResult>, WifiError> {
     let mut nl_conn = ShuliNl80211Connection::new(iface_name).await?;
     let bss_list = nl_conn.get_scan_results().await?;
     log::trace!(
@@ -1652,7 +1672,7 @@ pub(crate) async fn get_scan_result(
 pub(crate) async fn scan_standalone(
     iface_name: &str,
     hidden_ssids: Vec<String>,
-) -> Result<Vec<(BssInfo, Vec<u8>)>, WifiError> {
+) -> Result<Vec<WifiScanResult>, WifiError> {
     let mut nl_conn = ShuliNl80211Connection::new(iface_name).await?;
 
     let max_ssids =

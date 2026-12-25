@@ -11,9 +11,9 @@ use wl_nl80211::{Ieee80211CipherSuite, Nl80211BssInfo};
 use crate::{
     nl80211::extract_signal_dbm,
     scan::{
-        SecurityType, best_scan_candidate_filtered, detect_security,
-        detect_security_with_privacy, negotiate_group_mgmt_cipher,
-        scan_results_from_bss_list,
+        SecurityType, WifiScanResult, best_scan_candidate_filtered,
+        detect_security, detect_security_with_privacy,
+        negotiate_group_mgmt_cipher, scan_results_from_bss_list,
     },
 };
 
@@ -48,13 +48,13 @@ fn test_scan_dump_bss_list_parsing() {
     let bss = bss_entry([0x02, 0x00, 0x00, 0x00, 0x00, 0x01], 2412, -5500, ies);
     let results = scan_results_from_bss_list(&[bss]);
     assert_eq!(results.len(), 1);
-    let (info, raw_ies) = &results[0];
-    assert_eq!(info.bssid, [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
-    assert_eq!(info.freq_mhz, 2412);
-    assert_eq!(info.signal_dbm, -55);
-    assert!(!info.hidden);
-    assert_eq!(info.security, SecurityType::Open);
-    assert_eq!(raw_ies, &ssid_ie("Home"));
+    let WifiScanResult { bss, ies } = &results[0];
+    assert_eq!(bss.bssid, [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    assert_eq!(bss.freq_mhz, 2412);
+    assert_eq!(bss.signal_dbm, -55);
+    assert!(!bss.hidden);
+    assert_eq!(bss.security, SecurityType::Open);
+    assert_eq!(ies, &ssid_ie("Home"));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn test_scan_dump_marks_hidden_bss() {
     }
     let results = scan_results_from_bss_list(&[bss]);
     assert_eq!(results.len(), 1);
-    assert!(results[0].0.hidden);
+    assert!(results[0].bss.hidden);
 
     let mut zero_contents = bss_entry(
         [0x02, 0x00, 0x00, 0x00, 0x00, 0x07],
@@ -88,7 +88,7 @@ fn test_scan_dump_marks_hidden_bss() {
         }
     }
     let results = scan_results_from_bss_list(&[zero_contents]);
-    assert!(results[0].0.hidden);
+    assert!(results[0].bss.hidden);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn test_scan_dump_exposes_base_bss_metadata() {
     bss.push(Nl80211BssInfo::BeaconInterval(250));
 
     let results = scan_results_from_bss_list(&[bss]);
-    let info = &results[0].0;
+    let info = &results[0].bss;
     assert_eq!(info.beacon_interval, 250);
     assert_eq!(info.dtim_period, 3);
     assert_eq!(info.supported_rates_100kbps, vec![10, 20, 60, 90]);
@@ -134,7 +134,7 @@ fn test_scan_dump_reads_dtim_from_beacon_ies() {
     }
 
     let results = scan_results_from_bss_list(&[bss]);
-    assert_eq!(results[0].0.dtim_period, 3);
+    assert_eq!(results[0].bss.dtim_period, 3);
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn test_privacy_bit_without_rsne_is_not_open() {
             | wl_nl80211::Ieee80211CapabilityInfo::Privacy,
     ));
     let results = scan_results_from_bss_list(&[bss]);
-    assert_eq!(results[0].0.security, SecurityType::Unsupported);
+    assert_eq!(results[0].bss.security, SecurityType::Unsupported);
 }
 
 #[test]
