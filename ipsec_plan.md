@@ -253,34 +253,34 @@ material. It does not install SAs or policies.
 ```rust
 pub struct IpsecConfig {
     pub name: String,
-    pub topology: Topology,
-    pub local: LocalConfig,
-    pub peers: Vec<PeerConfig>,
-    pub ike: IkeConfig,
-    pub child: ChildConfig,
+    pub topology: IpsecTopology,
+    pub local: IpsecLocalConfig,
+    pub peers: Vec<IpsecPeerConfig>,
+    pub ike: IpsecIkeConfig,
+    pub child: IpsecChildConfig,
     pub xfrm: XfrmConfig,
-    pub rekey: RekeyConfig,
-    pub dpd: DpdConfig,
+    pub rekey: IpsecRekeyConfig,
+    pub dpd: IpsecDpdConfig,
 }
 
-pub struct PeerConfig {
-    pub remote: RemoteConfig,
-    pub selectors: TrafficSelectorPair,
+pub struct IpsecPeerConfig {
+    pub remote: IpsecRemoteConfig,
+    pub selectors: IpsecTrafficSelectorPair,
     /// Per-peer authentication; ad-hoc peers may use different
     /// credentials while sharing one connection configuration.
-    pub auth: AuthConfig,
+    pub auth: IpsecAuthConfig,
 }
 
-pub enum Topology {
+pub enum IpsecTopology {
     PointToPoint,
     AdHoc,
     SiteToSite,
 }
 
-pub enum AuthConfig {
-    Psk(Secret),
-    Certificate(CertificateConfig),
-    EapTls(EapConfig),
+pub enum IpsecAuthConfig {
+    Psk(IpsecSecret),
+    Certificate(IpsecCertificateConfig),
+    EapTls(IpsecEapTlsConfig),
 }
 
 pub struct IpsecLease {
@@ -289,10 +289,10 @@ pub struct IpsecLease {
     pub xfrm_interface: Option<String>,
     pub if_id: u32,
     pub reqid: u32,
-    pub local_selectors: Vec<TrafficSelector>,
-    pub remote_selectors: Vec<TrafficSelector>,
-    pub local_inner_addresses: Vec<IpNet>,
-    pub remote_inner_addresses: Vec<IpNet>,
+    pub local_selectors: Vec<IpsecTrafficSelector>,
+    pub remote_selectors: Vec<IpsecTrafficSelector>,
+    pub local_inner_addresses: Vec<IpsecIpNet>,
+    pub remote_inner_addresses: Vec<IpsecIpNet>,
     pub dns: Vec<IpAddr>,
     pub expires_at: Option<SystemTime>,
 }
@@ -302,19 +302,19 @@ pub enum IpsecEvent {
     ChildSaReady {
         connection: String,
         peer_index: usize,
-        child: ChildSaHandle,
+        child: IpsecChildSaHandle,
         lease: IpsecLease,
     },
     ChildSaRefreshed {
         connection: String,
         peer_index: usize,
-        child: ChildSaHandle,
+        child: IpsecChildSaHandle,
         lease: IpsecLease,
     },
     ChildSaRemoved {
         connection: String,
         peer_index: usize,
-        reason: ChildSaRemovalReason,
+        reason: IpsecChildSaRemovalReason,
     },
     Error { connection: String, error: IpsecError },
 }
@@ -328,7 +328,7 @@ impl IpsecClient {
 }
 ```
 
-`ChildSaHandle` is an opaque, non-`Debug` handle containing the Child SA
+`IpsecChildSaHandle` is an opaque, non-`Debug` handle containing the Child SA
 selectors, SPIs, algorithms, and keys. Keys are zeroized on drop. The
 handle is passed to `XfrmManager::install()`; callers cannot read raw
 keys through the public API. A rekey produces a new handle and the old
@@ -352,13 +352,13 @@ impl XfrmManager {
 
     pub async fn install(
         &mut self,
-        child: &ChildSaHandle,
-        spec: &InstallSpec,
-    ) -> Result<InstalledChildSa, IpsecError>;
+        child: &IpsecChildSaHandle,
+        spec: &XfrmInstallSpec,
+    ) -> Result<XfrmInstalledChildSa, IpsecError>;
 
     pub async fn remove(
         &mut self,
-        installed: &InstalledChildSa,
+        installed: &XfrmInstalledChildSa,
     ) -> Result<(), IpsecError>;
 
     pub async fn remove_interface(
@@ -370,9 +370,9 @@ impl XfrmManager {
 }
 ```
 
-`InstallSpec` includes XFRM interface name/`if_id`, `reqid`, mode
+`XfrmInstallSpec` includes XFRM interface name/`if_id`, `reqid`, mode
 (transport/tunnel), optional marks, lifetimes, replay/ESN, and policy
-priority. `InstalledChildSa` records enough identity to remove exactly
+priority. `XfrmInstalledChildSa` records enough identity to remove exactly
 the installed SAs and policies later.
 
 ### 6.3 Convenience layer for shulid
@@ -492,9 +492,9 @@ Use `netlink-packet-xfrm` message types and attributes directly:
   policy-based XFRM as a documented exception.
 - Never install ordinary routes, addresses, DNS, or firewall rules.
 
-### 8.3 Topology mapping
+### 8.3 IpsecTopology mapping
 
-| Topology | Peers | Child SA mode | Selectors | XFRM interface |
+| IpsecTopology | Peers | Child SA mode | Selectors | XFRM interface |
 | --- | --- | --- | --- | --- |
 | Point-to-point | 1 | transport or tunnel | host or host-to-subnet | One per connection; route-based by default |
 | Ad-hoc | N static peers | transport or tunnel | per-peer host/subnet | One per peer |
@@ -600,7 +600,7 @@ Tasks:
 
 - X.509 parsing, chain construction, validity checks, and signature
   verification.
-- Identity matching for IPv4, IPv6, FQDN, RFC 822, and DER names.
+- IpsecIdentity matching for IPv4, IPv6, FQDN, RFC 822, and DER names.
 - Certificate request handling and selection of local credentials.
 - RSA, ECDSA, and EdDSA authentication where the crypto library
   supports them.
@@ -656,7 +656,7 @@ Size: 3-4 weeks. Depends on: M4.
 
 Tasks:
 
-- Implement the public `IpsecClient`, event, lease, and `ChildSaHandle`
+- Implement the public `IpsecClient`, event, lease, and `IpsecChildSaHandle`
   APIs.
 - Implement the public `XfrmManager` API and ownership model.
 - Implement point-to-point, site-to-site, and static ad-hoc topologies.
@@ -904,7 +904,7 @@ The feasibility decisions are now recorded here:
 ### Implemented scope
 
 - `shuli-ipsec` workspace crate with public config, event, lease,
-  `IpsecClient`, `ChildSaHandle`, `XfrmManager`, `InstallSpec`, and
+  `IpsecClient`, `IpsecChildSaHandle`, `XfrmManager`, `XfrmInstallSpec`, and
   ownership-scoped cleanup APIs.
 - IKEv2 codec, PRF/PRF+, AEAD and AES-CBC/HMAC, DH (ECP/X25519/MODP),
   proposal negotiation, PSK and X.509 authentication, EAP-TLS client
