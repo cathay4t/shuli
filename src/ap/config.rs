@@ -24,13 +24,13 @@ pub struct ApConfig {
     pub control_socket: Option<PathBuf>,
     /// One entry per wiphy AP radio.
     #[serde(default)]
-    pub radios: Vec<RadioConfig>,
+    pub radios: Vec<ApRadioConfig>,
 }
 
 /// One AP radio (wiphy) and its BSSes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct RadioConfig {
+pub struct ApRadioConfig {
     /// Wiphy name, e.g. `phy1`.
     #[serde(default)]
     pub phy: Option<String>,
@@ -45,7 +45,7 @@ pub struct RadioConfig {
     pub hw_mode: String,
     /// Explicit operating band. `auto` infers 2.4/5 GHz from `hw_mode`.
     #[serde(default)]
-    pub band: RadioBand,
+    pub band: ApRadioBand,
     /// Beacon interval in time units (1024 microseconds).
     #[serde(default = "default_beacon_interval")]
     pub beacon_int: u16,
@@ -73,7 +73,7 @@ pub struct RadioConfig {
     pub require_ht: bool,
     /// Operating channel width in MHz.
     #[serde(default)]
-    pub channel_width: ChannelWidth,
+    pub channel_width: ApChannelWidth,
     /// Secondary channel position for 40 MHz operation: `-1` below or
     /// `1` above the primary channel.
     #[serde(default)]
@@ -108,17 +108,17 @@ pub struct RadioConfig {
     pub ieee80211h: bool,
     /// BSSes served by this radio.
     #[serde(default)]
-    pub bss: Vec<BssConfig>,
+    pub bss: Vec<ApBssConfig>,
 }
 
-impl Default for RadioConfig {
+impl Default for ApRadioConfig {
     fn default() -> Self {
         Self {
             phy: None,
             interface: None,
             channel: default_channel(),
             hw_mode: default_hw_mode(),
-            band: RadioBand::Auto,
+            band: ApRadioBand::Auto,
             beacon_int: default_beacon_interval(),
             supported_rates: None,
             basic_rates: None,
@@ -126,7 +126,7 @@ impl Default for RadioConfig {
             ieee80211d: false,
             ieee80211n: false,
             require_ht: false,
-            channel_width: ChannelWidth::Mhz20,
+            channel_width: ApChannelWidth::Mhz20,
             secondary_channel: None,
             center_channel: None,
             ieee80211ac: false,
@@ -142,7 +142,7 @@ impl Default for RadioConfig {
     }
 }
 
-impl RadioConfig {
+impl ApRadioConfig {
     /// Create a radio configuration for a channel and legacy mode.
     pub fn new(channel: u32, hw_mode: impl Into<String>) -> Self {
         Self {
@@ -175,7 +175,7 @@ impl RadioConfig {
         self
     }
 
-    pub fn with_band(mut self, band: RadioBand) -> Self {
+    pub fn with_band(mut self, band: ApRadioBand) -> Self {
         self.band = band;
         self
     }
@@ -221,7 +221,7 @@ impl RadioConfig {
         self
     }
 
-    pub fn with_channel_width(mut self, width: ChannelWidth) -> Self {
+    pub fn with_channel_width(mut self, width: ApChannelWidth) -> Self {
         self.channel_width = width;
         self
     }
@@ -282,21 +282,21 @@ impl RadioConfig {
         self
     }
 
-    pub fn with_bss(mut self, bss: Vec<BssConfig>) -> Self {
+    pub fn with_bss(mut self, bss: Vec<ApBssConfig>) -> Self {
         self.bss = bss;
         self
     }
 
     pub(crate) fn is_6ghz(&self) -> bool {
-        self.band == RadioBand::Ghz6
+        self.band == ApRadioBand::Ghz6
     }
 
     pub(crate) fn frequency(&self) -> Result<u32, WifiError> {
         match self.band {
-            RadioBand::Auto => {
+            ApRadioBand::Auto => {
                 crate::nl::channel_frequency(self.channel, &self.hw_mode)
             }
-            RadioBand::Ghz2 => {
+            ApRadioBand::Ghz2 => {
                 if !matches!(self.hw_mode.as_str(), "b" | "g") {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -305,7 +305,7 @@ impl RadioConfig {
                 }
                 crate::nl::channel_frequency(self.channel, &self.hw_mode)
             }
-            RadioBand::Ghz5 => {
+            ApRadioBand::Ghz5 => {
                 if self.hw_mode != "a" {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -314,7 +314,7 @@ impl RadioConfig {
                 }
                 crate::nl::channel_frequency(self.channel, &self.hw_mode)
             }
-            RadioBand::Ghz6 => {
+            ApRadioBand::Ghz6 => {
                 if self.hw_mode != "a" {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -431,7 +431,7 @@ impl RadioConfig {
 )]
 #[serde(try_from = "u16", into = "u16")]
 #[non_exhaustive]
-pub enum ChannelWidth {
+pub enum ApChannelWidth {
     #[default]
     Mhz20 = 20,
     Mhz40 = 40,
@@ -440,7 +440,7 @@ pub enum ChannelWidth {
     Mhz320 = 320,
 }
 
-impl TryFrom<u16> for ChannelWidth {
+impl TryFrom<u16> for ApChannelWidth {
     type Error = String;
 
     fn try_from(value: u16) -> Result<Self, Self::Error> {
@@ -455,8 +455,8 @@ impl TryFrom<u16> for ChannelWidth {
     }
 }
 
-impl From<ChannelWidth> for u16 {
-    fn from(value: ChannelWidth) -> Self {
+impl From<ApChannelWidth> for u16 {
+    fn from(value: ApChannelWidth) -> Self {
         value as u16
     }
 }
@@ -467,7 +467,7 @@ impl From<ChannelWidth> for u16 {
 )]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum RadioBand {
+pub enum ApRadioBand {
     #[default]
     Auto,
     Ghz2,
@@ -531,7 +531,7 @@ fn rate_allowed_in_mode(rate: u16, hw_mode: &str) -> bool {
 /// One BSS (SSID) on a radio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct BssConfig {
+pub struct ApBssConfig {
     pub ssid: String,
     /// Interface name. The primary BSS uses the radio interface; secondary
     /// BSSes get a generated name when this is absent.
@@ -550,7 +550,7 @@ pub struct BssConfig {
     /// Hostapd-compatible hidden SSID mode: 0 visible, 1 zero-length
     /// SSID, or 2 zero-filled SSID contents.
     #[serde(default)]
-    pub ignore_broadcast_ssid: IgnoreBroadcastSsid,
+    pub ignore_broadcast_ssid: ApIgnoreBroadcastSsid,
     /// Legacy boolean hidden-SSID option. It selects mode 1 unless
     /// `ignore_broadcast_ssid` explicitly selects a nonzero mode.
     #[serde(default)]
@@ -582,7 +582,7 @@ pub struct BssConfig {
     pub ap_isolate: bool,
     /// Hostapd-compatible MAC filtering policy.
     #[serde(default)]
-    pub macaddr_acl: MacAddrAcl,
+    pub macaddr_acl: ApMacAddrAcl,
     /// File containing one accepted station MAC address per line.
     #[serde(default)]
     pub accept_mac_file: Option<PathBuf>,
@@ -602,10 +602,10 @@ pub struct BssConfig {
     #[serde(default)]
     pub nas_identifier: Option<String>,
     #[serde(default)]
-    pub security: SecurityConfig,
+    pub security: ApSecurityConfig,
 }
 
-impl BssConfig {
+impl ApBssConfig {
     /// A visible, open BSS with the given SSID.
     pub fn new(ssid: &str) -> Self {
         Self {
@@ -613,7 +613,7 @@ impl BssConfig {
             interface: None,
             bssid: None,
             dtim_period: default_dtim_period(),
-            ignore_broadcast_ssid: IgnoreBroadcastSsid::Visible,
+            ignore_broadcast_ssid: ApIgnoreBroadcastSsid::Visible,
             hidden: false,
             wmm_enabled: false,
             wmm_uapsd: false,
@@ -622,7 +622,7 @@ impl BssConfig {
             max_listen_interval: default_max_listen_interval(),
             bridge: None,
             ap_isolate: false,
-            macaddr_acl: MacAddrAcl::default(),
+            macaddr_acl: ApMacAddrAcl::default(),
             accept_mac_file: None,
             deny_mac_file: None,
             wpa_group_rekey: default_wpa_group_rekey(),
@@ -630,7 +630,7 @@ impl BssConfig {
             bss_transition: false,
             rrm_neighbor_report: false,
             nas_identifier: None,
-            security: SecurityConfig::default(),
+            security: ApSecurityConfig::default(),
         }
     }
 
@@ -666,7 +666,7 @@ impl BssConfig {
 
     pub fn with_ignore_broadcast_ssid(
         mut self,
-        mode: IgnoreBroadcastSsid,
+        mode: ApIgnoreBroadcastSsid,
     ) -> Self {
         self.ignore_broadcast_ssid = mode;
         self
@@ -712,7 +712,7 @@ impl BssConfig {
         self
     }
 
-    pub fn with_macaddr_acl(mut self, acl: MacAddrAcl) -> Self {
+    pub fn with_macaddr_acl(mut self, acl: ApMacAddrAcl) -> Self {
         self.macaddr_acl = acl;
         self
     }
@@ -751,19 +751,19 @@ impl BssConfig {
         self
     }
 
-    pub fn with_security(mut self, security: SecurityConfig) -> Self {
+    pub fn with_security(mut self, security: ApSecurityConfig) -> Self {
         self.security = security;
         self
     }
 
     /// Effective hidden-SSID mode, honoring the legacy `hidden` flag.
-    pub(crate) fn hidden_ssid_mode(&self) -> IgnoreBroadcastSsid {
-        if self.ignore_broadcast_ssid != IgnoreBroadcastSsid::Visible {
+    pub(crate) fn hidden_ssid_mode(&self) -> ApIgnoreBroadcastSsid {
+        if self.ignore_broadcast_ssid != ApIgnoreBroadcastSsid::Visible {
             self.ignore_broadcast_ssid
         } else if self.hidden {
-            IgnoreBroadcastSsid::ZeroLength
+            ApIgnoreBroadcastSsid::ZeroLength
         } else {
-            IgnoreBroadcastSsid::Visible
+            ApIgnoreBroadcastSsid::Visible
         }
     }
 }
@@ -774,7 +774,7 @@ impl BssConfig {
 )]
 #[serde(try_from = "u8", into = "u8")]
 #[non_exhaustive]
-pub enum MacAddrAcl {
+pub enum ApMacAddrAcl {
     /// Accept stations unless they are in the deny list.
     #[default]
     AcceptUnlessDenied,
@@ -782,7 +782,7 @@ pub enum MacAddrAcl {
     DenyUnlessAccepted,
 }
 
-impl TryFrom<u8> for MacAddrAcl {
+impl TryFrom<u8> for ApMacAddrAcl {
     type Error = String;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
@@ -794,11 +794,11 @@ impl TryFrom<u8> for MacAddrAcl {
     }
 }
 
-impl From<MacAddrAcl> for u8 {
-    fn from(value: MacAddrAcl) -> Self {
+impl From<ApMacAddrAcl> for u8 {
+    fn from(value: ApMacAddrAcl) -> Self {
         match value {
-            MacAddrAcl::AcceptUnlessDenied => 0,
-            MacAddrAcl::DenyUnlessAccepted => 1,
+            ApMacAddrAcl::AcceptUnlessDenied => 0,
+            ApMacAddrAcl::DenyUnlessAccepted => 1,
         }
     }
 }
@@ -809,7 +809,7 @@ impl From<MacAddrAcl> for u8 {
 )]
 #[serde(try_from = "u8", into = "u8")]
 #[non_exhaustive]
-pub enum IgnoreBroadcastSsid {
+pub enum ApIgnoreBroadcastSsid {
     /// Advertise the SSID normally (mode 0).
     #[default]
     Visible,
@@ -820,7 +820,7 @@ pub enum IgnoreBroadcastSsid {
     ZeroContents,
 }
 
-impl TryFrom<u8> for IgnoreBroadcastSsid {
+impl TryFrom<u8> for ApIgnoreBroadcastSsid {
     type Error = String;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
@@ -833,26 +833,26 @@ impl TryFrom<u8> for IgnoreBroadcastSsid {
     }
 }
 
-impl From<IgnoreBroadcastSsid> for u8 {
-    fn from(value: IgnoreBroadcastSsid) -> Self {
+impl From<ApIgnoreBroadcastSsid> for u8 {
+    fn from(value: ApIgnoreBroadcastSsid) -> Self {
         match value {
-            IgnoreBroadcastSsid::Visible => 0,
-            IgnoreBroadcastSsid::ZeroLength => 1,
-            IgnoreBroadcastSsid::ZeroContents => 2,
+            ApIgnoreBroadcastSsid::Visible => 0,
+            ApIgnoreBroadcastSsid::ZeroLength => 1,
+            ApIgnoreBroadcastSsid::ZeroContents => 2,
         }
     }
 }
 
-impl SecurityConfig {
+impl ApSecurityConfig {
     /// Create a security configuration with the given mode and defaults.
-    pub fn new(mode: SecurityMode) -> Self {
+    pub fn new(mode: ApSecurityMode) -> Self {
         Self {
             mode,
             ..Self::default()
         }
     }
 
-    pub fn with_mode(mut self, mode: SecurityMode) -> Self {
+    pub fn with_mode(mut self, mode: ApSecurityMode) -> Self {
         self.mode = mode;
         self
     }
@@ -889,7 +889,7 @@ impl SecurityConfig {
         self
     }
 
-    pub fn with_sae_pwe(mut self, pwe: SaePwe) -> Self {
+    pub fn with_sae_pwe(mut self, pwe: ApSaePwe) -> Self {
         self.sae_pwe = pwe;
         self
     }
@@ -899,7 +899,7 @@ impl SecurityConfig {
         self
     }
 
-    pub fn with_pmf(mut self, pmf: Pmf) -> Self {
+    pub fn with_pmf(mut self, pmf: ApPmf) -> Self {
         self.pmf = pmf;
         self
     }
@@ -914,17 +914,17 @@ impl SecurityConfig {
         self
     }
 
-    pub fn with_pairwise_cipher(mut self, cipher: Cipher) -> Self {
+    pub fn with_pairwise_cipher(mut self, cipher: ApCipher) -> Self {
         self.pairwise_cipher = cipher;
         self
     }
 
-    pub fn with_group_cipher(mut self, cipher: Cipher) -> Self {
+    pub fn with_group_cipher(mut self, cipher: ApCipher) -> Self {
         self.group_cipher = cipher;
         self
     }
 
-    pub fn with_group_mgmt_cipher(mut self, cipher: Cipher) -> Self {
+    pub fn with_group_mgmt_cipher(mut self, cipher: ApCipher) -> Self {
         self.group_mgmt_cipher = cipher;
         self
     }
@@ -960,12 +960,15 @@ impl SecurityConfig {
         self
     }
 
-    pub fn with_ft(mut self, ft: impl Into<Option<FtConfig>>) -> Self {
+    pub fn with_ft(mut self, ft: impl Into<Option<ApFtConfig>>) -> Self {
         self.ft = ft.into();
         self
     }
 
-    pub fn with_eap(mut self, eap: impl Into<Option<EapServerConfig>>) -> Self {
+    pub fn with_eap(
+        mut self,
+        eap: impl Into<Option<ApEapServerConfig>>,
+    ) -> Self {
         self.eap = eap.into();
         self
     }
@@ -973,7 +976,7 @@ impl SecurityConfig {
     /// WPA2-PSK with a passphrase.
     pub fn wpa2_psk(passphrase: &str) -> Self {
         Self {
-            mode: SecurityMode::Wpa2Psk,
+            mode: ApSecurityMode::Wpa2Psk,
             passphrase: Some(passphrase.to_string()),
             ..Default::default()
         }
@@ -982,9 +985,9 @@ impl SecurityConfig {
     /// WPA3-SAE with a password.
     pub fn sae(password: &str) -> Self {
         Self {
-            mode: SecurityMode::Sae,
+            mode: ApSecurityMode::Sae,
             sae_password: Some(password.to_string()),
-            pmf: Pmf::Required,
+            pmf: ApPmf::Required,
             ..Default::default()
         }
     }
@@ -993,9 +996,9 @@ impl SecurityConfig {
 /// Security configuration of a BSS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct SecurityConfig {
+pub struct ApSecurityConfig {
     #[serde(default)]
-    pub mode: SecurityMode,
+    pub mode: ApSecurityMode,
     /// WPA-PSK passphrase (8..=63 ASCII characters) or 64 hex digits.
     #[serde(default)]
     pub passphrase: Option<String>,
@@ -1010,12 +1013,12 @@ pub struct SecurityConfig {
     #[serde(default)]
     pub sae_password_id: Option<String>,
     #[serde(default)]
-    pub sae_pwe: SaePwe,
+    pub sae_pwe: ApSaePwe,
     /// Accepted SAE finite-cyclic groups in preference order.
     #[serde(default = "default_sae_groups")]
     pub sae_groups: Vec<u16>,
     #[serde(default)]
-    pub pmf: Pmf,
+    pub pmf: ApPmf,
     /// Operating Channel Validation: advertise OCVC support and require
     /// the peer to include an OCI KDE in the 4-way handshake. OCV requires
     /// management frame protection.
@@ -1026,11 +1029,11 @@ pub struct SecurityConfig {
     #[serde(default)]
     pub beacon_prot: bool,
     #[serde(default)]
-    pub pairwise_cipher: Cipher,
+    pub pairwise_cipher: ApCipher,
     #[serde(default)]
-    pub group_cipher: Cipher,
+    pub group_cipher: ApCipher,
     #[serde(default = "default_group_mgmt_cipher")]
-    pub group_mgmt_cipher: Cipher,
+    pub group_mgmt_cipher: ApCipher,
     /// Transition Disable KDE bitmap, e.g. `0x08`.
     #[serde(default)]
     pub transition_disable: Option<u8>,
@@ -1047,26 +1050,26 @@ pub struct SecurityConfig {
     #[serde(default)]
     pub okc: bool,
     #[serde(default)]
-    pub ft: Option<FtConfig>,
+    pub ft: Option<ApFtConfig>,
     #[serde(default)]
-    pub eap: Option<EapServerConfig>,
+    pub eap: Option<ApEapServerConfig>,
 }
 
-impl Default for SecurityConfig {
+impl Default for ApSecurityConfig {
     fn default() -> Self {
         Self {
-            mode: SecurityMode::default(),
+            mode: ApSecurityMode::default(),
             passphrase: None,
             wpa_psk_file: None,
             sae_password: None,
             sae_password_id: None,
-            sae_pwe: SaePwe::default(),
+            sae_pwe: ApSaePwe::default(),
             sae_groups: default_sae_groups(),
-            pmf: Pmf::default(),
+            pmf: ApPmf::default(),
             ocv: false,
             beacon_prot: false,
-            pairwise_cipher: Cipher::default(),
-            group_cipher: Cipher::default(),
+            pairwise_cipher: ApCipher::default(),
+            group_cipher: ApCipher::default(),
             group_mgmt_cipher: default_group_mgmt_cipher(),
             transition_disable: None,
             extended_key_id: false,
@@ -1085,7 +1088,7 @@ impl Default for SecurityConfig {
 )]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum SecurityMode {
+pub enum ApSecurityMode {
     #[default]
     Open,
     Wpa2Psk,
@@ -1104,7 +1107,7 @@ pub enum SecurityMode {
 )]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
-pub enum SaePwe {
+pub enum ApSaePwe {
     #[default]
     Auto,
     #[serde(rename = "h2e")]
@@ -1119,19 +1122,19 @@ pub enum SaePwe {
 )]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
-pub enum Pmf {
+pub enum ApPmf {
     #[default]
     Disabled,
     Optional,
     Required,
 }
 
-/// Cipher suite names used in the YAML configuration.
+/// ApCipher suite names used in the YAML configuration.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[non_exhaustive]
-pub enum Cipher {
+pub enum ApCipher {
     #[default]
     #[serde(rename = "ccmp")]
     Ccmp128,
@@ -1153,7 +1156,7 @@ pub enum Cipher {
     BipGmac256,
 }
 
-impl Cipher {
+impl ApCipher {
     /// Key length in octets (IEEE 802.11-2024 Table 9-188).
     pub fn key_len(self) -> u16 {
         match self {
@@ -1201,7 +1204,7 @@ impl Cipher {
 /// Fast BSS Transition AP configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct FtConfig {
+pub struct ApFtConfig {
     /// Mobility domain, 2 octets hex (e.g. `a1b2`).
     #[serde(default)]
     pub mobility_domain: Option<String>,
@@ -1210,12 +1213,12 @@ pub struct FtConfig {
     #[serde(default)]
     pub pmk_r1_push: bool,
     #[serde(default)]
-    pub r0kh: Vec<R0khEntry>,
+    pub r0kh: Vec<ApR0khEntry>,
     #[serde(default)]
-    pub r1kh: Vec<R1khEntry>,
+    pub r1kh: Vec<ApR1khEntry>,
 }
 
-impl FtConfig {
+impl ApFtConfig {
     /// Create an FT configuration with a mobility domain.
     pub fn new(mobility_domain: impl Into<String>) -> Self {
         Self {
@@ -1245,12 +1248,12 @@ impl FtConfig {
         self
     }
 
-    pub fn with_r0kh(mut self, entries: Vec<R0khEntry>) -> Self {
+    pub fn with_r0kh(mut self, entries: Vec<ApR0khEntry>) -> Self {
         self.r0kh = entries;
         self
     }
 
-    pub fn with_r1kh(mut self, entries: Vec<R1khEntry>) -> Self {
+    pub fn with_r1kh(mut self, entries: Vec<ApR1khEntry>) -> Self {
         self.r1kh = entries;
         self
     }
@@ -1259,13 +1262,13 @@ impl FtConfig {
 /// R0KH key entry (`r0kh=<bssid> <nas-id> <key>`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct R0khEntry {
+pub struct ApR0khEntry {
     pub bssid: String,
     pub nas_id: String,
     pub key: String,
 }
 
-impl R0khEntry {
+impl ApR0khEntry {
     /// Create an R0KH key entry.
     pub fn new(
         bssid: impl Into<String>,
@@ -1298,12 +1301,12 @@ impl R0khEntry {
 /// R1KH key entry (`r1kh=<bssid> <key>`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct R1khEntry {
+pub struct ApR1khEntry {
     pub bssid: String,
     pub key: String,
 }
 
-impl R1khEntry {
+impl ApR1khEntry {
     /// Create an R1KH key entry.
     pub fn new(bssid: impl Into<String>, key: impl Into<String>) -> Self {
         Self {
@@ -1329,7 +1332,7 @@ impl R1khEntry {
 )]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum EapMethod {
+pub enum ApEapMethod {
     #[default]
     Tls,
     Mschapv2,
@@ -1339,9 +1342,9 @@ pub enum EapMethod {
 /// Internal EAP server configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct EapServerConfig {
+pub struct ApEapServerConfig {
     #[serde(default)]
-    pub method: EapMethod,
+    pub method: ApEapMethod,
     #[serde(default)]
     pub ca_cert: String,
     #[serde(default)]
@@ -1353,16 +1356,16 @@ pub struct EapServerConfig {
     pub users: Option<String>,
 }
 
-impl EapServerConfig {
+impl ApEapServerConfig {
     /// Create an EAP server configuration with the selected method.
-    pub fn new(method: EapMethod) -> Self {
+    pub fn new(method: ApEapMethod) -> Self {
         Self {
             method,
             ..Self::default()
         }
     }
 
-    pub fn with_method(mut self, method: EapMethod) -> Self {
+    pub fn with_method(mut self, method: ApEapMethod) -> Self {
         self.method = method;
         self
     }
@@ -1390,7 +1393,7 @@ impl EapServerConfig {
 
 impl ApConfig {
     /// Create an AP configuration with the given radios.
-    pub fn new(radios: Vec<RadioConfig>) -> Self {
+    pub fn new(radios: Vec<ApRadioConfig>) -> Self {
         Self {
             control_socket: None,
             radios,
@@ -1406,7 +1409,7 @@ impl ApConfig {
         self
     }
 
-    pub fn with_radios(mut self, radios: Vec<RadioConfig>) -> Self {
+    pub fn with_radios(mut self, radios: Vec<ApRadioConfig>) -> Self {
         self.radios = radios;
         self
     }
@@ -1523,7 +1526,7 @@ impl ApConfig {
                 ));
             }
             if radio.ieee80211ax
-                && radio.channel_width == ChannelWidth::Mhz80
+                && radio.channel_width == ApChannelWidth::Mhz80
                 && !radio.ieee80211ac
                 && !radio.is_6ghz()
             {
@@ -1533,7 +1536,7 @@ impl ApConfig {
                 ));
             }
             match radio.channel_width {
-                ChannelWidth::Mhz20 => {
+                ApChannelWidth::Mhz20 => {
                     if radio.secondary_channel.is_some() {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
@@ -1547,7 +1550,7 @@ impl ApConfig {
                         ));
                     }
                 }
-                ChannelWidth::Mhz40 => {
+                ApChannelWidth::Mhz40 => {
                     if !radio.ieee80211n && !radio.is_6ghz() {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
@@ -1568,7 +1571,7 @@ impl ApConfig {
                         ));
                     }
                 }
-                ChannelWidth::Mhz80 => {
+                ApChannelWidth::Mhz80 => {
                     if !radio.ieee80211ac && !radio.is_6ghz() {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
@@ -1588,7 +1591,7 @@ impl ApConfig {
                         ));
                     }
                 }
-                ChannelWidth::Mhz160 | ChannelWidth::Mhz320 => {
+                ApChannelWidth::Mhz160 | ApChannelWidth::Mhz320 => {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
@@ -1693,9 +1696,9 @@ impl ApConfig {
                     }
                     if !matches!(
                         bss.security.mode,
-                        SecurityMode::Wpa2Psk
-                            | SecurityMode::Wpa2PskSha256
-                            | SecurityMode::FtPsk
+                        ApSecurityMode::Wpa2Psk
+                            | ApSecurityMode::Wpa2PskSha256
+                            | ApSecurityMode::FtPsk
                     ) {
                         return Err(WifiError::new(
                             ErrorKind::InvalidConfig,
@@ -1710,7 +1713,7 @@ impl ApConfig {
                 if bss.security.okc
                     && !matches!(
                         bss.security.mode,
-                        SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                        ApSecurityMode::Wpa2Psk | ApSecurityMode::Wpa2PskSha256
                     )
                 {
                     return Err(WifiError::new(
@@ -1749,10 +1752,10 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if security.mode != SecurityMode::Open
-                    && security.pmf != Pmf::Disabled
-                    && (security.pairwise_cipher == Cipher::Tkip
-                        || security.group_cipher == Cipher::Tkip)
+                if security.mode != ApSecurityMode::Open
+                    && security.pmf != ApPmf::Disabled
+                    && (security.pairwise_cipher == ApCipher::Tkip
+                        || security.group_cipher == ApCipher::Tkip)
                 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -1765,11 +1768,11 @@ impl ApConfig {
                 }
                 if matches!(
                     security.mode,
-                    SecurityMode::Sae
-                        | SecurityMode::Owe
-                        | SecurityMode::Wpa3Eap
-                        | SecurityMode::FtSae
-                ) && security.pmf == Pmf::Disabled
+                    ApSecurityMode::Sae
+                        | ApSecurityMode::Owe
+                        | ApSecurityMode::Wpa3Eap
+                        | ApSecurityMode::FtSae
+                ) && security.pmf == ApPmf::Disabled
                 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -1779,8 +1782,8 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if security.mode == SecurityMode::Wpa3Eap
-                    && security.pmf != Pmf::Required
+                if security.mode == ApSecurityMode::Wpa3Eap
+                    && security.pmf != ApPmf::Required
                 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -1790,8 +1793,8 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if security.mode == SecurityMode::FtSae
-                    && security.pmf != Pmf::Required
+                if security.mode == ApSecurityMode::FtSae
+                    && security.pmf != ApPmf::Required
                 {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
@@ -1801,7 +1804,7 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if security.ocv && security.pmf == Pmf::Disabled {
+                if security.ocv && security.pmf == ApPmf::Disabled {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
@@ -1811,7 +1814,7 @@ impl ApConfig {
                         ),
                     ));
                 }
-                if security.beacon_prot && security.pmf == Pmf::Disabled {
+                if security.beacon_prot && security.pmf == ApPmf::Disabled {
                     return Err(WifiError::new(
                         ErrorKind::InvalidConfig,
                         format!(
@@ -1863,7 +1866,7 @@ impl ApConfig {
                         ));
                     }
                 }
-                if bss.security.mode == SecurityMode::Open
+                if bss.security.mode == ApSecurityMode::Open
                     && bss.security.eap.is_some()
                 {
                     return Err(WifiError::new(
@@ -1876,7 +1879,7 @@ impl ApConfig {
                 }
                 if matches!(
                     bss.security.mode,
-                    SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
+                    ApSecurityMode::Wpa2Eap | ApSecurityMode::Wpa3Eap
                 ) {
                     let Some(eap) = bss.security.eap.as_ref() else {
                         return Err(WifiError::new(
@@ -1889,7 +1892,7 @@ impl ApConfig {
                         ));
                     };
                     match eap.method {
-                        EapMethod::Tls => {
+                        ApEapMethod::Tls => {
                             for (field, value) in [
                                 ("ca_cert", eap.ca_cert.as_str()),
                                 ("server_cert", eap.server_cert.as_str()),
@@ -1906,7 +1909,7 @@ impl ApConfig {
                                 }
                             }
                         }
-                        EapMethod::Mschapv2 => {
+                        ApEapMethod::Mschapv2 => {
                             if eap.users.is_none() {
                                 return Err(WifiError::new(
                                     ErrorKind::InvalidConfig,
@@ -1918,7 +1921,7 @@ impl ApConfig {
                                 ));
                             }
                         }
-                        EapMethod::Md5 => {
+                        ApEapMethod::Md5 => {
                             return Err(WifiError::new(
                                 ErrorKind::InvalidConfig,
                                 format!(
@@ -1987,8 +1990,8 @@ fn default_sae_groups() -> Vec<u16> {
     vec![19]
 }
 
-fn default_group_mgmt_cipher() -> Cipher {
-    Cipher::BipCmac128
+fn default_group_mgmt_cipher() -> ApCipher {
+    ApCipher::BipCmac128
 }
 
 fn serialize_opt_mac<S>(

@@ -25,9 +25,10 @@ pub use shuli_core::{ErrorKind, WifiError};
 pub use self::{
     ap::{ApDaemon, run_daemon},
     config::{
-        ApConfig, BssConfig, ChannelWidth, Cipher, EapMethod, EapServerConfig,
-        FtConfig, IgnoreBroadcastSsid, MacAddrAcl, Pmf, R0khEntry, R1khEntry,
-        RadioBand, RadioConfig, SaePwe, SecurityConfig, SecurityMode,
+        ApBssConfig, ApChannelWidth, ApCipher, ApConfig, ApEapMethod,
+        ApEapServerConfig, ApFtConfig, ApIgnoreBroadcastSsid, ApMacAddrAcl,
+        ApPmf, ApR0khEntry, ApR1khEntry, ApRadioBand, ApRadioConfig, ApSaePwe,
+        ApSecurityConfig, ApSecurityMode,
     },
     control::{ApControlClient, ApControlRequest, ApControlResponse},
 };

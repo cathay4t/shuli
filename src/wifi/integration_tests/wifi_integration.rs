@@ -44,11 +44,11 @@ use netlink_packet_core::{NetlinkMessage, NetlinkPayload, Parseable};
 use netlink_packet_generic::GenlMessage;
 use rstest::rstest;
 #[cfg(feature = "enterprise")]
-use shuli_ap::EapServerConfig;
+use shuli_ap::ApEapServerConfig;
 use shuli_ap::{
-    ApConfig, BssConfig, ChannelWidth, Cipher, FtConfig, IgnoreBroadcastSsid,
-    Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe, SecurityConfig,
-    SecurityMode,
+    ApBssConfig, ApChannelWidth, ApCipher, ApConfig, ApFtConfig,
+    ApIgnoreBroadcastSsid, ApPmf, ApR0khEntry, ApR1khEntry, ApRadioConfig,
+    ApSaePwe, ApSecurityConfig, ApSecurityMode,
 };
 use shuli_core::{EapolKeyFrameExt, WifiMicAlg};
 use wl_nl80211::{
@@ -713,15 +713,19 @@ fn control_request(
     }
 }
 
-fn test_radio(channel: u32, hw_mode: &str, bss: Vec<BssConfig>) -> RadioConfig {
-    RadioConfig::new(channel, hw_mode)
+fn test_radio(
+    channel: u32,
+    hw_mode: &str,
+    bss: Vec<ApBssConfig>,
+) -> ApRadioConfig {
+    ApRadioConfig::new(channel, hw_mode)
         .with_interface(Some(AP_NIC.to_string()))
         .with_bss(bss)
 }
 
 /// Configuration for a plain open AP with `ssid` on `wifi_ap`.
 fn open_ap_config(ssid: &str) -> ApConfig {
-    ApConfig::new(vec![test_radio(1, "g", vec![BssConfig::new(ssid)])])
+    ApConfig::new(vec![test_radio(1, "g", vec![ApBssConfig::new(ssid)])])
 }
 
 fn bridge_ap_config() -> ApConfig {
@@ -740,10 +744,10 @@ fn acl_ap_config(accept: bool, file: &Path) -> ApConfig {
     let mut config = open_ap_config("Test-WIFI-ACL");
     let bss = &mut config.radios[0].bss[0];
     if accept {
-        bss.macaddr_acl = shuli_ap::MacAddrAcl::DenyUnlessAccepted;
+        bss.macaddr_acl = shuli_ap::ApMacAddrAcl::DenyUnlessAccepted;
         bss.accept_mac_file = Some(file.to_path_buf());
     } else {
-        bss.macaddr_acl = shuli_ap::MacAddrAcl::AcceptUnlessDenied;
+        bss.macaddr_acl = shuli_ap::ApMacAddrAcl::AcceptUnlessDenied;
         bss.deny_mac_file = Some(file.to_path_buf());
     }
     config
@@ -759,7 +763,7 @@ fn base_compat_ap_config() -> ApConfig {
     radio.ieee80211d = true;
     let bss = &mut radio.bss[0];
     bss.dtim_period = 3;
-    bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
+    bss.ignore_broadcast_ssid = ApIgnoreBroadcastSsid::ZeroContents;
     bss.wmm_enabled = true;
     config
 }
@@ -786,7 +790,7 @@ fn dfs_recovery_ap_config() -> ApConfig {
     let radio = &mut config.radios[0];
     radio.channel = 52;
     radio.hw_mode = "a".to_string();
-    radio.band = shuli_ap::RadioBand::Ghz5;
+    radio.band = shuli_ap::ApRadioBand::Ghz5;
     radio.country = Some("US".to_string());
     radio.ieee80211d = true;
     radio.ieee80211h = true;
@@ -798,7 +802,7 @@ fn acs_5ghz_ap_config() -> ApConfig {
     let radio = &mut config.radios[0];
     radio.channel = 149;
     radio.hw_mode = "a".to_string();
-    radio.band = shuli_ap::RadioBand::Ghz5;
+    radio.band = shuli_ap::ApRadioBand::Ghz5;
     radio.country = Some("CN".to_string());
     radio.ieee80211d = true;
     radio.acs = true;
@@ -811,7 +815,7 @@ fn ht40_ap_config() -> ApConfig {
     radio.channel = 6;
     radio.ieee80211n = true;
     radio.require_ht = true;
-    radio.channel_width = ChannelWidth::Mhz40;
+    radio.channel_width = ApChannelWidth::Mhz40;
     radio.secondary_channel = Some(1);
     radio.bss[0].wmm_enabled = true;
     config
@@ -820,7 +824,7 @@ fn ht40_ap_config() -> ApConfig {
 fn ht20_ap_config() -> ApConfig {
     let mut config = ht40_ap_config();
     config.radios[0].bss[0].ssid = "Test-WIFI-HT20".to_string();
-    config.radios[0].channel_width = ChannelWidth::Mhz20;
+    config.radios[0].channel_width = ApChannelWidth::Mhz20;
     config.radios[0].secondary_channel = None;
     config
 }
@@ -836,7 +840,7 @@ fn vht80_ap_config() -> ApConfig {
     radio.require_ht = true;
     radio.ieee80211ac = true;
     radio.require_vht = true;
-    radio.channel_width = ChannelWidth::Mhz80;
+    radio.channel_width = ApChannelWidth::Mhz80;
     radio.center_channel = Some(42);
     radio.bss[0].wmm_enabled = true;
     config
@@ -853,7 +857,7 @@ fn he80_ap_config() -> ApConfig {
 fn he40_ap_config() -> ApConfig {
     let mut config = he80_ap_config();
     config.radios[0].bss[0].ssid = "Test-WIFI-HE40".to_string();
-    config.radios[0].channel_width = ChannelWidth::Mhz40;
+    config.radios[0].channel_width = ApChannelWidth::Mhz40;
     config.radios[0].secondary_channel = Some(1);
     config.radios[0].center_channel = None;
     config
@@ -889,13 +893,13 @@ fn listen_interval_ap_config(max_listen_interval: u16) -> ApConfig {
 fn psk_ap_config(
     ssid: &str,
     passphrase: &str,
-    mode: SecurityMode,
-    pmf: Pmf,
+    mode: ApSecurityMode,
+    pmf: ApPmf,
     bss_transition: bool,
     rrm: bool,
 ) -> ApConfig {
-    let mut bss = BssConfig::new(ssid).with_security(
-        SecurityConfig::new(mode)
+    let mut bss = ApBssConfig::new(ssid).with_security(
+        ApSecurityConfig::new(mode)
             .with_passphrase(passphrase.to_string())
             .with_pmf(pmf),
     );
@@ -912,8 +916,8 @@ fn base_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK",
         "12345678",
-        SecurityMode::Wpa2Psk,
-        Pmf::Disabled,
+        ApSecurityMode::Wpa2Psk,
+        ApPmf::Disabled,
         true,
         true,
     )
@@ -923,8 +927,8 @@ fn rekey_ap_config(group_rekey: u32, ptk_rekey: u32) -> ApConfig {
     let mut config = psk_ap_config(
         "Test-WIFI-Rekey",
         "12345678",
-        SecurityMode::Wpa2Psk,
-        Pmf::Optional,
+        ApSecurityMode::Wpa2Psk,
+        ApPmf::Optional,
         false,
         false,
     );
@@ -937,8 +941,8 @@ fn psk_file_ap_config() -> ApConfig {
     let path = test_path("wpa_psk_file");
     std::fs::write(&path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
         .expect("write per-station PSK file");
-    let bss = BssConfig::new("Test-WIFI-PSK-File").with_security(
-        SecurityConfig::new(SecurityMode::Wpa2Psk)
+    let bss = ApBssConfig::new("Test-WIFI-PSK-File").with_security(
+        ApSecurityConfig::new(ApSecurityMode::Wpa2Psk)
             .with_wpa_psk_file(Some(path)),
     );
     ApConfig::new(vec![test_radio(1, "g", vec![bss])])
@@ -948,8 +952,8 @@ fn pmf_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK",
         "12345678",
-        SecurityMode::Wpa2Psk,
-        Pmf::Optional,
+        ApSecurityMode::Wpa2Psk,
+        ApPmf::Optional,
         false,
         false,
     )
@@ -959,8 +963,8 @@ fn pmf_required_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK-PMF-REQUIRED",
         "12345678",
-        SecurityMode::Wpa2Psk,
-        Pmf::Required,
+        ApSecurityMode::Wpa2Psk,
+        ApPmf::Required,
         false,
         false,
     )
@@ -971,15 +975,15 @@ fn hidden_psk_ap_config(mode: u8) -> ApConfig {
     let mut config = psk_ap_config(
         &ssid,
         "12345678",
-        SecurityMode::Wpa2Psk,
-        Pmf::Optional,
+        ApSecurityMode::Wpa2Psk,
+        ApPmf::Optional,
         false,
         false,
     );
     config.radios[0].bss[0].hidden = true;
     config.radios[0].bss[0].ignore_broadcast_ssid = match mode {
-        1 => IgnoreBroadcastSsid::ZeroLength,
-        2 => IgnoreBroadcastSsid::ZeroContents,
+        1 => ApIgnoreBroadcastSsid::ZeroLength,
+        2 => ApIgnoreBroadcastSsid::ZeroContents,
         _ => panic!("unsupported hidden SSID mode {mode}"),
     };
     config
@@ -989,8 +993,8 @@ fn sha256_psk_ap_config() -> ApConfig {
     psk_ap_config(
         "Test-WIFI-PSK-SHA256",
         "12345678",
-        SecurityMode::Wpa2PskSha256,
-        Pmf::Disabled,
+        ApSecurityMode::Wpa2PskSha256,
+        ApPmf::Disabled,
         false,
         false,
     )
@@ -999,9 +1003,9 @@ fn sha256_psk_ap_config() -> ApConfig {
 /// One-BSS AP config with the given security settings.
 /// EAP server credentials shared by the Enterprise test APs.
 #[cfg(feature = "enterprise")]
-fn eap_server_config() -> EapServerConfig {
+fn eap_server_config() -> ApEapServerConfig {
     let cert_dir = test_path("certs").display().to_string();
-    EapServerConfig::new(shuli_ap::EapMethod::Tls)
+    ApEapServerConfig::new(shuli_ap::ApEapMethod::Tls)
         .with_ca_cert(format!("{cert_dir}/ca.pem"))
         .with_server_cert(format!("{cert_dir}/server.pem"))
         .with_private_key(format!("{cert_dir}/server.key"))
@@ -1012,8 +1016,8 @@ fn eap_server_config() -> EapServerConfig {
 fn wpa2_eap_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-EAP",
-        SecurityConfig::new(SecurityMode::Wpa2Eap)
-            .with_pmf(Pmf::Disabled)
+        ApSecurityConfig::new(ApSecurityMode::Wpa2Eap)
+            .with_pmf(ApPmf::Disabled)
             .with_eap(eap_server_config()),
     )
 }
@@ -1022,22 +1026,22 @@ fn wpa2_eap_ap_config() -> ApConfig {
 fn wpa3_eap_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-EAP3",
-        SecurityConfig::new(SecurityMode::Wpa3Eap)
-            .with_pmf(Pmf::Required)
+        ApSecurityConfig::new(ApSecurityMode::Wpa3Eap)
+            .with_pmf(ApPmf::Required)
             .with_eap(eap_server_config()),
     )
 }
 
-fn security_ap_config(ssid: &str, security: SecurityConfig) -> ApConfig {
-    let bss = BssConfig::new(ssid).with_security(security);
+fn security_ap_config(ssid: &str, security: ApSecurityConfig) -> ApConfig {
+    let bss = ApBssConfig::new(ssid).with_security(security);
     ApConfig::new(vec![test_radio(1, "g", vec![bss])])
 }
 
-fn sae_security() -> SecurityConfig {
-    SecurityConfig::new(SecurityMode::Sae)
+fn sae_security() -> ApSecurityConfig {
+    ApSecurityConfig::new(ApSecurityMode::Sae)
         .with_sae_password("12345678".to_string())
-        .with_sae_pwe(SaePwe::Auto)
-        .with_pmf(Pmf::Required)
+        .with_sae_pwe(ApSaePwe::Auto)
+        .with_pmf(ApPmf::Required)
 }
 
 fn sae_ap_config() -> ApConfig {
@@ -1046,7 +1050,7 @@ fn sae_ap_config() -> ApConfig {
 
 fn sae_h2e_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.sae_pwe = SaePwe::H2E;
+    security.sae_pwe = ApSaePwe::H2E;
     security_ap_config("Test-WIFI-SAE-H2E", security)
 }
 
@@ -1065,7 +1069,7 @@ fn sae_group_ap_config(group: u16) -> ApConfig {
 fn owe_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-OWE",
-        SecurityConfig::new(SecurityMode::Owe).with_pmf(Pmf::Required),
+        ApSecurityConfig::new(ApSecurityMode::Owe).with_pmf(ApPmf::Required),
     )
 }
 
@@ -1077,13 +1081,13 @@ fn sae_anti_clogging_ap_config() -> ApConfig {
 
 fn sae_hnp_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.sae_pwe = SaePwe::HnP;
+    security.sae_pwe = ApSaePwe::HnP;
     security_ap_config("Test-WIFI", security)
 }
 
 fn sae_hnp_anti_clogging_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.sae_pwe = SaePwe::HnP;
+    security.sae_pwe = ApSaePwe::HnP;
     security.anti_clogging_threshold = Some(0);
     security_ap_config("Test-WIFI", security)
 }
@@ -1108,7 +1112,7 @@ fn sae_beacon_prot_ap_config() -> ApConfig {
 
 fn sae_bip_gmac256_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.group_mgmt_cipher = Cipher::BipGmac256;
+    security.group_mgmt_cipher = ApCipher::BipGmac256;
     security_ap_config("Test-WIFI-BIP", security)
 }
 
@@ -1124,9 +1128,9 @@ fn sae_ext_key_id_ap_config() -> ApConfig {
     security_ap_config("Test-WIFI-EKID", security)
 }
 
-fn psk_bss(ssid: &str, bssid: Option<[u8; 6]>) -> BssConfig {
-    BssConfig::new(ssid).with_bssid(bssid).with_security(
-        SecurityConfig::new(SecurityMode::Wpa2Psk)
+fn psk_bss(ssid: &str, bssid: Option<[u8; 6]>) -> ApBssConfig {
+    ApBssConfig::new(ssid).with_bssid(bssid).with_security(
+        ApSecurityConfig::new(ApSecurityMode::Wpa2Psk)
             .with_passphrase("12345678".to_string()),
     )
 }
@@ -1169,12 +1173,12 @@ fn tkip_ap_config() -> ApConfig {
     let mut config = psk_ap_config(
         "Test-WIFI-TKIP",
         "12345678",
-        SecurityMode::Wpa2Psk,
-        Pmf::Disabled,
+        ApSecurityMode::Wpa2Psk,
+        ApPmf::Disabled,
         false,
         false,
     );
-    config.radios[0].bss[0].security.group_cipher = shuli_ap::Cipher::Tkip;
+    config.radios[0].bss[0].security.group_cipher = shuli_ap::ApCipher::Tkip;
     config
 }
 
@@ -2720,7 +2724,7 @@ async fn wifi_client_sae_hnp_anti_clogging() {
 /// hunting-and-pecking fallback. `sae_pwe=0` makes shuli-apd both
 /// omit SAE H2E support from its RSNXE and accept only HnP commits
 /// (`sae_status_success()` rejects the H2E status 126 with
-/// UNSPECIFIED_FAILURE). With the default `SaePwe::Auto` the client
+/// UNSPECIFIED_FAILURE). With the default `ApSaePwe::Auto` the client
 /// reads that from the scan's RSNXE up front and connects directly
 /// with HnP - no H2E commit is sent, so the reactive
 /// rejection-triggered restart (`sae_hnp_attempted`) never fires for a
@@ -4000,7 +4004,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
 async fn wifi_client_ft_sae_pmksa_reconnect() {
     init_logger();
     require_root();
-    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2E));
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(ApSaePwe::H2E));
 
     let mut config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     config.networks[0].bssid = Some([0x02, 0, 0, 0, 1, 0]);
@@ -5088,34 +5092,34 @@ async fn wifi_client_resume_cancels_retry_backoff() {
 }
 
 /// FT key holder configuration shared by both BSSes of the test ESS.
-fn ft_config() -> FtConfig {
+fn ft_config() -> ApFtConfig {
     let key =
         "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f";
-    FtConfig::new("a1b2")
+    ApFtConfig::new("a1b2")
         .with_r0_key_lifetime(10000)
         .with_pmk_r1_push(true)
         .with_r0kh(vec![
-            R0khEntry::new("02:00:00:00:01:00", "ap1", key),
-            R0khEntry::new("02:00:00:00:03:00", "ap2", key),
+            ApR0khEntry::new("02:00:00:00:01:00", "ap1", key),
+            ApR0khEntry::new("02:00:00:00:03:00", "ap2", key),
         ])
         .with_r1kh(vec![
-            R1khEntry::new("02:00:00:00:01:00", key),
-            R1khEntry::new("02:00:00:00:03:00", key),
+            ApR1khEntry::new("02:00:00:00:01:00", key),
+            ApR1khEntry::new("02:00:00:00:03:00", key),
         ])
 }
 
 /// Two-BSS FT-SAE topology on a single radio: both BSSes share the
 /// SSID and mobility domain.  `sae_pwe` selects the AP-side PWE mode:
 /// H2E for the H2E tests, HnP-only for the HnP FT roam test.
-fn ft_sae_ap_config(sae_pwe: SaePwe) -> ApConfig {
+fn ft_sae_ap_config(sae_pwe: ApSaePwe) -> ApConfig {
     let mut security = sae_security();
-    security.mode = SecurityMode::FtSae;
+    security.mode = ApSecurityMode::FtSae;
     security.sae_pwe = sae_pwe;
     security.ft = Some(ft_config());
-    let mut primary = BssConfig::new("Test-WIFI-FT");
+    let mut primary = ApBssConfig::new("Test-WIFI-FT");
     primary.nas_identifier = Some("ap1".to_string());
     primary.security = security.clone();
-    let mut secondary = BssConfig::new("Test-WIFI-FT");
+    let mut secondary = ApBssConfig::new("Test-WIFI-FT");
     secondary.bssid = Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]);
     secondary.nas_identifier = Some("ap2".to_string());
     secondary.security = security;
@@ -5124,16 +5128,16 @@ fn ft_sae_ap_config(sae_pwe: SaePwe) -> ApConfig {
 
 /// Same topology with FT-PSK (WPA2, optional PMF, BTM/11k enabled).
 fn ft_psk_ap_config() -> ApConfig {
-    let security = SecurityConfig::new(SecurityMode::FtPsk)
+    let security = ApSecurityConfig::new(ApSecurityMode::FtPsk)
         .with_passphrase("12345678".to_string())
-        .with_pmf(Pmf::Optional)
+        .with_pmf(ApPmf::Optional)
         .with_ft(ft_config());
-    let mut primary = BssConfig::new("Test-WIFI-FT")
+    let mut primary = ApBssConfig::new("Test-WIFI-FT")
         .with_bss_transition()
         .with_rrm_neighbor_report();
     primary.nas_identifier = Some("ap1".to_string());
     primary.security = security.clone();
-    let mut secondary = BssConfig::new("Test-WIFI-FT")
+    let mut secondary = ApBssConfig::new("Test-WIFI-FT")
         .with_bss_transition()
         .with_rrm_neighbor_report();
     secondary.bssid = Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]);
@@ -5151,7 +5155,7 @@ fn ft_psk_signal_ap_config() -> ApConfig {
     let band = primary.band;
     config.radios = vec![
         primary,
-        RadioConfig::new(channel, hw_mode)
+        ApRadioConfig::new(channel, hw_mode)
             .with_interface(Some(AP_NIC2.to_string()))
             .with_band(band)
             .with_bss(vec![secondary]),
@@ -5220,9 +5224,9 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, _test_name: &str) {
     init_logger();
     require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(if sae_pwe == 0 {
-        SaePwe::HnP
+        ApSaePwe::HnP
     } else {
-        SaePwe::H2E
+        ApSaePwe::H2E
     }));
 
     let config = _env.client_config("Test-WIFI-FT", Some("12345678"));
@@ -5382,7 +5386,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, _test_name: &str) {
 async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
     init_logger();
     require_root();
-    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2E));
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(ApSaePwe::H2E));
 
     let config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");
@@ -5919,7 +5923,7 @@ impl TwoApEnv {
 
         let ap1 = psk_bss("Test-WIFI-A", None).with_bss_transition();
         let ap2 = if open_ap2 {
-            BssConfig::new("Test-WIFI-B").with_bss_transition()
+            ApBssConfig::new("Test-WIFI-B").with_bss_transition()
         } else {
             psk_bss("Test-WIFI-B", None).with_bss_transition()
         };
@@ -5928,7 +5932,7 @@ impl TwoApEnv {
         let _ = std::fs::remove_file(&socket);
         let config = ApConfig::new(vec![
             test_radio(1, "g", vec![ap1]),
-            RadioConfig::new(1, "g")
+            ApRadioConfig::new(1, "g")
                 .with_interface(Some(AP_NIC2.to_string()))
                 .with_bss(vec![ap2]),
         ])

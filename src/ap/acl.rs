@@ -6,18 +6,18 @@ use std::path::Path;
 
 use shuli_core::{ErrorKind, WifiError};
 
-use crate::config::MacAddrAcl;
+use crate::config::ApMacAddrAcl;
 
 #[derive(Default)]
 pub(crate) struct MacAcl {
-    policy: MacAddrAcl,
+    policy: ApMacAddrAcl,
     accept: Vec<[u8; 6]>,
     deny: Vec<[u8; 6]>,
 }
 
 impl MacAcl {
     pub(crate) fn load(
-        policy: MacAddrAcl,
+        policy: ApMacAddrAcl,
         accept_file: Option<&Path>,
         deny_file: Option<&Path>,
     ) -> Result<Self, WifiError> {
@@ -41,14 +41,14 @@ impl MacAcl {
         if self.deny.contains(&mac) {
             return false;
         }
-        matches!(self.policy, MacAddrAcl::AcceptUnlessDenied)
+        matches!(self.policy, ApMacAddrAcl::AcceptUnlessDenied)
     }
 
     /// The equivalent kernel ACL, if one can be expressed without
     /// contradicting the accept-list precedence used by hostapd.
     pub(crate) fn kernel_acl(&self) -> Option<(u32, Vec<[u8; 6]>)> {
         let (policy, macs) = match self.policy {
-            MacAddrAcl::AcceptUnlessDenied => (
+            ApMacAddrAcl::AcceptUnlessDenied => (
                 0,
                 self.deny
                     .iter()
@@ -56,7 +56,7 @@ impl MacAcl {
                     .filter(|mac| !self.accept.contains(mac))
                     .collect(),
             ),
-            MacAddrAcl::DenyUnlessAccepted => (1, self.accept.clone()),
+            ApMacAddrAcl::DenyUnlessAccepted => (1, self.accept.clone()),
         };
         if macs.is_empty() {
             None

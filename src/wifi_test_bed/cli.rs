@@ -6,7 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use shuli_ap::RadioBand;
+use shuli_ap::ApRadioBand;
 
 pub(crate) enum Command {
     Help,
@@ -21,7 +21,7 @@ pub(crate) struct ApOptions {
     pub cases: Vec<String>,
     pub channel: Option<u32>,
     pub hw_mode: Option<String>,
-    pub band: Option<RadioBand>,
+    pub band: Option<ApRadioBand>,
     pub channel_width: Option<u16>,
     pub secondary_channel: Option<i8>,
     pub center_channel: Option<u32>,
@@ -139,10 +139,10 @@ fn parse_ap(
             "--hw-mode" => options.hw_mode = Some(next(&mut args, &arg)?),
             "--band" => {
                 options.band = Some(match next(&mut args, &arg)?.as_str() {
-                    "auto" => RadioBand::Auto,
-                    "2.4ghz" => RadioBand::Ghz2,
-                    "5ghz" => RadioBand::Ghz5,
-                    "6ghz" => RadioBand::Ghz6,
+                    "auto" => ApRadioBand::Auto,
+                    "2.4ghz" => ApRadioBand::Ghz2,
+                    "5ghz" => ApRadioBand::Ghz5,
+                    "6ghz" => ApRadioBand::Ghz6,
                     other => return Err(format!("invalid band {other}")),
                 });
             }

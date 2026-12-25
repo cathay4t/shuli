@@ -7,7 +7,7 @@ use shuli_core::{
     ELEMENT_ID_RSN, Ieee80211FtIe, find_ie_pos, ie_at, parse_mdie,
 };
 
-use crate::{config::SaePwe, nl::StationPhyCapabilities};
+use crate::{config::ApSaePwe, nl::StationPhyCapabilities};
 
 /// Fixed fields of an authentication frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,11 +157,11 @@ pub(crate) fn allocate_aid(
     }
 }
 
-pub(crate) fn sae_pwe_allowed(pwe: SaePwe, h2e: bool) -> bool {
+pub(crate) fn sae_pwe_allowed(pwe: ApSaePwe, h2e: bool) -> bool {
     match pwe {
-        SaePwe::H2E => h2e,
-        SaePwe::HnP => !h2e,
-        SaePwe::Auto => true,
+        ApSaePwe::H2E => h2e,
+        ApSaePwe::HnP => !h2e,
+        ApSaePwe::Auto => true,
     }
 }
 

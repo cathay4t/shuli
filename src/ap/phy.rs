@@ -19,7 +19,7 @@ use wl_nl80211::{
 };
 
 use crate::{
-    config::{ChannelWidth, RadioBand, RadioConfig},
+    config::{ApChannelWidth, ApRadioBand, ApRadioConfig},
     ies, nl,
 };
 
@@ -189,7 +189,7 @@ pub(crate) struct PhyIes {
 
 impl PhyIes {
     pub(crate) fn new(
-        radio: &RadioConfig,
+        radio: &ApRadioConfig,
         frequency_mhz: u32,
         capabilities: &BandCapabilities,
     ) -> Result<Self, WifiError> {
@@ -221,7 +221,7 @@ impl PhyIes {
             ));
         }
         match (radio.channel_width, radio.secondary_channel) {
-            (ChannelWidth::Mhz40, Some(-1))
+            (ApChannelWidth::Mhz40, Some(-1))
                 if capabilities.frequency.no_ht40_minus =>
             {
                 return Err(WifiError::new(
@@ -229,7 +229,7 @@ impl PhyIes {
                     "the selected channel does not support HT40-",
                 ));
             }
-            (ChannelWidth::Mhz40, Some(1))
+            (ApChannelWidth::Mhz40, Some(1))
                 if capabilities.frequency.no_ht40_plus =>
             {
                 return Err(WifiError::new(
@@ -237,7 +237,7 @@ impl PhyIes {
                     "the selected channel does not support HT40+",
                 ));
             }
-            (ChannelWidth::Mhz80, _) if capabilities.frequency.no_80mhz => {
+            (ApChannelWidth::Mhz80, _) if capabilities.frequency.no_80mhz => {
                 return Err(WifiError::new(
                     ErrorKind::NoSupport,
                     "the selected channel does not support 80 MHz",
@@ -258,7 +258,7 @@ impl PhyIes {
         ht.mcs.emit(&mut ht_capability).map_err(encode_error)?;
         ht_capability.resize(26, 0);
         let secondary = radio.secondary_channel.unwrap_or_else(|| {
-            if radio.channel_width == ChannelWidth::Mhz80 {
+            if radio.channel_width == ApChannelWidth::Mhz80 {
                 match radio.center_channel {
                     Some(center) if radio.channel < center => 1,
                     Some(center) if radio.channel > center => -1,
@@ -288,26 +288,27 @@ impl PhyIes {
                 vht.caps.emit(&mut capability).map_err(encode_error)?;
                 vht.mcs.emit(&mut capability).map_err(encode_error)?;
                 let channel_width = match radio.channel_width {
-                    ChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
-                    ChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
-                    ChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
+                    ApChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
+                    ApChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
+                    ApChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
                     _ => unreachable!("validated VHT channel width"),
                 };
-                let vht_width = if radio.channel_width == ChannelWidth::Mhz80 {
+                let vht_width = if radio.channel_width == ApChannelWidth::Mhz80
+                {
                     1
                 } else {
                     0
                 };
                 let center_channel = match radio.channel_width {
-                    ChannelWidth::Mhz20 => radio.channel,
-                    ChannelWidth::Mhz40 => {
+                    ApChannelWidth::Mhz20 => radio.channel,
+                    ApChannelWidth::Mhz40 => {
                         radio.center_channel.unwrap_or_else(|| {
                             radio
                                 .channel
                                 .saturating_add_signed(i32::from(secondary) * 4)
                         })
                     }
-                    ChannelWidth::Mhz80 => {
+                    ApChannelWidth::Mhz80 => {
                         radio.center_channel.expect("validated center channel")
                     }
                     _ => unreachable!("validated VHT channel width"),
@@ -324,10 +325,10 @@ impl PhyIes {
             } else {
                 let channel_type =
                     match (radio.channel_width, radio.secondary_channel) {
-                        (ChannelWidth::Mhz40, Some(-1)) => {
+                        (ApChannelWidth::Mhz40, Some(-1)) => {
                             Some(Nl80211HtWiphyChannelType::Ht40Minus)
                         }
-                        (ChannelWidth::Mhz40, Some(1)) => {
+                        (ApChannelWidth::Mhz40, Some(1)) => {
                             Some(Nl80211HtWiphyChannelType::Ht40Plus)
                         }
                         _ => None,
@@ -370,11 +371,11 @@ impl PhyIes {
         };
         let center_frequency_mhz =
             channel_width.map(|_| match radio.channel_width {
-                ChannelWidth::Mhz20 => frequency_mhz,
-                ChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
+                ApChannelWidth::Mhz20 => frequency_mhz,
+                ApChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
                     i32::from(radio.secondary_channel.unwrap_or(0) * 10),
                 ),
-                ChannelWidth::Mhz80 => nl::channel_frequency(
+                ApChannelWidth::Mhz80 => nl::channel_frequency(
                     radio.center_channel.expect("validated center channel"),
                     &radio.hw_mode,
                 )
@@ -398,7 +399,7 @@ impl PhyIes {
     }
 
     fn new_6ghz(
-        radio: &RadioConfig,
+        radio: &ApRadioConfig,
         frequency_mhz: u32,
         capabilities: &BandCapabilities,
     ) -> Result<Self, WifiError> {
@@ -417,7 +418,7 @@ impl PhyIes {
                 "the selected 6 GHz channel unexpectedly requires DFS",
             ));
         }
-        if radio.channel_width == ChannelWidth::Mhz80
+        if radio.channel_width == ApChannelWidth::Mhz80
             && capabilities.frequency.no_80mhz
         {
             return Err(WifiError::new(
@@ -441,9 +442,9 @@ impl PhyIes {
         let mut band_body = Vec::new();
         band_capability.emit(&mut band_body).map_err(encode_error)?;
         let channel_width = match radio.channel_width {
-            ChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
-            ChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
-            ChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
+            ApChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
+            ApChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
+            ApChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
             _ => unreachable!("validated 6 GHz channel width"),
         };
         let (eht_capability, eht_operation) = if radio.ieee80211be {
@@ -471,11 +472,11 @@ impl PhyIes {
             eht_operation,
             channel_width: Some(channel_width),
             center_frequency_mhz: Some(match radio.channel_width {
-                ChannelWidth::Mhz20 => frequency_mhz,
-                ChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
+                ApChannelWidth::Mhz20 => frequency_mhz,
+                ApChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
                     i32::from(radio.secondary_channel.unwrap_or(0) * 10),
                 ),
-                ChannelWidth::Mhz80 => {
+                ApChannelWidth::Mhz80 => {
                     5950 + 5 * radio.center_channel.expect("validated center")
                 }
                 _ => unreachable!("validated 6 GHz channel width"),
@@ -539,16 +540,16 @@ struct SurveySample {
 pub(crate) async fn select_acs_channel(
     handle: &mut Nl80211Handle,
     wiphy: u32,
-    radio: &RadioConfig,
+    radio: &ApRadioConfig,
     interface: Option<&str>,
     excluded_freqs: &[u32],
 ) -> Result<AcsSelection, WifiError> {
     let target_kind = match radio.band {
-        RadioBand::Ghz2 => Nl80211BandType::Band2GHz,
-        RadioBand::Ghz5 => Nl80211BandType::Band5GHz,
-        RadioBand::Ghz6 => Nl80211BandType::Band6GHz,
-        RadioBand::Auto if radio.hw_mode == "a" => Nl80211BandType::Band5GHz,
-        RadioBand::Auto => Nl80211BandType::Band2GHz,
+        ApRadioBand::Ghz2 => Nl80211BandType::Band2GHz,
+        ApRadioBand::Ghz5 => Nl80211BandType::Band5GHz,
+        ApRadioBand::Ghz6 => Nl80211BandType::Band6GHz,
+        ApRadioBand::Auto if radio.hw_mode == "a" => Nl80211BandType::Band5GHz,
+        ApRadioBand::Auto => Nl80211BandType::Band2GHz,
     };
     let mut dump = handle.wiphy().get().execute().await;
     let mut matching_wiphy = false;
@@ -603,15 +604,15 @@ pub(crate) async fn select_acs_channel(
                 }
                 if radio.ieee80211ax && flags.no_he
                     || radio.ieee80211be && flags.no_eht
-                    || radio.channel_width == ChannelWidth::Mhz20
+                    || radio.channel_width == ApChannelWidth::Mhz20
                         && flags.no_20mhz
-                    || radio.channel_width == ChannelWidth::Mhz40
+                    || radio.channel_width == ApChannelWidth::Mhz40
                         && match radio.secondary_channel {
                             Some(-1) => flags.no_ht40_minus,
                             Some(1) => flags.no_ht40_plus,
                             _ => true,
                         }
-                    || radio.channel_width == ChannelWidth::Mhz80
+                    || radio.channel_width == ApChannelWidth::Mhz80
                         && flags.no_80mhz
                 {
                     continue;
@@ -624,7 +625,7 @@ pub(crate) async fn select_acs_channel(
                     target_kind,
                     radio.channel_width,
                 );
-                if radio.channel_width == ChannelWidth::Mhz80
+                if radio.channel_width == ApChannelWidth::Mhz80
                     && center_channel.is_none()
                 {
                     continue;
@@ -812,9 +813,9 @@ fn survey_interference_factor(
 fn acs_center_channel(
     channel: u32,
     band: Nl80211BandType,
-    width: ChannelWidth,
+    width: ApChannelWidth,
 ) -> Option<u32> {
-    if width != ChannelWidth::Mhz80 {
+    if width != ApChannelWidth::Mhz80 {
         return None;
     }
     match band {
@@ -1103,27 +1104,27 @@ fn he_capability_ie(capability: &HeCapability) -> Result<Vec<u8>, WifiError> {
     Ok(extended_ie(EXT_ID_HE_CAPABILITY, &capability.body()?))
 }
 
-fn he_operation_ie(radio: &RadioConfig, six_ghz: bool) -> Vec<u8> {
+fn he_operation_ie(radio: &ApRadioConfig, six_ghz: bool) -> Vec<u8> {
     let mut operation = Vec::with_capacity(if six_ghz { 11 } else { 6 });
     let parameters = if six_ghz { 1u32 << 17 } else { 0x8000_3ff0 };
     operation.extend_from_slice(&parameters.to_le_bytes());
     operation.extend_from_slice(&0xfffcu16.to_le_bytes());
     if six_ghz {
         let center_channel = match radio.channel_width {
-            ChannelWidth::Mhz20 => radio.channel as i32,
-            ChannelWidth::Mhz40 => {
+            ApChannelWidth::Mhz20 => radio.channel as i32,
+            ApChannelWidth::Mhz40 => {
                 radio.channel as i32
                     + i32::from(radio.secondary_channel.unwrap_or(0) * 4)
             }
-            ChannelWidth::Mhz80 => {
+            ApChannelWidth::Mhz80 => {
                 radio.center_channel.expect("validated center channel") as i32
             }
             _ => unreachable!("validated 6 GHz channel width"),
         };
         let width = match radio.channel_width {
-            ChannelWidth::Mhz20 => 0,
-            ChannelWidth::Mhz40 => 1,
-            ChannelWidth::Mhz80 => 2,
+            ApChannelWidth::Mhz20 => 0,
+            ApChannelWidth::Mhz40 => 1,
+            ApChannelWidth::Mhz80 => 2,
             _ => unreachable!("validated 6 GHz channel width"),
         };
         operation.extend_from_slice(&[

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use shuli_core::{WifiMicAlg, pmkid_sha1, pmkid_sha256};
 use subtle::ConstantTimeEq;
 
-use crate::config::SecurityMode;
+use crate::config::ApSecurityMode;
 
 const MAX_ENTRIES: usize = 1024;
 
@@ -16,7 +16,7 @@ pub(crate) struct PmkCacheEntry {
     pub(crate) ssid: String,
     pub(crate) bssid: [u8; 6],
     pub(crate) station: [u8; 6],
-    pub(crate) mode: SecurityMode,
+    pub(crate) mode: ApSecurityMode,
     pub(crate) pmk: [u8; 32],
     pub(crate) pmkid: [u8; 16],
     pub(crate) mic_alg: WifiMicAlg,
@@ -30,7 +30,7 @@ impl PmkCacheEntry {
         ssid: String,
         bssid: [u8; 6],
         station: [u8; 6],
-        mode: SecurityMode,
+        mode: ApSecurityMode,
         pmk: [u8; 32],
         pmkid: [u8; 16],
         mic_alg: WifiMicAlg,
@@ -55,7 +55,7 @@ impl PmkCacheEntry {
         ssid: &str,
         bssid: [u8; 6],
         station: [u8; 6],
-        mode: SecurityMode,
+        mode: ApSecurityMode,
     ) -> bool {
         self.ssid == ssid
             && self.bssid == bssid
@@ -109,7 +109,7 @@ impl PmkCache {
         ssid: &str,
         bssid: [u8; 6],
         station: [u8; 6],
-        mode: SecurityMode,
+        mode: ApSecurityMode,
         requested_pmkid: Option<[u8; 16]>,
         okc: bool,
         expected_pmk: Option<[u8; 32]>,
@@ -129,7 +129,7 @@ impl PmkCache {
         if !okc
             || !matches!(
                 mode,
-                SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                ApSecurityMode::Wpa2Psk | ApSecurityMode::Wpa2PskSha256
             )
         {
             return None;
@@ -179,10 +179,10 @@ impl PmkCache {
 impl PmkCacheEntry {
     fn expected_pmkid_for(&self, bssid: [u8; 6]) -> Option<[u8; 16]> {
         match self.mode {
-            SecurityMode::Wpa2Psk => {
+            ApSecurityMode::Wpa2Psk => {
                 Some(pmkid_sha1(&self.pmk, &bssid, &self.station))
             }
-            SecurityMode::Wpa2PskSha256 => {
+            ApSecurityMode::Wpa2PskSha256 => {
                 Some(pmkid_sha256(&self.pmk, &bssid, &self.station))
             }
             _ => None,

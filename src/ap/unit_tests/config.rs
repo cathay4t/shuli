@@ -2,13 +2,13 @@
 
 use super::*;
 
-fn bss(ssid: &str) -> BssConfig {
-    BssConfig {
+fn bss(ssid: &str) -> ApBssConfig {
+    ApBssConfig {
         ssid: ssid.to_string(),
         interface: None,
         bssid: Some([0x02, 0, 0, 0, 7, 0]),
         dtim_period: 2,
-        ignore_broadcast_ssid: IgnoreBroadcastSsid::Visible,
+        ignore_broadcast_ssid: ApIgnoreBroadcastSsid::Visible,
         hidden: false,
         wmm_enabled: false,
         wmm_uapsd: false,
@@ -17,7 +17,7 @@ fn bss(ssid: &str) -> BssConfig {
         max_listen_interval: u16::MAX,
         bridge: None,
         ap_isolate: false,
-        macaddr_acl: MacAddrAcl::default(),
+        macaddr_acl: ApMacAddrAcl::default(),
         accept_mac_file: None,
         deny_mac_file: None,
         wpa_group_rekey: default_wpa_group_rekey(),
@@ -25,8 +25,8 @@ fn bss(ssid: &str) -> BssConfig {
         bss_transition: true,
         rrm_neighbor_report: true,
         nas_identifier: None,
-        security: SecurityConfig {
-            mode: SecurityMode::Wpa2Psk,
+        security: ApSecurityConfig {
+            mode: ApSecurityMode::Wpa2Psk,
             passphrase: Some("12345678".to_string()),
             ..Default::default()
         },
@@ -35,11 +35,11 @@ fn bss(ssid: &str) -> BssConfig {
 
 #[test]
 fn max_listen_interval_defaults_to_hostapd_limit() {
-    let default: BssConfig =
+    let default: ApBssConfig =
         rmsd_yaml::from_str("ssid: test").expect("parse BSS");
     assert_eq!(default.max_listen_interval, u16::MAX);
 
-    let limited: BssConfig =
+    let limited: ApBssConfig =
         rmsd_yaml::from_str("ssid: test\nmax_listen_interval: 3")
             .expect("parse BSS");
     assert_eq!(limited.max_listen_interval, 3);
@@ -49,7 +49,7 @@ fn max_listen_interval_defaults_to_hostapd_limit() {
 fn yaml_roundtrip() {
     let config = ApConfig {
         control_socket: Some("/tmp/shuli-apd-test.sock".into()),
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: Some("phy1".to_string()),
             interface: Some("wifi_ap".to_string()),
             channel: 1,
@@ -83,14 +83,17 @@ fn yaml_roundtrip() {
     assert_eq!(parsed.radios[0].bss[0].bssid, Some([0x02, 0, 0, 0, 7, 0]));
     assert_eq!(parsed.radios[0].beacon_int, 200);
     assert_eq!(parsed.radios[0].bss[0].dtim_period, 2);
-    assert_eq!(parsed.radios[0].bss[0].security.mode, SecurityMode::Wpa2Psk);
+    assert_eq!(
+        parsed.radios[0].bss[0].security.mode,
+        ApSecurityMode::Wpa2Psk
+    );
 }
 
 #[test]
 fn rejects_zero_beacon_interval_and_dtim_period() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -126,7 +129,7 @@ fn rejects_zero_beacon_interval_and_dtim_period() {
 
 #[test]
 fn rate_sets_validate_band_and_basic_subset() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         phy: None,
         interface: Some("wlan0".to_string()),
         channel: 36,
@@ -166,7 +169,7 @@ fn rate_sets_validate_band_and_basic_subset() {
 
 #[test]
 fn rate_set_encoding_matches_each_nl80211_interface() {
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         phy: None,
         interface: Some("wlan0".to_string()),
         channel: 36,
@@ -199,13 +202,13 @@ fn rate_set_encoding_matches_each_nl80211_interface() {
 
 #[test]
 fn required_ht_adds_the_phy_selector_and_requires_wmm() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         channel: 6,
         hw_mode: "g".to_string(),
         band: Default::default(),
         ieee80211n: true,
         require_ht: true,
-        channel_width: ChannelWidth::Mhz20,
+        channel_width: ApChannelWidth::Mhz20,
         bss: vec![bss("test")],
         ..Default::default()
     };
@@ -227,7 +230,7 @@ fn required_ht_adds_the_phy_selector_and_requires_wmm() {
 
 #[test]
 fn required_vht_validates_dependencies_and_80mhz_center() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         band: Default::default(),
@@ -235,7 +238,7 @@ fn required_vht_validates_dependencies_and_80mhz_center() {
         require_ht: true,
         ieee80211ac: true,
         require_vht: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(42),
         bss: vec![bss("vht")],
         ..Default::default()
@@ -276,7 +279,7 @@ fn required_vht_validates_dependencies_and_80mhz_center() {
 
 #[test]
 fn required_he_adds_its_selector_and_requires_ax() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         band: Default::default(),
@@ -286,7 +289,7 @@ fn required_he_adds_its_selector_and_requires_ax() {
         require_vht: true,
         ieee80211ax: true,
         require_he: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(42),
         bss: vec![bss("he")],
         ..Default::default()
@@ -316,13 +319,13 @@ fn required_he_adds_its_selector_and_requires_ax() {
 
 #[test]
 fn six_ghz_maps_channels_and_rejects_legacy_ht_vht() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         channel: 37,
         hw_mode: "a".to_string(),
-        band: RadioBand::Ghz6,
+        band: ApRadioBand::Ghz6,
         ieee80211ax: true,
         require_he: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(47),
         bss: vec![bss("6ghz")],
         ..Default::default()
@@ -351,7 +354,7 @@ fn six_ghz_maps_channels_and_rejects_legacy_ht_vht() {
 
 #[test]
 fn required_eht_requires_ieee80211be_and_he() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         ieee80211n: true,
@@ -359,7 +362,7 @@ fn required_eht_requires_ieee80211be_and_he() {
         ieee80211ax: true,
         ieee80211be: true,
         require_eht: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(42),
         bss: vec![bss("eht")],
         ..Default::default()
@@ -386,7 +389,7 @@ fn required_eht_requires_ieee80211be_and_he() {
 
 #[test]
 fn dfs_requires_a_regulatory_country() {
-    let mut radio = RadioConfig {
+    let mut radio = ApRadioConfig {
         channel: 52,
         hw_mode: "a".to_string(),
         country: Some("CN".to_string()),
@@ -416,16 +419,16 @@ fn dfs_requires_a_regulatory_country() {
 
 #[test]
 fn hidden_ssid_modes_accept_hostapd_numbers_and_legacy_boolean() {
-    let bss: BssConfig =
+    let bss: ApBssConfig =
         rmsd_yaml::from_str("ssid: hidden\nignore_broadcast_ssid: 2\n")
             .unwrap();
-    assert_eq!(bss.hidden_ssid_mode(), IgnoreBroadcastSsid::ZeroContents);
+    assert_eq!(bss.hidden_ssid_mode(), ApIgnoreBroadcastSsid::ZeroContents);
 
-    let bss: BssConfig =
+    let bss: ApBssConfig =
         rmsd_yaml::from_str("ssid: legacy\nhidden: true\n").unwrap();
-    assert_eq!(bss.hidden_ssid_mode(), IgnoreBroadcastSsid::ZeroLength);
+    assert_eq!(bss.hidden_ssid_mode(), ApIgnoreBroadcastSsid::ZeroLength);
     assert!(
-        rmsd_yaml::from_str::<BssConfig>(
+        rmsd_yaml::from_str::<ApBssConfig>(
             "ssid: invalid\nignore_broadcast_ssid: 3\n"
         )
         .is_err()
@@ -436,7 +439,7 @@ fn hidden_ssid_modes_accept_hostapd_numbers_and_legacy_boolean() {
 fn uapsd_requires_wmm() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -473,7 +476,7 @@ fn uapsd_requires_wmm() {
 fn station_limit_must_fit_the_aid_space() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -512,7 +515,7 @@ fn station_limit_must_fit_the_aid_space() {
 fn regulatory_country_is_validated_and_consistent() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 36,
@@ -552,7 +555,7 @@ fn regulatory_country_is_validated_and_consistent() {
 fn validates_ssid_length_and_radio_channel() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -597,7 +600,7 @@ fn validates_ssid_length_and_radio_channel() {
 fn sae_groups_default_to_p256_and_validate_the_accepted_set() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -624,10 +627,10 @@ fn sae_groups_default_to_p256_and_validate_the_accepted_set() {
             bss: vec![bss("test")],
         }],
     };
-    config.radios[0].bss[0].security.mode = SecurityMode::Sae;
+    config.radios[0].bss[0].security.mode = ApSecurityMode::Sae;
     config.radios[0].bss[0].security.sae_password =
         Some("12345678".to_string());
-    config.radios[0].bss[0].security.pmf = Pmf::Required;
+    config.radios[0].bss[0].security.pmf = ApPmf::Required;
     assert_eq!(config.radios[0].bss[0].security.sae_groups, vec![19]);
     assert!(config.validate().is_ok());
 
@@ -645,7 +648,7 @@ fn sae_groups_default_to_p256_and_validate_the_accepted_set() {
 fn psk_file_is_limited_to_psk_modes_and_requires_a_path() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -675,14 +678,14 @@ fn psk_file_is_limited_to_psk_modes_and_requires_a_path() {
     config.radios[0].bss[0].security.wpa_psk_file =
         Some(PathBuf::from("station-psks"));
     assert!(config.validate().is_ok());
-    config.radios[0].bss[0].security.mode = SecurityMode::FtPsk;
+    config.radios[0].bss[0].security.mode = ApSecurityMode::FtPsk;
     assert!(config.validate().is_ok());
 
     config.radios[0].bss[0].security.wpa_psk_file = Some(PathBuf::new());
     assert!(config.validate().is_err());
     config.radios[0].bss[0].security.wpa_psk_file =
         Some(PathBuf::from("station-psks"));
-    config.radios[0].bss[0].security.mode = SecurityMode::Sae;
+    config.radios[0].bss[0].security.mode = ApSecurityMode::Sae;
     assert!(config.validate().is_err());
 }
 
@@ -690,7 +693,7 @@ fn psk_file_is_limited_to_psk_modes_and_requires_a_path() {
 fn okc_is_limited_to_wpa2_psk_modes() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -719,7 +722,7 @@ fn okc_is_limited_to_wpa2_psk_modes() {
     };
     config.radios[0].bss[0].security.okc = true;
     assert!(config.validate().is_ok());
-    config.radios[0].bss[0].security.mode = SecurityMode::Sae;
+    config.radios[0].bss[0].security.mode = ApSecurityMode::Sae;
     assert!(config.validate().is_err());
 }
 
@@ -727,7 +730,7 @@ fn okc_is_limited_to_wpa2_psk_modes() {
 fn bridge_name_must_not_be_empty() {
     let mut config = ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             phy: None,
             interface: Some("wlan0".to_string()),
             channel: 1,
@@ -762,26 +765,26 @@ fn bridge_name_must_not_be_empty() {
 
 #[test]
 fn mac_acl_policy_and_files_deserialize() {
-    let bss: BssConfig = rmsd_yaml::from_str(
+    let bss: ApBssConfig = rmsd_yaml::from_str(
         "ssid: filtered\nmacaddr_acl: 1\naccept_mac_file: \
          /tmp/accept\ndeny_mac_file: /tmp/deny\n",
     )
     .unwrap();
-    assert_eq!(bss.macaddr_acl, MacAddrAcl::DenyUnlessAccepted);
+    assert_eq!(bss.macaddr_acl, ApMacAddrAcl::DenyUnlessAccepted);
     assert_eq!(
         bss.accept_mac_file.as_deref(),
         Some(Path::new("/tmp/accept"))
     );
     assert!(
-        rmsd_yaml::from_str::<BssConfig>("ssid: invalid\nmacaddr_acl: 2\n")
+        rmsd_yaml::from_str::<ApBssConfig>("ssid: invalid\nmacaddr_acl: 2\n")
             .is_err()
     );
 }
 
 #[test]
 fn group_mgmt_cipher_defaults_to_bip_cmac_128() {
-    let security = SecurityConfig::default();
-    assert_eq!(security.group_mgmt_cipher, Cipher::BipCmac128);
+    let security = ApSecurityConfig::default();
+    assert_eq!(security.group_mgmt_cipher, ApCipher::BipCmac128);
 
     let config: ApConfig = rmsd_yaml::from_str(
         "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
@@ -789,7 +792,7 @@ fn group_mgmt_cipher_defaults_to_bip_cmac_128() {
     .unwrap();
     assert_eq!(
         config.radios[0].bss[0].security.group_mgmt_cipher,
-        Cipher::BipCmac128
+        ApCipher::BipCmac128
     );
 }
 
@@ -799,7 +802,7 @@ fn group_mgmt_cipher_rejects_non_bip_values() {
         "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
     )
     .unwrap();
-    config.radios[0].bss[0].security.group_mgmt_cipher = Cipher::Ccmp128;
+    config.radios[0].bss[0].security.group_mgmt_cipher = ApCipher::Ccmp128;
     assert!(config.validate().is_err());
 }
 
@@ -809,7 +812,7 @@ fn ocv_and_beacon_protection_require_pmf() {
         "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
     )
     .unwrap();
-    config.radios[0].bss[0].security.mode = SecurityMode::Wpa2Psk;
+    config.radios[0].bss[0].security.mode = ApSecurityMode::Wpa2Psk;
     config.radios[0].bss[0].security.passphrase = Some("12345678".to_string());
     config.radios[0].bss[0].security.ocv = true;
     assert!(config.validate().is_err());
@@ -817,24 +820,24 @@ fn ocv_and_beacon_protection_require_pmf() {
     config.radios[0].bss[0].security.beacon_prot = true;
     assert!(config.validate().is_err());
 
-    config.radios[0].bss[0].security.pmf = Pmf::Optional;
+    config.radios[0].bss[0].security.pmf = ApPmf::Optional;
     assert!(config.validate().is_ok());
 }
 
 #[test]
 fn all_ieee_cipher_suite_names_roundtrip_and_validate() {
     for (name, cipher, pairwise, group, mgmt) in [
-        ("ccmp", Cipher::Ccmp128, true, true, false),
-        ("ccmp-256", Cipher::Ccmp256, true, true, false),
-        ("gcmp-128", Cipher::Gcmp128, true, true, false),
-        ("gcmp-256", Cipher::Gcmp256, true, true, false),
-        ("tkip", Cipher::Tkip, true, true, false),
-        ("bip-cmac-128", Cipher::BipCmac128, false, false, true),
-        ("bip-cmac-256", Cipher::BipCmac256, false, false, true),
-        ("bip-gmac-128", Cipher::BipGmac128, false, false, true),
-        ("bip-gmac-256", Cipher::BipGmac256, false, false, true),
+        ("ccmp", ApCipher::Ccmp128, true, true, false),
+        ("ccmp-256", ApCipher::Ccmp256, true, true, false),
+        ("gcmp-128", ApCipher::Gcmp128, true, true, false),
+        ("gcmp-256", ApCipher::Gcmp256, true, true, false),
+        ("tkip", ApCipher::Tkip, true, true, false),
+        ("bip-cmac-128", ApCipher::BipCmac128, false, false, true),
+        ("bip-cmac-256", ApCipher::BipCmac256, false, false, true),
+        ("bip-gmac-128", ApCipher::BipGmac128, false, false, true),
+        ("bip-gmac-256", ApCipher::BipGmac256, false, false, true),
     ] {
-        let parsed: Cipher = rmsd_yaml::from_str(&format!("{name}\n"))
+        let parsed: ApCipher = rmsd_yaml::from_str(&format!("{name}\n"))
             .unwrap_or_else(|e| panic!("parse {name}: {e}"));
         assert_eq!(parsed, cipher);
         assert_eq!(cipher.is_pairwise(), pairwise, "{name}");
@@ -854,12 +857,12 @@ fn all_ieee_cipher_suite_names_roundtrip_and_validate() {
         "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
     )
     .unwrap();
-    config.radios[0].bss[0].security.pairwise_cipher = Cipher::BipGmac256;
+    config.radios[0].bss[0].security.pairwise_cipher = ApCipher::BipGmac256;
     assert!(config.validate().is_err());
-    config.radios[0].bss[0].security.pairwise_cipher = Cipher::Ccmp256;
-    config.radios[0].bss[0].security.group_cipher = Cipher::Gcmp256;
+    config.radios[0].bss[0].security.pairwise_cipher = ApCipher::Ccmp256;
+    config.radios[0].bss[0].security.group_cipher = ApCipher::Gcmp256;
     assert!(config.validate().is_ok());
-    config.radios[0].bss[0].security.group_mgmt_cipher = Cipher::Ccmp128;
+    config.radios[0].bss[0].security.group_mgmt_cipher = ApCipher::Ccmp128;
     assert!(config.validate().is_err());
 }
 
@@ -869,19 +872,19 @@ fn eap_methods_are_validated() {
         "---\nradios:\n  - interface: wifi_ap\n    bss:\n      - ssid: test\n",
     )
     .unwrap();
-    config.radios[0].bss[0].security.mode = SecurityMode::Wpa2Eap;
-    config.radios[0].bss[0].security.eap = Some(EapServerConfig::default());
+    config.radios[0].bss[0].security.mode = ApSecurityMode::Wpa2Eap;
+    config.radios[0].bss[0].security.eap = Some(ApEapServerConfig::default());
     assert!(config.validate().is_err(), "TLS needs certificate paths");
 
-    config.radios[0].bss[0].security.eap = Some(EapServerConfig {
-        method: EapMethod::Mschapv2,
+    config.radios[0].bss[0].security.eap = Some(ApEapServerConfig {
+        method: ApEapMethod::Mschapv2,
         users: Some("/tmp/eap-users".to_string()),
         ..Default::default()
     });
     assert!(config.validate().is_ok());
 
-    config.radios[0].bss[0].security.eap = Some(EapServerConfig {
-        method: EapMethod::Md5,
+    config.radios[0].bss[0].security.eap = Some(ApEapServerConfig {
+        method: ApEapMethod::Md5,
         users: Some("/tmp/eap-users".to_string()),
         ..Default::default()
     });
@@ -895,12 +898,12 @@ fn example_apd_config_parses() {
     ApConfig::load(&path).expect("example AP config");
 }
 
-fn config_with_security(security: SecurityConfig) -> ApConfig {
+fn config_with_security(security: ApSecurityConfig) -> ApConfig {
     let mut bss = bss("test");
     bss.security = security;
     ApConfig {
         control_socket: None,
-        radios: vec![RadioConfig {
+        radios: vec![ApRadioConfig {
             interface: Some("wlan0".to_string()),
             bss: vec![bss],
             ..Default::default()
@@ -910,69 +913,69 @@ fn config_with_security(security: SecurityConfig) -> ApConfig {
 
 #[test]
 fn security_validation_rejects_every_invalid_hardening_combination() {
-    let base = || SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
+    let base = || ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
         passphrase: Some("12345678".to_string()),
-        pmf: Pmf::Optional,
+        pmf: ApPmf::Optional,
         ..Default::default()
     };
 
     let mut security = base();
-    security.group_cipher = Cipher::BipCmac128;
+    security.group_cipher = ApCipher::BipCmac128;
     assert!(config_with_security(security).validate().is_err());
 
     let mut security = base();
-    security.pairwise_cipher = Cipher::Tkip;
+    security.pairwise_cipher = ApCipher::Tkip;
     assert!(config_with_security(security).validate().is_err());
 
     let mut security = base();
-    security.mode = SecurityMode::Sae;
+    security.mode = ApSecurityMode::Sae;
     security.sae_password = Some("12345678".to_string());
-    security.pmf = Pmf::Disabled;
+    security.pmf = ApPmf::Disabled;
     assert!(config_with_security(security).validate().is_err());
 
     let mut security = base();
-    security.mode = SecurityMode::Wpa3Eap;
-    security.pmf = Pmf::Optional;
+    security.mode = ApSecurityMode::Wpa3Eap;
+    security.pmf = ApPmf::Optional;
     assert!(config_with_security(security).validate().is_err());
 
     let mut security = base();
-    security.mode = SecurityMode::FtSae;
-    security.pmf = Pmf::Optional;
+    security.mode = ApSecurityMode::FtSae;
+    security.pmf = ApPmf::Optional;
     assert!(config_with_security(security).validate().is_err());
 
     let mut security = base();
-    security.pmf = Pmf::Disabled;
+    security.pmf = ApPmf::Disabled;
     security.ocv = true;
     assert!(config_with_security(security).validate().is_err());
 
     let mut security = base();
-    security.pmf = Pmf::Disabled;
+    security.pmf = ApPmf::Disabled;
     security.beacon_prot = true;
     assert!(config_with_security(security).validate().is_err());
 
-    let mut security = SecurityConfig {
-        mode: SecurityMode::Open,
-        eap: Some(EapServerConfig::default()),
+    let mut security = ApSecurityConfig {
+        mode: ApSecurityMode::Open,
+        eap: Some(ApEapServerConfig::default()),
         ..Default::default()
     };
     assert!(config_with_security(security.clone()).validate().is_err());
 
     security = base();
-    security.mode = SecurityMode::Wpa2Eap;
+    security.mode = ApSecurityMode::Wpa2Eap;
     assert!(config_with_security(security.clone()).validate().is_err());
 
-    security.eap = Some(EapServerConfig::default());
+    security.eap = Some(ApEapServerConfig::default());
     assert!(config_with_security(security.clone()).validate().is_err());
 
-    security.eap = Some(EapServerConfig {
-        method: EapMethod::Mschapv2,
+    security.eap = Some(ApEapServerConfig {
+        method: ApEapMethod::Mschapv2,
         ..Default::default()
     });
     assert!(config_with_security(security.clone()).validate().is_err());
 
-    security.eap = Some(EapServerConfig {
-        method: EapMethod::Md5,
+    security.eap = Some(ApEapServerConfig {
+        method: ApEapMethod::Md5,
         users: Some("/tmp/eap-users".to_string()),
         ..Default::default()
     });

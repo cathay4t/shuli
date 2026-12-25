@@ -6,7 +6,7 @@ use shuli_core::{
 };
 
 use super::*;
-use crate::config::{BssConfig, SecurityConfig};
+use crate::config::{ApBssConfig, ApSecurityConfig};
 
 fn frame_pdu(frame: &Ieee80211EapolKeyFrame) -> Vec<u8> {
     let mut pdu = Vec::new();
@@ -15,11 +15,11 @@ fn frame_pdu(frame: &Ieee80211EapolKeyFrame) -> Vec<u8> {
 }
 
 fn setup() -> (PskAuth, Vec<u8>) {
-    let mut bss = BssConfig::new("Test-GTK-Rekey");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2PskSha256,
+    let mut bss = ApBssConfig::new("Test-GTK-Rekey");
+    bss.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2PskSha256,
         passphrase: Some("12345678".to_string()),
-        pmf: crate::config::Pmf::Optional,
+        pmf: crate::config::ApPmf::Optional,
         ..Default::default()
     };
     let mut group = GroupKeys::new(&bss.security);
@@ -123,8 +123,8 @@ fn signed_msg4(
 #[test]
 fn group_rekey_encrypts_rotated_keys_and_validates_message_2() {
     let (mut auth, ptk) = setup();
-    auth.group = auth.group.rotate(&SecurityConfig {
-        group_mgmt_cipher: Cipher::BipCmac128,
+    auth.group = auth.group.rotate(&ApSecurityConfig {
+        group_mgmt_cipher: ApCipher::BipCmac128,
         ..Default::default()
     });
     let msg1 = build_group_msg1(&auth, &ptk, 7).unwrap();
@@ -217,9 +217,9 @@ fn eapol_key_data_padding_matches_hostapd() {
 
 #[test]
 fn pairwise_messages_advertise_the_ccmp_key_length() {
-    let mut bss = BssConfig::new("Test-Key-Length");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
+    let mut bss = ApBssConfig::new("Test-Key-Length");
+    bss.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
         passphrase: Some("12345678".to_string()),
         ..Default::default()
     };
@@ -457,27 +457,27 @@ fn group_message_1_rejects_a_truncated_ptk() {
 #[test]
 fn cipher_suites_use_the_ieee_key_lengths() {
     for (cipher, len) in [
-        (Cipher::Ccmp128, 16),
-        (Cipher::Gcmp128, 16),
-        (Cipher::BipCmac128, 16),
-        (Cipher::BipGmac128, 16),
-        (Cipher::Tkip, 32),
-        (Cipher::Ccmp256, 32),
-        (Cipher::Gcmp256, 32),
-        (Cipher::BipCmac256, 32),
-        (Cipher::BipGmac256, 32),
+        (ApCipher::Ccmp128, 16),
+        (ApCipher::Gcmp128, 16),
+        (ApCipher::BipCmac128, 16),
+        (ApCipher::BipGmac128, 16),
+        (ApCipher::Tkip, 32),
+        (ApCipher::Ccmp256, 32),
+        (ApCipher::Gcmp256, 32),
+        (ApCipher::BipCmac256, 32),
+        (ApCipher::BipGmac256, 32),
     ] {
         assert_eq!(cipher.key_len(), len, "{cipher:?}");
     }
 
-    let mut bss = BssConfig::new("Test-256");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
+    let mut bss = ApBssConfig::new("Test-256");
+    bss.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
         passphrase: Some("12345678".to_string()),
-        pmf: crate::config::Pmf::Optional,
-        pairwise_cipher: Cipher::Ccmp256,
-        group_cipher: Cipher::Gcmp256,
-        group_mgmt_cipher: Cipher::BipGmac256,
+        pmf: crate::config::ApPmf::Optional,
+        pairwise_cipher: ApCipher::Ccmp256,
+        group_cipher: ApCipher::Gcmp256,
+        group_mgmt_cipher: ApCipher::BipGmac256,
         ..Default::default()
     };
     let group = GroupKeys::new(&bss.security);
@@ -494,11 +494,11 @@ fn cipher_suites_use_the_ieee_key_lengths() {
 
 #[test]
 fn beacon_protection_key_data_contains_the_bigtk() {
-    let mut bss = BssConfig::new("Test-BIGTK");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
+    let mut bss = ApBssConfig::new("Test-BIGTK");
+    bss.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
         passphrase: Some("12345678".to_string()),
-        pmf: crate::config::Pmf::Optional,
+        pmf: crate::config::ApPmf::Optional,
         beacon_prot: true,
         ..Default::default()
     };
@@ -539,14 +539,14 @@ fn ocv_adds_an_oci_kde_and_rejects_message_2_without_one() {
 
 #[test]
 fn pairwise_256_cipher_derives_and_delivers_a_256_bit_tk() {
-    let mut bss = BssConfig::new("Test-CCMP-256");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2PskSha256,
+    let mut bss = ApBssConfig::new("Test-CCMP-256");
+    bss.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2PskSha256,
         passphrase: Some("12345678".to_string()),
-        pmf: crate::config::Pmf::Optional,
-        pairwise_cipher: Cipher::Ccmp256,
-        group_cipher: Cipher::Ccmp256,
-        group_mgmt_cipher: Cipher::BipCmac256,
+        pmf: crate::config::ApPmf::Optional,
+        pairwise_cipher: ApCipher::Ccmp256,
+        group_cipher: ApCipher::Ccmp256,
+        group_mgmt_cipher: ApCipher::BipCmac256,
         ..Default::default()
     };
     let group = GroupKeys::new(&bss.security);
@@ -586,13 +586,13 @@ fn peer_configuration_without_an_oci_mapping_falls_back_to_no_ocv() {
 
 #[test]
 fn cached_pmk_and_ft_constructors_keep_the_configured_security() {
-    let mut bss = BssConfig::new("Cached");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
+    let mut bss = ApBssConfig::new("Cached");
+    bss.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
         passphrase: Some("12345678".to_string()),
-        pmf: crate::config::Pmf::Optional,
+        pmf: crate::config::ApPmf::Optional,
         beacon_prot: true,
-        pairwise_cipher: Cipher::Ccmp256,
+        pairwise_cipher: ApCipher::Ccmp256,
         ..Default::default()
     };
     let group = GroupKeys::new(&bss.security);
@@ -602,10 +602,10 @@ fn cached_pmk_and_ft_constructors_keep_the_configured_security() {
     assert_eq!(cached.pairwise_key_len, 32);
     assert!(cached.beacon_prot);
 
-    bss.security.mode = SecurityMode::Wpa2Eap;
+    bss.security.mode = ApSecurityMode::Wpa2Eap;
     assert!(PskAuth::from_pmk(&bss, [0x11; 32], &group).is_none());
 
-    bss.security.mode = SecurityMode::FtSae;
+    bss.security.mode = ApSecurityMode::FtSae;
     let pmk_r1 = WifiPmkR1 {
         key: [0x22; 32],
         name: [0x33; 16],

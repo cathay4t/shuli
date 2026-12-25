@@ -39,8 +39,8 @@ use wl_nl80211::{
 use crate::{
     acl,
     config::{
-        ApConfig, BssConfig, EapMethod, IgnoreBroadcastSsid, Pmf, RadioConfig,
-        SecurityConfig, SecurityMode,
+        ApBssConfig, ApConfig, ApEapMethod, ApIgnoreBroadcastSsid, ApPmf,
+        ApRadioConfig, ApSecurityConfig, ApSecurityMode,
     },
     control::{ApControlRequest, ApControlResponse, format_mac},
     eapol::{EapolFrame, EapolPacketType, RawEapol},
@@ -204,8 +204,8 @@ struct SaeSession {
 }
 
 struct BssRuntime {
-    config: BssConfig,
-    radio: RadioConfig,
+    config: ApBssConfig,
+    radio: ApRadioConfig,
     wiphy: u32,
     iface: String,
     if_index: u32,
@@ -529,8 +529,8 @@ fn neighbor_bssid_info(current: &BssRuntime, neighbor: &BssRuntime) -> u32 {
 }
 
 fn same_security_provisioning(
-    left: &SecurityConfig,
-    right: &SecurityConfig,
+    left: &ApSecurityConfig,
+    right: &ApSecurityConfig,
 ) -> bool {
     left.mode == right.mode
         && left.passphrase == right.passphrase
@@ -1740,23 +1740,27 @@ impl ApDaemon {
             WLAN_AUTH_FT
                 if matches!(
                     mode,
-                    SecurityMode::FtPsk | SecurityMode::FtSae
+                    ApSecurityMode::FtPsk | ApSecurityMode::FtSae
                 ) && transaction == 1
                     && status == 0 =>
             {
                 self.handle_ft_auth(index, sta, &payload).await
             }
             WLAN_AUTH_SAE
-                if matches!(mode, SecurityMode::Sae | SecurityMode::FtSae)
-                    && transaction == 1
+                if matches!(
+                    mode,
+                    ApSecurityMode::Sae | ApSecurityMode::FtSae
+                ) && transaction == 1
                     && (status == 0 || status == 126) =>
             {
                 let h2e = status == 126;
                 self.handle_sae_commit(index, sta, h2e, &payload).await
             }
             WLAN_AUTH_SAE
-                if matches!(mode, SecurityMode::Sae | SecurityMode::FtSae)
-                    && transaction == 2 =>
+                if matches!(
+                    mode,
+                    ApSecurityMode::Sae | ApSecurityMode::FtSae
+                ) && transaction == 2 =>
             {
                 self.handle_sae_confirm(index, sta, &payload).await
             }
@@ -1822,7 +1826,7 @@ impl ApDaemon {
     fn ft_config(
         &self,
         index: usize,
-    ) -> Option<(crate::config::FtConfig, [u8; 2])> {
+    ) -> Option<(crate::config::ApFtConfig, [u8; 2])> {
         let ft = self.bss[index].config.security.ft.clone()?;
         let text = ft.mobility_domain.as_deref()?;
         let digits: String =
@@ -1882,7 +1886,8 @@ impl ApDaemon {
             .map(|cached| cached.pmk.clone());
         let pmk_r0 = if let Some(pmk_r0) = cached_pmk_r0 {
             pmk_r0
-        } else if self.bss[index].config.security.mode == SecurityMode::FtPsk {
+        } else if self.bss[index].config.security.mode == ApSecurityMode::FtPsk
+        {
             let xxkey = self.bss[index]
                 .psk_file
                 .as_ref()
@@ -2296,9 +2301,11 @@ impl ApDaemon {
         }
         let mut psk_auth = self.bss[index].psk_auth.clone();
         let mode = self.bss[index].config.security.mode;
-        let open = mode == SecurityMode::Open;
-        if matches!(mode, SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256)
-            && let Some(psk_file) = &self.bss[index].psk_file
+        let open = mode == ApSecurityMode::Open;
+        if matches!(
+            mode,
+            ApSecurityMode::Wpa2Psk | ApSecurityMode::Wpa2PskSha256
+        ) && let Some(psk_file) = &self.bss[index].psk_file
         {
             if let Some(pmk) = psk_file.lookup(sta) {
                 psk_auth = wpa::PskAuth::from_pmk(
@@ -2331,10 +2338,10 @@ impl ApDaemon {
         let mut cached_pmk = None;
         if matches!(
             mode,
-            SecurityMode::Sae
-                | SecurityMode::FtSae
-                | SecurityMode::Wpa2Psk
-                | SecurityMode::Wpa2PskSha256
+            ApSecurityMode::Sae
+                | ApSecurityMode::FtSae
+                | ApSecurityMode::Wpa2Psk
+                | ApSecurityMode::Wpa2PskSha256
         ) {
             let bssid = self.bss[index].bssid;
             let ssid = self.bss[index].config.ssid.clone();
@@ -2360,7 +2367,7 @@ impl ApDaemon {
                     }
                     cached_pmk = Some(cached.pmk);
                     psk_auth = match mode {
-                        SecurityMode::Sae => Some(wpa::PskAuth::from_parts(
+                        ApSecurityMode::Sae => Some(wpa::PskAuth::from_parts(
                             &self.bss[index].config,
                             cached.pmk,
                             WifiMicAlg::AesCmac,
@@ -2368,18 +2375,19 @@ impl ApDaemon {
                             true,
                             &self.bss[index].group,
                         )),
-                        SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256 => {
+                        ApSecurityMode::Wpa2Psk
+                        | ApSecurityMode::Wpa2PskSha256 => {
                             Some(wpa::PskAuth::from_parts(
                                 &self.bss[index].config,
                                 cached.pmk,
                                 cached.mic_alg,
-                                if mode == SecurityMode::Wpa2Psk {
+                                if mode == ApSecurityMode::Wpa2Psk {
                                     2
                                 } else {
                                     3
                                 },
                                 self.bss[index].config.security.pmf
-                                    != crate::config::Pmf::Disabled,
+                                    != crate::config::ApPmf::Disabled,
                                 &self.bss[index].group,
                             ))
                         }
@@ -2387,7 +2395,7 @@ impl ApDaemon {
                     };
                 }
                 None if requested_pmkid.is_some()
-                    && !matches!(mode, SecurityMode::FtSae) =>
+                    && !matches!(mode, ApSecurityMode::FtSae) =>
                 {
                     self.bss[index].pmksa_misses += 1;
                     let bss = &self.bss[index];
@@ -2409,11 +2417,11 @@ impl ApDaemon {
         }
         let mut security_ies = Vec::new();
         if psk_auth.is_none()
-            && matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae)
+            && matches!(mode, ApSecurityMode::FtPsk | ApSecurityMode::FtSae)
             && let Some((_, mdid)) = self.ft_config(index)
         {
             let xxkey = match mode {
-                SecurityMode::FtPsk => self.bss[index]
+                ApSecurityMode::FtPsk => self.bss[index]
                     .psk_file
                     .as_ref()
                     .and_then(|file| file.lookup(sta))
@@ -2423,7 +2431,7 @@ impl ApDaemon {
                             &self.bss[index].config.ssid,
                         )
                     }),
-                SecurityMode::FtSae => cached_pmk,
+                ApSecurityMode::FtSae => cached_pmk,
                 _ => None,
             };
             if let Some(xxkey) = xxkey {
@@ -2447,7 +2455,7 @@ impl ApDaemon {
                     },
                 );
                 let (mic_alg, desc) = match mode {
-                    SecurityMode::FtPsk => (WifiMicAlg::AesCmac, 3),
+                    ApSecurityMode::FtPsk => (WifiMicAlg::AesCmac, 3),
                     _ => (WifiMicAlg::AesCmac, 0),
                 };
                 let mut auth = wpa::PskAuth::from_ft(
@@ -2475,7 +2483,7 @@ impl ApDaemon {
             }
         }
         if psk_auth.is_none()
-            && self.bss[index].config.security.mode == SecurityMode::Owe
+            && self.bss[index].config.security.mode == ApSecurityMode::Owe
         {
             let Some(dh_data) = find_owe_dh_element(assoc_ies) else {
                 log::warn!(
@@ -2533,7 +2541,7 @@ impl ApDaemon {
         if psk_auth.is_none()
             && matches!(
                 self.bss[index].config.security.mode,
-                SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
+                ApSecurityMode::Wpa2Eap | ApSecurityMode::Wpa3Eap
             )
         {
             let Some(eap_config) = self.bss[index].eap_config.as_ref() else {
@@ -2612,7 +2620,9 @@ impl ApDaemon {
         // The RSNE belongs after rates and RM capabilities in every secured
         // BSS. The FT branch already built the RSNE/MDIE/FTIE sequence;
         // OWE's DH element follows the RSNE.
-        if !open && !matches!(mode, SecurityMode::FtPsk | SecurityMode::FtSae) {
+        if !open
+            && !matches!(mode, ApSecurityMode::FtPsk | ApSecurityMode::FtSae)
+        {
             let mut secured =
                 ies::rsne(&self.bss[index].config).unwrap_or_default();
             secured.extend_from_slice(&security_ies);
@@ -2811,7 +2821,7 @@ impl ApDaemon {
             &self.bss[index].config,
             session.pmk_r1.clone(),
             WifiMicAlg::AesCmac,
-            if self.bss[index].config.security.mode == SecurityMode::FtPsk {
+            if self.bss[index].config.security.mode == ApSecurityMode::FtPsk {
                 3
             } else {
                 0
@@ -3250,7 +3260,7 @@ impl ApDaemon {
                     );
                 } else if matches!(
                     mode,
-                    SecurityMode::Wpa2Psk | SecurityMode::Wpa2PskSha256
+                    ApSecurityMode::Wpa2Psk | ApSecurityMode::Wpa2PskSha256
                 ) && self.bss[index]
                     .config
                     .security
@@ -3259,10 +3269,10 @@ impl ApDaemon {
                 {
                     let bssid = self.bss[index].bssid;
                     let pmkid = match mode {
-                        SecurityMode::Wpa2Psk => {
+                        ApSecurityMode::Wpa2Psk => {
                             shuli_core::pmkid_sha1(&auth.pmk, &bssid, &sta)
                         }
-                        SecurityMode::Wpa2PskSha256 => {
+                        ApSecurityMode::Wpa2PskSha256 => {
                             shuli_core::pmkid_sha256(&auth.pmk, &bssid, &sta)
                         }
                         _ => unreachable!(),
@@ -3371,13 +3381,13 @@ impl ApDaemon {
                 };
                 let mode = self.bss[index].config.security.mode;
                 let (mic_alg, desc_version, mfp) = match mode {
-                    SecurityMode::Wpa2Eap => (
+                    ApSecurityMode::Wpa2Eap => (
                         WifiMicAlg::HmacSha1,
                         2,
                         self.bss[index].config.security.pmf
-                            != crate::config::Pmf::Disabled,
+                            != crate::config::ApPmf::Disabled,
                     ),
-                    SecurityMode::Wpa3Eap => (WifiMicAlg::AesCmac, 3, true),
+                    ApSecurityMode::Wpa3Eap => (WifiMicAlg::AesCmac, 3, true),
                     _ => {
                         log::warn!("{}: EAP success on a non-EAP BSS", iface);
                         return Ok(());
@@ -3608,7 +3618,7 @@ impl ApDaemon {
             cipher_suite(security.group_cipher),
         )
         .await?;
-        let mfp = security.pmf == crate::config::Pmf::Required
+        let mfp = security.pmf == crate::config::ApPmf::Required
             || self.bss[index]
                 .stations
                 .values()
@@ -3635,7 +3645,8 @@ impl ApDaemon {
             }
         }
         self.bss[index].group = next.clone();
-        self.bss[index].group_rekey_at = if security.mode == SecurityMode::Open
+        self.bss[index].group_rekey_at = if security.mode
+            == ApSecurityMode::Open
             || self.bss[index].config.wpa_group_rekey == 0
         {
             None
@@ -4304,11 +4315,11 @@ fn err(message: &str) -> ApControlResponse {
 }
 
 fn build_eap_config(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
 ) -> Result<Option<BssEapConfig>, WifiError> {
     if !matches!(
         bss.security.mode,
-        SecurityMode::Wpa2Eap | SecurityMode::Wpa3Eap
+        ApSecurityMode::Wpa2Eap | ApSecurityMode::Wpa3Eap
     ) {
         return Ok(None);
     }
@@ -4319,7 +4330,7 @@ fn build_eap_config(
         ));
     };
     match eap.method {
-        EapMethod::Tls => {
+        ApEapMethod::Tls => {
             let users = match &eap.users {
                 Some(path) => {
                     let text = std::fs::read_to_string(path).map_err(|e| {
@@ -4340,7 +4351,7 @@ fn build_eap_config(
             )?;
             Ok(Some(BssEapConfig::Tls(config)))
         }
-        EapMethod::Mschapv2 => {
+        ApEapMethod::Mschapv2 => {
             let path = eap.users.as_deref().ok_or_else(|| {
                 WifiError::new(
                     ErrorKind::InvalidConfig,
@@ -4367,7 +4378,7 @@ fn build_eap_config(
                 EapMschapv2ServerConfig::from_users(users),
             )))
         }
-        EapMethod::Md5 => {
+        ApEapMethod::Md5 => {
             // MD5 has no keying material and is rejected during config
             // validation for WPA AKMs.
             let text = eap
@@ -4397,7 +4408,7 @@ async fn prepare_bsses(
     handle: &mut Nl80211Handle,
     mgmt_handle: &mut Nl80211Handle,
     radios: &[RadioRuntime],
-    radio: &RadioConfig,
+    radio: &ApRadioConfig,
     radio_index: usize,
     bsses: &mut Vec<BssRuntime>,
     eapol_tx: &mpsc::UnboundedSender<EapolFrame>,
@@ -4488,7 +4499,7 @@ async fn prepare_bsses(
             );
             runtime_config.wmm_uapsd = false;
         }
-        let eapol = if bss.security.mode != SecurityMode::Open {
+        let eapol = if bss.security.mode != ApSecurityMode::Open {
             let socket = RawEapol::open(if_index)?;
             socket.spawn_reader(eapol_tx.clone());
             Some(socket)
@@ -4632,31 +4643,31 @@ async fn register_frames(
     Ok(())
 }
 
-fn cipher_suite(cipher: crate::config::Cipher) -> Ieee80211CipherSuite {
+fn cipher_suite(cipher: crate::config::ApCipher) -> Ieee80211CipherSuite {
     match cipher {
-        crate::config::Cipher::Ccmp128 => Ieee80211CipherSuite::Ccmp128,
-        crate::config::Cipher::Ccmp256 => Ieee80211CipherSuite::Ccmp256,
-        crate::config::Cipher::Gcmp128 => Ieee80211CipherSuite::Gcmp128,
-        crate::config::Cipher::Gcmp256 => Ieee80211CipherSuite::Gcmp256,
-        crate::config::Cipher::Tkip => Ieee80211CipherSuite::Tkip,
-        crate::config::Cipher::BipCmac128 => Ieee80211CipherSuite::BipCmac128,
-        crate::config::Cipher::BipCmac256 => Ieee80211CipherSuite::BipCmac256,
-        crate::config::Cipher::BipGmac128 => Ieee80211CipherSuite::BipGmac128,
-        crate::config::Cipher::BipGmac256 => Ieee80211CipherSuite::BipGmac256,
+        crate::config::ApCipher::Ccmp128 => Ieee80211CipherSuite::Ccmp128,
+        crate::config::ApCipher::Ccmp256 => Ieee80211CipherSuite::Ccmp256,
+        crate::config::ApCipher::Gcmp128 => Ieee80211CipherSuite::Gcmp128,
+        crate::config::ApCipher::Gcmp256 => Ieee80211CipherSuite::Gcmp256,
+        crate::config::ApCipher::Tkip => Ieee80211CipherSuite::Tkip,
+        crate::config::ApCipher::BipCmac128 => Ieee80211CipherSuite::BipCmac128,
+        crate::config::ApCipher::BipCmac256 => Ieee80211CipherSuite::BipCmac256,
+        crate::config::ApCipher::BipGmac128 => Ieee80211CipherSuite::BipGmac128,
+        crate::config::ApCipher::BipGmac256 => Ieee80211CipherSuite::BipGmac256,
     }
 }
 
-fn akm_suite(mode: SecurityMode) -> Ieee80211AkmSuite {
+fn akm_suite(mode: ApSecurityMode) -> Ieee80211AkmSuite {
     match mode {
-        SecurityMode::Open => Ieee80211AkmSuite::Psk,
-        SecurityMode::Wpa2Psk => Ieee80211AkmSuite::Psk,
-        SecurityMode::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
-        SecurityMode::Sae => Ieee80211AkmSuite::Sae,
-        SecurityMode::Owe => Ieee80211AkmSuite::Owe,
-        SecurityMode::Wpa2Eap => Ieee80211AkmSuite::Ieee8021x,
-        SecurityMode::Wpa3Eap => Ieee80211AkmSuite::Ieee8021xSha256,
-        SecurityMode::FtPsk => Ieee80211AkmSuite::FtPsk,
-        SecurityMode::FtSae => Ieee80211AkmSuite::FtSae,
+        ApSecurityMode::Open => Ieee80211AkmSuite::Psk,
+        ApSecurityMode::Wpa2Psk => Ieee80211AkmSuite::Psk,
+        ApSecurityMode::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
+        ApSecurityMode::Sae => Ieee80211AkmSuite::Sae,
+        ApSecurityMode::Owe => Ieee80211AkmSuite::Owe,
+        ApSecurityMode::Wpa2Eap => Ieee80211AkmSuite::Ieee8021x,
+        ApSecurityMode::Wpa3Eap => Ieee80211AkmSuite::Ieee8021xSha256,
+        ApSecurityMode::FtPsk => Ieee80211AkmSuite::FtPsk,
+        ApSecurityMode::FtSae => Ieee80211AkmSuite::FtSae,
     }
 }
 
@@ -4667,7 +4678,7 @@ fn validate_peer_security(
     ies: &[u8],
 ) -> Result<mlme::PeerSecurity, u16> {
     let security = &bss.config.security;
-    if security.mode == SecurityMode::Open {
+    if security.mode == ApSecurityMode::Open {
         return Ok(mlme::PeerSecurity::default());
     }
     let Some(mut peer) = mlme::peer_security(ies) else {
@@ -4687,13 +4698,13 @@ fn validate_peer_security(
     }
     let pmf_required = matches!(
         security.mode,
-        SecurityMode::Sae
-            | SecurityMode::Owe
-            | SecurityMode::Wpa3Eap
-            | SecurityMode::FtSae
+        ApSecurityMode::Sae
+            | ApSecurityMode::Owe
+            | ApSecurityMode::Wpa3Eap
+            | ApSecurityMode::FtSae
     );
-    let pmf_enabled = security.pmf != Pmf::Disabled || pmf_required;
-    if (security.pmf == Pmf::Required || pmf_required) && !peer.mfp {
+    let pmf_enabled = security.pmf != ApPmf::Disabled || pmf_required;
+    if (security.pmf == ApPmf::Required || pmf_required) && !peer.mfp {
         log::warn!(
             "{}: association without management frame protection is not \
              allowed",
@@ -4711,8 +4722,8 @@ fn validate_peer_security(
             );
             return Err(WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION);
         }
-        if security.pairwise_cipher == crate::config::Cipher::Tkip
-            || security.group_cipher == crate::config::Cipher::Tkip
+        if security.pairwise_cipher == crate::config::ApCipher::Tkip
+            || security.group_cipher == crate::config::ApCipher::Tkip
         {
             return Err(WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION);
         }
@@ -4727,8 +4738,8 @@ fn validate_peer_security(
     Ok(peer)
 }
 
-fn start_ap_security_attrs(security: &SecurityConfig) -> Vec<Nl80211Attr> {
-    if security.mode == SecurityMode::Open {
+fn start_ap_security_attrs(security: &ApSecurityConfig) -> Vec<Nl80211Attr> {
+    if security.mode == ApSecurityMode::Open {
         return Vec::new();
     }
     vec![
@@ -4782,7 +4793,7 @@ async fn start_bss(
         .basic_rates(bss.basic_rates.clone())
         .ssid(bss.config.ssid.as_str())
         .hidden_ssid(hidden)
-        .privacy(bss.config.security.mode != SecurityMode::Open)
+        .privacy(bss.config.security.mode != ApSecurityMode::Open)
         .auth_type(Nl80211AuthType::OpenSystem)
         .ap_isolate(bss.config.ap_isolate)
         .ie_probe_resp(response_ies.clone())
@@ -4813,7 +4824,7 @@ async fn start_bss(
     io.start_ap(bss.if_index, attrs).await.map_err(|e| {
         WifiError::new(e.kind, format!("START_AP on {}: {}", bss.iface, e.msg))
     })?;
-    if bss.config.security.mode != SecurityMode::Open {
+    if bss.config.security.mode != ApSecurityMode::Open {
         io.configure_group_keys(bss.if_index, &bss.config.security, &bss.group)
             .await?;
     }
@@ -4827,7 +4838,7 @@ async fn start_bss(
         );
     }
     bss.running = true;
-    bss.group_rekey_at = (bss.config.security.mode != SecurityMode::Open
+    bss.group_rekey_at = (bss.config.security.mode != ApSecurityMode::Open
         && bss.config.wpa_group_rekey > 0)
         .then(|| {
             tokio::time::Instant::now()
@@ -4847,9 +4858,9 @@ async fn start_bss(
     Ok(())
 }
 
-fn should_answer_probe(bss: &BssConfig, requested_ssid: &[u8]) -> bool {
+fn should_answer_probe(bss: &ApBssConfig, requested_ssid: &[u8]) -> bool {
     let matched = requested_ssid == bss.ssid.as_bytes();
-    if bss.hidden_ssid_mode() == IgnoreBroadcastSsid::Visible {
+    if bss.hidden_ssid_mode() == ApIgnoreBroadcastSsid::Visible {
         requested_ssid.is_empty() || matched
     } else {
         matched
@@ -4894,7 +4905,7 @@ fn find_extension_ie(ies: &[u8], extension_id: u8) -> Option<&[u8]> {
     None
 }
 
-fn inactivity_timeout(bss: &BssConfig) -> Option<u16> {
+fn inactivity_timeout(bss: &ApBssConfig) -> Option<u16> {
     (bss.ap_max_inactivity > 0).then_some(bss.ap_max_inactivity)
 }
 
@@ -4924,15 +4935,15 @@ fn station_inactive_time(message: &Nl80211Message) -> Option<([u8; 6], u32)> {
     Some((mac, inactive_ms))
 }
 
-fn nl80211_hidden_ssid_mode(bss: &BssConfig) -> u32 {
+fn nl80211_hidden_ssid_mode(bss: &ApBssConfig) -> u32 {
     match bss.hidden_ssid_mode() {
-        IgnoreBroadcastSsid::Visible => {
+        ApIgnoreBroadcastSsid::Visible => {
             wl_nl80211::NL80211_HIDDEN_SSID_NOT_IN_USE
         }
-        IgnoreBroadcastSsid::ZeroLength => {
+        ApIgnoreBroadcastSsid::ZeroLength => {
             wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
         }
-        IgnoreBroadcastSsid::ZeroContents => {
+        ApIgnoreBroadcastSsid::ZeroContents => {
             wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
         }
     }

@@ -29,8 +29,8 @@ use super::{
 };
 use crate::{
     config::{
-        EapMethod, EapServerConfig, IgnoreBroadcastSsid, SecurityConfig,
-        SecurityMode,
+        ApEapMethod, ApEapServerConfig, ApIgnoreBroadcastSsid,
+        ApSecurityConfig, ApSecurityMode,
     },
     control::{ApControlClient, ApControlRequest, ApControlResponse},
     ies,
@@ -40,11 +40,11 @@ use crate::{
 
 #[test]
 fn open_bss_does_not_advertise_a_control_port() {
-    assert!(start_ap_security_attrs(&SecurityConfig::default()).is_empty());
+    assert!(start_ap_security_attrs(&ApSecurityConfig::default()).is_empty());
 
-    let secured = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
-        ..SecurityConfig::default()
+    let secured = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
+        ..ApSecurityConfig::default()
     };
     let attrs = start_ap_security_attrs(&secured);
     assert!(attrs.contains(&Nl80211Attr::ControlPort));
@@ -81,8 +81,8 @@ fn ft_association_ies_put_rsne_before_mobility_elements() {
 
 #[test]
 fn hidden_ssid_modes_control_beacons_and_probe_responses() {
-    let mut bss = crate::config::BssConfig::new("hidden");
-    bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::ZeroContents;
+    let mut bss = crate::config::ApBssConfig::new("hidden");
+    bss.ignore_broadcast_ssid = ApIgnoreBroadcastSsid::ZeroContents;
     assert_eq!(
         nl80211_hidden_ssid_mode(&bss),
         wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
@@ -91,7 +91,7 @@ fn hidden_ssid_modes_control_beacons_and_probe_responses() {
     assert!(!should_answer_probe(&bss, b"other"));
     assert!(should_answer_probe(&bss, b"hidden"));
 
-    bss.ignore_broadcast_ssid = IgnoreBroadcastSsid::Visible;
+    bss.ignore_broadcast_ssid = ApIgnoreBroadcastSsid::Visible;
     assert!(should_answer_probe(&bss, &[]));
     assert!(should_answer_probe(&bss, b"hidden"));
     assert!(!should_answer_probe(&bss, b"other"));
@@ -383,7 +383,7 @@ fn neighbor_report_converts_center_frequencies_to_channel_numbers() {
 
 #[test]
 fn zero_inactivity_timeout_disables_the_kernel_timer() {
-    let mut bss = crate::config::BssConfig::new("inactivity");
+    let mut bss = crate::config::ApBssConfig::new("inactivity");
     bss.ap_max_inactivity = 0;
     assert_eq!(inactivity_timeout(&bss), None);
     bss.ap_max_inactivity = 5;
@@ -472,7 +472,7 @@ fn group_rekey_waits_for_station_key_handshakes() {
                    keys_installed: bool,
                    ptk_rekey: bool,
                    group_rekey: bool| {
-        let security = crate::config::SecurityConfig::default();
+        let security = crate::config::ApSecurityConfig::default();
         let handshake = wpa::StaHandshake {
             anonce: [0; 32],
             snonce: None,
@@ -488,7 +488,7 @@ fn group_rekey_waits_for_station_key_handshakes() {
             wpa: Some(handshake),
             auth: auth.then(|| {
                 wpa::PskAuth::from_parts(
-                    &crate::config::BssConfig::new("test"),
+                    &crate::config::ApBssConfig::new("test"),
                     [0; 32],
                     shuli_core::WifiMicAlg::AesCmac,
                     2,
@@ -686,11 +686,11 @@ fn test_station(aid: u16) -> Station {
 }
 
 fn test_bss(ssid: &str, iface: &str, if_index: u32) -> BssRuntime {
-    let config = crate::config::BssConfig::new(ssid);
+    let config = crate::config::ApBssConfig::new(ssid);
     let group = wpa::GroupKeys::new(&config.security);
     BssRuntime {
         config,
-        radio: crate::config::RadioConfig::default(),
+        radio: crate::config::ApRadioConfig::default(),
         wiphy: 1,
         iface: iface.to_string(),
         if_index,
@@ -806,8 +806,8 @@ async fn acl_failure_does_not_take_the_bss_off_the_air() {
     let mut bss = test_bss("acl", "wlan-acl", 31);
     bss.acl = crate::acl::MacAcl::load(Default::default(), None, Some(&path))
         .unwrap();
-    bss.config.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
+    bss.config.security = ApSecurityConfig {
+        mode: ApSecurityMode::Wpa2Psk,
         passphrase: Some("12345678".to_string()),
         ..Default::default()
     };
@@ -825,21 +825,21 @@ async fn acl_failure_does_not_take_the_bss_off_the_air() {
 #[test]
 fn start_ap_attributes_cover_every_supported_security_mode() {
     for mode in [
-        SecurityMode::Open,
-        SecurityMode::Wpa2Psk,
-        SecurityMode::Wpa2PskSha256,
-        SecurityMode::Sae,
-        SecurityMode::Owe,
-        SecurityMode::Wpa2Eap,
-        SecurityMode::Wpa3Eap,
-        SecurityMode::FtPsk,
-        SecurityMode::FtSae,
+        ApSecurityMode::Open,
+        ApSecurityMode::Wpa2Psk,
+        ApSecurityMode::Wpa2PskSha256,
+        ApSecurityMode::Sae,
+        ApSecurityMode::Owe,
+        ApSecurityMode::Wpa2Eap,
+        ApSecurityMode::Wpa3Eap,
+        ApSecurityMode::FtPsk,
+        ApSecurityMode::FtSae,
     ] {
-        let attrs = start_ap_security_attrs(&SecurityConfig {
+        let attrs = start_ap_security_attrs(&ApSecurityConfig {
             mode,
             ..Default::default()
         });
-        if mode == SecurityMode::Open {
+        if mode == ApSecurityMode::Open {
             assert!(attrs.is_empty());
             continue;
         }
@@ -856,12 +856,12 @@ fn start_ap_attributes_cover_every_supported_security_mode() {
 
 #[test]
 fn enterprise_bss_requires_an_eap_server_section() {
-    for mode in [SecurityMode::Wpa2Eap, SecurityMode::Wpa3Eap] {
-        let mut bss = crate::config::BssConfig::new("enterprise");
+    for mode in [ApSecurityMode::Wpa2Eap, ApSecurityMode::Wpa3Eap] {
+        let mut bss = crate::config::ApBssConfig::new("enterprise");
         bss.security.mode = mode;
         assert!(build_eap_config(&bss).is_err(), "accepted {mode:?}");
     }
-    let open = crate::config::BssConfig::new("open");
+    let open = crate::config::ApBssConfig::new("open");
     assert!(build_eap_config(&open).unwrap().is_none());
 }
 
@@ -960,21 +960,21 @@ async fn bss_create_delete_soak_clears_per_cycle_station_state() {
 #[test]
 fn pmf_required_rejects_station_rsne_without_mfpc() {
     let mut bss = test_bss("pmf-required", "wlan0", 7);
-    bss.config.security.mode = SecurityMode::Wpa2Psk;
+    bss.config.security.mode = ApSecurityMode::Wpa2Psk;
     bss.config.security.passphrase = Some("12345678".to_string());
-    bss.config.security.pmf = crate::config::Pmf::Required;
+    bss.config.security.pmf = crate::config::ApPmf::Required;
 
-    let mut client = crate::config::BssConfig::new("pmf-required");
-    client.security.mode = SecurityMode::Wpa2Psk;
+    let mut client = crate::config::ApBssConfig::new("pmf-required");
+    client.security.mode = ApSecurityMode::Wpa2Psk;
     client.security.passphrase = Some("12345678".to_string());
-    client.security.pmf = crate::config::Pmf::Disabled;
+    client.security.pmf = crate::config::ApPmf::Disabled;
     let rsne = ies::rsne(&client).expect("RSNE");
     assert_eq!(
         validate_peer_security(&bss, &rsne).unwrap_err(),
         WLAN_STATUS_ROBUST_MGMT_FRAME_POLICY_VIOLATION
     );
 
-    bss.config.security.pmf = crate::config::Pmf::Optional;
+    bss.config.security.pmf = crate::config::ApPmf::Optional;
     let peer = validate_peer_security(&bss, &rsne).unwrap();
     assert!(!peer.mfp, "PMF is only used when the client selects it");
 }
@@ -982,15 +982,15 @@ fn pmf_required_rejects_station_rsne_without_mfpc() {
 #[test]
 fn ocv_rejects_ocvc_without_management_frame_protection() {
     let mut bss = test_bss("ocv", "wlan0", 7);
-    bss.config.security.mode = SecurityMode::Wpa2Psk;
+    bss.config.security.mode = ApSecurityMode::Wpa2Psk;
     bss.config.security.passphrase = Some("12345678".to_string());
-    bss.config.security.pmf = crate::config::Pmf::Required;
+    bss.config.security.pmf = crate::config::ApPmf::Required;
     bss.config.security.ocv = true;
 
-    let mut client = crate::config::BssConfig::new("ocv");
-    client.security.mode = SecurityMode::Wpa2Psk;
+    let mut client = crate::config::ApBssConfig::new("ocv");
+    client.security.mode = ApSecurityMode::Wpa2Psk;
     client.security.passphrase = Some("12345678".to_string());
-    client.security.pmf = crate::config::Pmf::Disabled;
+    client.security.pmf = crate::config::ApPmf::Disabled;
     let mut rsne = ies::rsne(&client).expect("RSNE");
     rsne_set_ocvc(&mut rsne, true);
     assert_eq!(
@@ -1003,17 +1003,17 @@ fn ocv_rejects_ocvc_without_management_frame_protection() {
 fn cipher_suite_maps_every_configured_cipher() {
     use wl_nl80211::Ieee80211CipherSuite as Suite;
 
-    use crate::config::Cipher;
+    use crate::config::ApCipher;
     for (cipher, suite) in [
-        (Cipher::Ccmp128, Suite::Ccmp128),
-        (Cipher::Ccmp256, Suite::Ccmp256),
-        (Cipher::Gcmp128, Suite::Gcmp128),
-        (Cipher::Gcmp256, Suite::Gcmp256),
-        (Cipher::Tkip, Suite::Tkip),
-        (Cipher::BipCmac128, Suite::BipCmac128),
-        (Cipher::BipCmac256, Suite::BipCmac256),
-        (Cipher::BipGmac128, Suite::BipGmac128),
-        (Cipher::BipGmac256, Suite::BipGmac256),
+        (ApCipher::Ccmp128, Suite::Ccmp128),
+        (ApCipher::Ccmp256, Suite::Ccmp256),
+        (ApCipher::Gcmp128, Suite::Gcmp128),
+        (ApCipher::Gcmp256, Suite::Gcmp256),
+        (ApCipher::Tkip, Suite::Tkip),
+        (ApCipher::BipCmac128, Suite::BipCmac128),
+        (ApCipher::BipCmac256, Suite::BipCmac256),
+        (ApCipher::BipGmac128, Suite::BipGmac128),
+        (ApCipher::BipGmac256, Suite::BipGmac256),
     ] {
         assert_eq!(cipher_suite(cipher), suite, "{cipher:?}");
     }
@@ -1042,12 +1042,12 @@ fn runtime_eap_config_exposes_methods_and_identities() {
 }
 
 fn eap_bss(
-    method: EapMethod,
+    method: ApEapMethod,
     users: Option<PathBuf>,
-) -> crate::config::BssConfig {
-    let mut bss = crate::config::BssConfig::new("eap");
-    bss.security.mode = SecurityMode::Wpa2Eap;
-    bss.security.eap = Some(EapServerConfig {
+) -> crate::config::ApBssConfig {
+    let mut bss = crate::config::ApBssConfig::new("eap");
+    bss.security.mode = ApSecurityMode::Wpa2Eap;
+    bss.security.eap = Some(ApEapServerConfig {
         method,
         ca_cert: String::new(),
         server_cert: String::new(),
@@ -1071,13 +1071,13 @@ fn build_eap_config_loads_mschapv2_and_md5_users() {
     .unwrap();
 
     let mschap =
-        build_eap_config(&eap_bss(EapMethod::Mschapv2, Some(path.clone())))
+        build_eap_config(&eap_bss(ApEapMethod::Mschapv2, Some(path.clone())))
             .unwrap()
             .expect("MSCHAPv2 config");
     assert_eq!(mschap.new_method().unwrap().method_type(), TYPE_MSCHAPV2);
     assert_eq!(mschap.identities(), Some(vec!["mschap-user".to_string()]));
 
-    let md5 = build_eap_config(&eap_bss(EapMethod::Md5, Some(path.clone())))
+    let md5 = build_eap_config(&eap_bss(ApEapMethod::Md5, Some(path.clone())))
         .unwrap()
         .expect("MD5 config");
     assert_eq!(md5.new_method().unwrap().method_type(), TYPE_MD5);
@@ -1087,19 +1087,22 @@ fn build_eap_config_loads_mschapv2_and_md5_users() {
         .join(format!("shuli-ap-eap-no-users-{}", std::process::id()));
     std::fs::write(&no_users, "\"tls-user\" TLS\n").unwrap();
     assert!(
-        build_eap_config(
-            &eap_bss(EapMethod::Mschapv2, Some(no_users.clone()),)
-        )
+        build_eap_config(&eap_bss(
+            ApEapMethod::Mschapv2,
+            Some(no_users.clone()),
+        ))
         .is_err()
     );
 
     let missing = std::env::temp_dir()
         .join(format!("shuli-ap-eap-missing-{}", std::process::id()));
-    let err =
-        match build_eap_config(&eap_bss(EapMethod::Mschapv2, Some(missing))) {
-            Ok(_) => panic!("missing EAP user file must be rejected"),
-            Err(err) => err,
-        };
+    let err = match build_eap_config(&eap_bss(
+        ApEapMethod::Mschapv2,
+        Some(missing),
+    )) {
+        Ok(_) => panic!("missing EAP user file must be rejected"),
+        Err(err) => err,
+    };
     assert!(err.msg.contains("read EAP user file"));
 
     let _ = std::fs::remove_file(path);

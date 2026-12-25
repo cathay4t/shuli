@@ -28,8 +28,8 @@ fn ht_capabilities() -> BandCapabilities {
     }
 }
 
-fn radio(width: ChannelWidth, secondary: Option<i8>) -> RadioConfig {
-    RadioConfig {
+fn radio(width: ApChannelWidth, secondary: Option<i8>) -> ApRadioConfig {
+    ApRadioConfig {
         channel: 6,
         hw_mode: "g".to_string(),
         ieee80211n: true,
@@ -49,7 +49,7 @@ fn ppe_threshold_length_counts_one_based_nss() {
 #[test]
 fn ht40_elements_encode_width_and_secondary_channel() {
     let phy = PhyIes::new(
-        &radio(ChannelWidth::Mhz40, Some(1)),
+        &radio(ApChannelWidth::Mhz40, Some(1)),
         2437,
         &ht_capabilities(),
     )
@@ -71,9 +71,12 @@ fn ht40_elements_encode_width_and_secondary_channel() {
 fn ht40_rejects_a_disabled_secondary_channel() {
     let mut capabilities = ht_capabilities();
     capabilities.frequency.no_ht40_minus = true;
-    let error =
-        PhyIes::new(&radio(ChannelWidth::Mhz40, Some(-1)), 2437, &capabilities)
-            .unwrap_err();
+    let error = PhyIes::new(
+        &radio(ApChannelWidth::Mhz40, Some(-1)),
+        2437,
+        &capabilities,
+    )
+    .unwrap_err();
     assert!(error.msg.contains("HT40-"));
 }
 
@@ -81,7 +84,7 @@ fn ht40_rejects_a_disabled_secondary_channel() {
 fn radar_channel_requires_dfs_policy() {
     let mut capabilities = ht_capabilities();
     capabilities.frequency.radar = true;
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         channel: 52,
         hw_mode: "a".to_string(),
         ieee80211n: true,
@@ -159,19 +162,35 @@ fn acs_survey_factor_ignores_our_own_transmit_time() {
 #[test]
 fn acs_center_channel_tracks_the_selected_primary_group() {
     assert_eq!(
-        acs_center_channel(36, Nl80211BandType::Band5GHz, ChannelWidth::Mhz80),
+        acs_center_channel(
+            36,
+            Nl80211BandType::Band5GHz,
+            ApChannelWidth::Mhz80
+        ),
         Some(42)
     );
     assert_eq!(
-        acs_center_channel(48, Nl80211BandType::Band5GHz, ChannelWidth::Mhz80),
+        acs_center_channel(
+            48,
+            Nl80211BandType::Band5GHz,
+            ApChannelWidth::Mhz80
+        ),
         Some(42)
     );
     assert_eq!(
-        acs_center_channel(52, Nl80211BandType::Band5GHz, ChannelWidth::Mhz80),
+        acs_center_channel(
+            52,
+            Nl80211BandType::Band5GHz,
+            ApChannelWidth::Mhz80
+        ),
         Some(58)
     );
     assert_eq!(
-        acs_center_channel(165, Nl80211BandType::Band5GHz, ChannelWidth::Mhz80),
+        acs_center_channel(
+            165,
+            Nl80211BandType::Band5GHz,
+            ApChannelWidth::Mhz80
+        ),
         None
     );
 }
@@ -189,14 +208,14 @@ fn vht80_elements_and_start_channel_are_encoded() {
             tx_highest: 0,
         },
     });
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         ieee80211n: true,
         require_ht: true,
         ieee80211ac: true,
         require_vht: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(42),
         ..Default::default()
     };
@@ -226,12 +245,12 @@ fn vht40_derives_the_secondary_center_channel() {
             tx_highest: 0,
         },
     });
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         ieee80211n: true,
         ieee80211ac: true,
-        channel_width: ChannelWidth::Mhz40,
+        channel_width: ApChannelWidth::Mhz40,
         secondary_channel: Some(1),
         ..Default::default()
     };
@@ -264,7 +283,7 @@ fn he80_capability_and_operation_elements_are_encoded() {
         .unwrap(),
         ppe: None,
     });
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         ieee80211n: true,
@@ -273,7 +292,7 @@ fn he80_capability_and_operation_elements_are_encoded() {
         require_vht: true,
         ieee80211ax: true,
         require_he: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(42),
         ..Default::default()
     };
@@ -310,13 +329,13 @@ fn six_ghz_uses_he_operation_info_without_ht_or_vht() {
         eht: None,
         frequency: FrequencyCapability::default(),
     };
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         channel: 37,
         hw_mode: "a".to_string(),
-        band: crate::config::RadioBand::Ghz6,
+        band: crate::config::ApRadioBand::Ghz6,
         ieee80211ax: true,
         require_he: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(47),
         ..Default::default()
     };
@@ -362,7 +381,7 @@ fn eht_capability_and_operation_elements_are_encoded() {
         mcs: Ieee80211EhtMcsNssSupp::parse(&[0; 3]).unwrap(),
         ppe: None,
     });
-    let radio = RadioConfig {
+    let radio = ApRadioConfig {
         channel: 36,
         hw_mode: "a".to_string(),
         ieee80211n: true,
@@ -370,7 +389,7 @@ fn eht_capability_and_operation_elements_are_encoded() {
         ieee80211ax: true,
         ieee80211be: true,
         require_eht: true,
-        channel_width: ChannelWidth::Mhz80,
+        channel_width: ApChannelWidth::Mhz80,
         center_channel: Some(42),
         ..Default::default()
     };

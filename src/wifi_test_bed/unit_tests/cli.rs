@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_ap::RadioBand;
+use shuli_ap::ApRadioBand;
 
 use super::{Command, parse};
 
@@ -57,7 +57,7 @@ fn parses_base_compatibility_overrides() {
     };
     assert_eq!(options.channel, Some(36));
     assert_eq!(options.hw_mode.as_deref(), Some("a"));
-    assert_eq!(options.band, Some(RadioBand::Ghz5));
+    assert_eq!(options.band, Some(ApRadioBand::Ghz5));
     assert_eq!(options.channel_width, Some(40));
     assert_eq!(options.secondary_channel, Some(1));
     assert_eq!(options.center_channel, Some(42));

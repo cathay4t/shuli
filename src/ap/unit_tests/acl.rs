@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn allow_and_deny_policies_use_the_selected_list() {
     let allowed = MacAcl {
-        policy: MacAddrAcl::DenyUnlessAccepted,
+        policy: ApMacAddrAcl::DenyUnlessAccepted,
         accept: vec![[1; 6]],
         deny: vec![[2; 6]],
     };
@@ -14,7 +14,7 @@ fn allow_and_deny_policies_use_the_selected_list() {
     assert!(!allowed.allows([3; 6]));
 
     let denied = MacAcl {
-        policy: MacAddrAcl::AcceptUnlessDenied,
+        policy: ApMacAddrAcl::AcceptUnlessDenied,
         accept: vec![[1; 6]],
         deny: vec![[2; 6]],
     };
@@ -26,7 +26,7 @@ fn allow_and_deny_policies_use_the_selected_list() {
 #[test]
 fn accept_list_overrides_both_default_policies() {
     let denied_by_default = MacAcl {
-        policy: MacAddrAcl::AcceptUnlessDenied,
+        policy: ApMacAddrAcl::AcceptUnlessDenied,
         accept: vec![[1; 6]],
         deny: vec![[1; 6], [2; 6]],
     };
@@ -36,7 +36,7 @@ fn accept_list_overrides_both_default_policies() {
     assert_eq!(denied_by_default.kernel_acl(), Some((0, vec![[2; 6]])));
 
     let allowed_by_default = MacAcl {
-        policy: MacAddrAcl::DenyUnlessAccepted,
+        policy: ApMacAddrAcl::DenyUnlessAccepted,
         accept: vec![[1; 6]],
         deny: vec![[1; 6]],
     };

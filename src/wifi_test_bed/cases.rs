@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use shuli_ap::{
-    ApConfig, BssConfig, ChannelWidth, Cipher, EapServerConfig, FtConfig, Pmf,
-    R0khEntry, R1khEntry, RadioBand, RadioConfig, SaePwe as ApSaePwe,
-    SecurityConfig, SecurityMode,
+    ApBssConfig, ApChannelWidth, ApCipher, ApConfig, ApEapServerConfig,
+    ApFtConfig, ApPmf, ApR0khEntry, ApR1khEntry, ApRadioBand, ApRadioConfig,
+    ApSaePwe, ApSecurityConfig, ApSecurityMode,
 };
 
 use crate::cli::ApOptions;
@@ -17,7 +17,7 @@ pub(crate) struct Case {
     pub description: &'static str,
     pub channel: u32,
     pub hw_mode: &'static str,
-    pub band: RadioBand,
+    pub band: ApRadioBand,
     pub channel_width: u16,
     pub secondary_channel: Option<i8>,
     pub center_channel: Option<u32>,
@@ -235,7 +235,7 @@ impl Case {
                     bss.bssid.as_deref().and_then(parse_mac).or_else(|| {
                         (index == 0).then_some(primary_bssid).flatten()
                     });
-                let mut config = BssConfig::new(&bss.ssid)
+                let mut config = ApBssConfig::new(&bss.ssid)
                     .with_bssid(bssid)
                     .with_dtim_period(
                         options.dtim_period.unwrap_or(bss.dtim_period),
@@ -258,9 +258,9 @@ impl Case {
                     .with_ap_isolate(bss.ap_isolate)
                     .with_macaddr_acl(match bss.mac_acl {
                         Some("allow") => {
-                            shuli_ap::MacAddrAcl::DenyUnlessAccepted
+                            shuli_ap::ApMacAddrAcl::DenyUnlessAccepted
                         }
-                        _ => shuli_ap::MacAddrAcl::AcceptUnlessDenied,
+                        _ => shuli_ap::ApMacAddrAcl::AcceptUnlessDenied,
                     })
                     .with_wpa_group_rekey(bss.wpa_group_rekey)
                     .with_wpa_ptk_rekey(bss.wpa_ptk_rekey)
@@ -276,10 +276,10 @@ impl Case {
             })
             .collect();
         let channel_width = options.channel_width.unwrap_or(self.channel_width);
-        let channel_width = ChannelWidth::try_from(channel_width)
+        let channel_width = ApChannelWidth::try_from(channel_width)
             .expect("CLI validates channel width");
         ApConfig::new(vec![
-            RadioConfig::new(channel, hw_mode)
+            ApRadioConfig::new(channel, hw_mode)
                 .with_interface(Some(interface.to_string()))
                 .with_band(options.band.unwrap_or(self.band))
                 .with_beacon_int(options.beacon_int.unwrap_or(self.beacon_int))
@@ -476,11 +476,11 @@ impl Case {
     }
 }
 
-fn hidden_ssid_mode(mode: u8) -> shuli_ap::IgnoreBroadcastSsid {
+fn hidden_ssid_mode(mode: u8) -> shuli_ap::ApIgnoreBroadcastSsid {
     match mode {
-        1 => shuli_ap::IgnoreBroadcastSsid::ZeroLength,
-        2 => shuli_ap::IgnoreBroadcastSsid::ZeroContents,
-        _ => shuli_ap::IgnoreBroadcastSsid::Visible,
+        1 => shuli_ap::ApIgnoreBroadcastSsid::ZeroLength,
+        2 => shuli_ap::ApIgnoreBroadcastSsid::ZeroContents,
+        _ => shuli_ap::ApIgnoreBroadcastSsid::Visible,
     }
 }
 
@@ -500,10 +500,10 @@ fn default_basic_rates(hw_mode: &str) -> Vec<u16> {
     }
 }
 
-fn channel_frequency(channel: u32, hw_mode: &str, band: RadioBand) -> u32 {
+fn channel_frequency(channel: u32, hw_mode: &str, band: ApRadioBand) -> u32 {
     match (band, hw_mode) {
-        (RadioBand::Ghz6, _) => 5950 + 5 * channel,
-        (RadioBand::Ghz5, _) | (RadioBand::Auto, "a") => 5000 + 5 * channel,
+        (ApRadioBand::Ghz6, _) => 5950 + 5 * channel,
+        (ApRadioBand::Ghz5, _) | (ApRadioBand::Auto, "a") => 5000 + 5 * channel,
         _ => 2407 + 5 * channel,
     }
 }
@@ -513,8 +513,8 @@ impl Security {
         &self,
         eap_user_file: &Path,
         eap_paths: &EapPaths,
-    ) -> SecurityConfig {
-        let mut config = SecurityConfig::new(security_mode(self.mode))
+    ) -> ApSecurityConfig {
+        let mut config = ApSecurityConfig::new(security_mode(self.mode))
             .with_passphrase(self.passphrase.map(str::to_string))
             .with_sae_password(self.sae_password.map(str::to_string))
             .with_sae_password_id(self.sae_password_id.map(str::to_string))
@@ -534,7 +534,7 @@ impl Security {
             .with_group_mgmt_cipher(
                 self.group_mgmt_cipher
                     .map(cipher)
-                    .unwrap_or(Cipher::BipCmac128),
+                    .unwrap_or(ApCipher::BipCmac128),
             )
             .with_transition_disable(self.transition_disable)
             .with_extended_key_id(self.extended_key_id)
@@ -546,7 +546,7 @@ impl Security {
             .with_ft(self.ft.as_ref().map(ft_config));
         if self.eap {
             config = config.with_eap(
-                EapServerConfig::new(shuli_ap::EapMethod::Tls)
+                ApEapServerConfig::new(shuli_ap::ApEapMethod::Tls)
                     .with_ca_cert(eap_paths.ca_cert.display().to_string())
                     .with_server_cert(
                         eap_paths.server_cert.display().to_string(),
@@ -1145,7 +1145,7 @@ fn open_5ghz() -> Case {
 fn acs_5ghz() -> Case {
     let mut case = open_5ghz();
     case.channel = 149;
-    case.band = RadioBand::Ghz5;
+    case.band = ApRadioBand::Ghz5;
     case.acs = true;
     case
 }
@@ -1367,26 +1367,26 @@ fn bss(
     }
 }
 
-fn security_mode(value: &str) -> SecurityMode {
+fn security_mode(value: &str) -> ApSecurityMode {
     match value {
-        "open" => SecurityMode::Open,
-        "wpa2-psk" | "Wpa2Psk" => SecurityMode::Wpa2Psk,
-        "wpa2-psk-sha256" | "Wpa2PskSha256" => SecurityMode::Wpa2PskSha256,
-        "sae" | "Sae" => SecurityMode::Sae,
-        "owe" | "Owe" => SecurityMode::Owe,
-        "wpa2-eap" | "Wpa2Eap" => SecurityMode::Wpa2Eap,
-        "wpa3-eap" | "Wpa3Eap" => SecurityMode::Wpa3Eap,
-        "ft-psk" | "FtPsk" => SecurityMode::FtPsk,
-        "ft-sae" | "FtSae" => SecurityMode::FtSae,
+        "open" => ApSecurityMode::Open,
+        "wpa2-psk" | "Wpa2Psk" => ApSecurityMode::Wpa2Psk,
+        "wpa2-psk-sha256" | "Wpa2PskSha256" => ApSecurityMode::Wpa2PskSha256,
+        "sae" | "Sae" => ApSecurityMode::Sae,
+        "owe" | "Owe" => ApSecurityMode::Owe,
+        "wpa2-eap" | "Wpa2Eap" => ApSecurityMode::Wpa2Eap,
+        "wpa3-eap" | "Wpa3Eap" => ApSecurityMode::Wpa3Eap,
+        "ft-psk" | "FtPsk" => ApSecurityMode::FtPsk,
+        "ft-sae" | "FtSae" => ApSecurityMode::FtSae,
         other => panic!("unsupported AP security mode {other}"),
     }
 }
 
-fn pmf(value: &str) -> Pmf {
+fn pmf(value: &str) -> ApPmf {
     match value {
-        "disabled" => Pmf::Disabled,
-        "optional" => Pmf::Optional,
-        "required" => Pmf::Required,
+        "disabled" => ApPmf::Disabled,
+        "optional" => ApPmf::Optional,
+        "required" => ApPmf::Required,
         other => panic!("unsupported PMF mode {other}"),
     }
 }
@@ -1400,23 +1400,23 @@ fn sae_pwe(value: &str) -> ApSaePwe {
     }
 }
 
-fn cipher(value: &str) -> Cipher {
+fn cipher(value: &str) -> ApCipher {
     match value {
-        "ccmp" => Cipher::Ccmp128,
-        "ccmp-256" => Cipher::Ccmp256,
-        "gcmp-128" => Cipher::Gcmp128,
-        "gcmp-256" => Cipher::Gcmp256,
-        "tkip" => Cipher::Tkip,
-        "bip-cmac-128" => Cipher::BipCmac128,
-        "bip-cmac-256" => Cipher::BipCmac256,
-        "bip-gmac-128" => Cipher::BipGmac128,
-        "bip-gmac-256" => Cipher::BipGmac256,
+        "ccmp" => ApCipher::Ccmp128,
+        "ccmp-256" => ApCipher::Ccmp256,
+        "gcmp-128" => ApCipher::Gcmp128,
+        "gcmp-256" => ApCipher::Gcmp256,
+        "tkip" => ApCipher::Tkip,
+        "bip-cmac-128" => ApCipher::BipCmac128,
+        "bip-cmac-256" => ApCipher::BipCmac256,
+        "bip-gmac-128" => ApCipher::BipGmac128,
+        "bip-gmac-256" => ApCipher::BipGmac256,
         other => panic!("unsupported cipher {other}"),
     }
 }
 
-fn ft_config(ft: &Ft) -> FtConfig {
-    FtConfig::new(ft.mobility_domain)
+fn ft_config(ft: &Ft) -> ApFtConfig {
+    ApFtConfig::new(ft.mobility_domain)
         .with_r0_key_lifetime(10000)
         .with_pmk_r1_push(true)
         .with_r0kh(
@@ -1424,7 +1424,7 @@ fn ft_config(ft: &Ft) -> FtConfig {
                 .iter()
                 .enumerate()
                 .map(|(index, bssid)| {
-                    R0khEntry::new(
+                    ApR0khEntry::new(
                         bssid.clone(),
                         format!("ap{}", index + 1),
                         FT_KEY,
@@ -1435,7 +1435,7 @@ fn ft_config(ft: &Ft) -> FtConfig {
         .with_r1kh(
             ft.key_holders
                 .iter()
-                .map(|bssid| R1khEntry::new(bssid.clone(), FT_KEY))
+                .map(|bssid| ApR1khEntry::new(bssid.clone(), FT_KEY))
                 .collect(),
         )
 }

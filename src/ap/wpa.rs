@@ -13,7 +13,7 @@ use shuli_core::{
 use subtle::ConstantTimeEq;
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
-use crate::config::{BssConfig, Cipher, SecurityMode};
+use crate::config::{ApBssConfig, ApCipher, ApSecurityMode};
 
 const KEY_INFO_PAIRWISE: u16 = 0x0008;
 const KEY_INFO_INSTALL: u16 = 0x0040;
@@ -49,7 +49,7 @@ impl GroupKeys {
     /// with the BSS must receive these same keys: generating them per
     /// station would install a new default key on the interface and
     /// silently break the group traffic of the stations already joined.
-    pub(crate) fn new(security: &crate::config::SecurityConfig) -> Self {
+    pub(crate) fn new(security: &crate::config::ApSecurityConfig) -> Self {
         let gtk_len = security.group_cipher.key_len() as usize;
         let igtk_len = security.group_mgmt_cipher.key_len() as usize;
         let mut gtk = vec![0u8; gtk_len];
@@ -73,7 +73,7 @@ impl GroupKeys {
     /// one.
     pub(crate) fn rotate(
         &self,
-        security: &crate::config::SecurityConfig,
+        security: &crate::config::ApSecurityConfig,
     ) -> Self {
         let mut next = Self::new(security);
         next.gtk_index = if self.gtk_index == 1 { 2 } else { 1 };
@@ -109,14 +109,14 @@ pub(crate) struct PskAuth {
     pub(crate) beacon_prot: bool,
 }
 
-fn cipher_key_len(cipher: Cipher) -> u16 {
+fn cipher_key_len(cipher: ApCipher) -> u16 {
     cipher.key_len()
 }
 
 /// Derive the WPA2-PSK PMK from the configured passphrase, or decode
 /// the 64-hex-digit raw PMK form.
 pub(crate) fn psk_pmk(
-    security: &crate::config::SecurityConfig,
+    security: &crate::config::ApSecurityConfig,
     ssid: &str,
 ) -> Option<[u8; 32]> {
     let passphrase = security.passphrase.as_deref()?;
@@ -236,15 +236,18 @@ fn parse_mac(value: &str) -> Result<[u8; 6], String> {
 
 impl PskAuth {
     /// Build the PSK authenticator for a BSS, or `None` for non-PSK modes.
-    pub(crate) fn from_bss(bss: &BssConfig, group: GroupKeys) -> Option<Self> {
+    pub(crate) fn from_bss(
+        bss: &ApBssConfig,
+        group: GroupKeys,
+    ) -> Option<Self> {
         let security = &bss.security;
         let (desc_version, mic_alg) = match security.mode {
-            SecurityMode::Wpa2Psk => (2, WifiMicAlg::HmacSha1),
-            SecurityMode::Wpa2PskSha256 => (3, WifiMicAlg::AesCmac),
+            ApSecurityMode::Wpa2Psk => (2, WifiMicAlg::HmacSha1),
+            ApSecurityMode::Wpa2PskSha256 => (3, WifiMicAlg::AesCmac),
             _ => return None,
         };
         let pmk = psk_pmk(security, &bss.ssid)?;
-        let mfp = security.pmf != crate::config::Pmf::Disabled;
+        let mfp = security.pmf != crate::config::ApPmf::Disabled;
         Some(Self {
             pmk,
             mic_alg,
@@ -269,7 +272,7 @@ impl PskAuth {
     /// Build the 4-way parameters from an already-derived PMK (SAE,
     /// OWE, EAP, or a cached PMKSA).
     pub(crate) fn from_parts(
-        bss: &BssConfig,
+        bss: &ApBssConfig,
         pmk: [u8; 32],
         mic_alg: WifiMicAlg,
         desc_version: u16,
@@ -322,21 +325,21 @@ impl PskAuth {
     }
 
     pub(crate) fn from_pmk(
-        bss: &BssConfig,
+        bss: &ApBssConfig,
         pmk: [u8; 32],
         group: &GroupKeys,
     ) -> Option<Self> {
         let security = &bss.security;
         let (desc_version, mic_alg) = match security.mode {
-            SecurityMode::Wpa2Psk => (2, WifiMicAlg::HmacSha1),
-            SecurityMode::Wpa2PskSha256 => (3, WifiMicAlg::AesCmac),
+            ApSecurityMode::Wpa2Psk => (2, WifiMicAlg::HmacSha1),
+            ApSecurityMode::Wpa2PskSha256 => (3, WifiMicAlg::AesCmac),
             _ => return None,
         };
         Some(Self {
             pmk,
             mic_alg,
             desc_version,
-            mfp: security.pmf != crate::config::Pmf::Disabled,
+            mfp: security.pmf != crate::config::ApPmf::Disabled,
             group: group.clone(),
             transition_disable: security.transition_disable,
             extended_key_id: security.extended_key_id,
@@ -356,7 +359,7 @@ impl PskAuth {
     /// Build the 4-way parameters for an FT AKM: the PTK comes from the
     /// PMK-R1 hierarchy instead of a plain PMK.
     pub(crate) fn from_ft(
-        bss: &BssConfig,
+        bss: &ApBssConfig,
         pmk_r1: WifiPmkR1,
         mic_alg: WifiMicAlg,
         desc_version: u16,

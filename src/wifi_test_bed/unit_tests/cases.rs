@@ -103,7 +103,7 @@ fn ft_case_builds_two_bsses_and_key_holders() {
     );
     let radio = &config.radios[0];
     assert_eq!(radio.bss.len(), 2);
-    assert_eq!(radio.bss[0].security.mode, SecurityMode::FtSae);
+    assert_eq!(radio.bss[0].security.mode, ApSecurityMode::FtSae);
     let ft = radio.bss[0].security.ft.as_ref().expect("FT config");
     assert_eq!(ft.r0kh.len(), 2);
     assert_eq!(ft.r1kh.len(), 2);
@@ -123,9 +123,9 @@ fn cases_default_to_a_valid_group_management_cipher() {
             &paths,
         );
         let expected = if case.name == "sae-bip-gmac256" {
-            Cipher::BipGmac256
+            ApCipher::BipGmac256
         } else {
-            Cipher::BipCmac128
+            ApCipher::BipCmac128
         };
         for bss in &config.radios[0].bss {
             assert_eq!(
@@ -195,9 +195,9 @@ fn base_cases_build_hostapd_compatibility_settings() {
                 assert!(radio.require_ht);
                 assert!(radio.bss[0].wmm_enabled);
                 let expected = if name == "ht40" {
-                    ChannelWidth::Mhz40
+                    ApChannelWidth::Mhz40
                 } else {
-                    ChannelWidth::Mhz20
+                    ApChannelWidth::Mhz20
                 };
                 assert_eq!(radio.channel_width, expected);
                 assert_eq!(
@@ -207,7 +207,7 @@ fn base_cases_build_hostapd_compatibility_settings() {
             }
             "vht80" => {
                 assert_eq!(radio.channel, 36);
-                assert_eq!(radio.channel_width, ChannelWidth::Mhz80);
+                assert_eq!(radio.channel_width, ApChannelWidth::Mhz80);
                 assert_eq!(radio.center_channel, Some(42));
                 assert!(radio.ieee80211ac);
                 assert!(radio.require_vht);
@@ -216,13 +216,13 @@ fn base_cases_build_hostapd_compatibility_settings() {
             "he80" => {
                 assert!(radio.ieee80211ax);
                 assert!(radio.require_he);
-                assert_eq!(radio.channel_width, ChannelWidth::Mhz80);
+                assert_eq!(radio.channel_width, ApChannelWidth::Mhz80);
                 assert!(radio.bss[0].wmm_enabled);
             }
             "he40" => {
                 assert!(radio.ieee80211ax);
                 assert!(radio.require_he);
-                assert_eq!(radio.channel_width, ChannelWidth::Mhz40);
+                assert_eq!(radio.channel_width, ApChannelWidth::Mhz40);
                 assert_eq!(radio.secondary_channel, Some(1));
                 assert!(radio.bss[0].wmm_enabled);
             }
@@ -234,7 +234,7 @@ fn base_cases_build_hostapd_compatibility_settings() {
             }
             "acs-5ghz" => {
                 assert!(radio.acs);
-                assert_eq!(radio.band, RadioBand::Ghz5);
+                assert_eq!(radio.band, ApRadioBand::Ghz5);
             }
             "beacon-dtim" => {
                 assert_eq!(radio.beacon_int, 200);
@@ -270,11 +270,11 @@ fn base_cases_build_hostapd_compatibility_settings() {
             "open-isolate" => assert!(radio.bss[0].ap_isolate),
             "acl-allow" => assert_eq!(
                 radio.bss[0].macaddr_acl,
-                shuli_ap::MacAddrAcl::DenyUnlessAccepted
+                shuli_ap::ApMacAddrAcl::DenyUnlessAccepted
             ),
             "acl-deny" => assert_eq!(
                 radio.bss[0].macaddr_acl,
-                shuli_ap::MacAddrAcl::AcceptUnlessDenied
+                shuli_ap::ApMacAddrAcl::AcceptUnlessDenied
             ),
             _ => unreachable!(),
         }
@@ -364,8 +364,16 @@ fn bridge_case_attaches_the_primary_bss() {
 #[test]
 fn acl_cases_select_the_matching_file_and_policy() {
     for (name, expected_policy, accept) in [
-        ("acl-allow", shuli_ap::MacAddrAcl::DenyUnlessAccepted, true),
-        ("acl-deny", shuli_ap::MacAddrAcl::AcceptUnlessDenied, false),
+        (
+            "acl-allow",
+            shuli_ap::ApMacAddrAcl::DenyUnlessAccepted,
+            true,
+        ),
+        (
+            "acl-deny",
+            shuli_ap::ApMacAddrAcl::AcceptUnlessDenied,
+            false,
+        ),
     ] {
         let case = selected(&[name.to_string()])
             .expect("select ACL case")

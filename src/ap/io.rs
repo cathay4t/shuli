@@ -5,7 +5,7 @@
 use shuli_core::WifiError;
 use wl_nl80211::{Nl80211Attr, Nl80211Handle, Nl80211StopAp};
 
-use crate::{config::SecurityConfig, nl, wpa::GroupKeys};
+use crate::{config::ApSecurityConfig, nl, wpa::GroupKeys};
 
 /// External operations used by the AP state machines. Keeping these
 /// behind a trait lets lifecycle tests script failures without nl80211.
@@ -31,7 +31,7 @@ pub(crate) trait ApIo {
     async fn configure_group_keys(
         &mut self,
         _if_index: u32,
-        _security: &SecurityConfig,
+        _security: &ApSecurityConfig,
         _group: &GroupKeys,
     ) -> Result<(), WifiError> {
         Ok(())
@@ -69,7 +69,7 @@ impl ApIo for NetlinkApIo<'_> {
     async fn configure_group_keys(
         &mut self,
         if_index: u32,
-        security: &SecurityConfig,
+        security: &ApSecurityConfig,
         group: &GroupKeys,
     ) -> Result<(), WifiError> {
         nl::install_gtk(
@@ -80,13 +80,13 @@ impl ApIo for NetlinkApIo<'_> {
             crate::ies::cipher_suite(security.group_cipher),
         )
         .await?;
-        if security.pmf != crate::config::Pmf::Disabled
+        if security.pmf != crate::config::ApPmf::Disabled
             || matches!(
                 security.mode,
-                crate::config::SecurityMode::Sae
-                    | crate::config::SecurityMode::Owe
-                    | crate::config::SecurityMode::Wpa3Eap
-                    | crate::config::SecurityMode::FtSae
+                crate::config::ApSecurityMode::Sae
+                    | crate::config::ApSecurityMode::Owe
+                    | crate::config::ApSecurityMode::Wpa3Eap
+                    | crate::config::ApSecurityMode::FtSae
             )
         {
             let cipher = crate::ies::cipher_suite(security.group_mgmt_cipher);

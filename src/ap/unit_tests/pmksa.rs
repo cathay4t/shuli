@@ -12,7 +12,7 @@ fn psk_entry() -> PmkCacheEntry {
         SSID.to_string(),
         AP1,
         STA,
-        SecurityMode::Wpa2Psk,
+        ApSecurityMode::Wpa2Psk,
         [0x42; 32],
         pmkid_sha1(&[0x42; 32], &AP1, &STA),
         WifiMicAlg::HmacSha1,
@@ -31,7 +31,7 @@ fn exact_pmkid_and_okc_require_the_derived_pmkid() {
                 SSID,
                 AP1,
                 STA,
-                SecurityMode::Wpa2Psk,
+                ApSecurityMode::Wpa2Psk,
                 Some([0xff; 16]),
                 false,
                 None,
@@ -45,7 +45,7 @@ fn exact_pmkid_and_okc_require_the_derived_pmkid() {
                 SSID,
                 AP1,
                 STA,
-                SecurityMode::Wpa2Psk,
+                ApSecurityMode::Wpa2Psk,
                 Some(entry.pmkid),
                 false,
                 None,
@@ -59,7 +59,7 @@ fn exact_pmkid_and_okc_require_the_derived_pmkid() {
             SSID,
             AP2,
             STA,
-            SecurityMode::Wpa2Psk,
+            ApSecurityMode::Wpa2Psk,
             Some(okc_pmkid),
             true,
             Some(entry.pmk),
@@ -76,7 +76,7 @@ fn exact_pmkid_and_okc_require_the_derived_pmkid() {
                 SSID,
                 AP2,
                 STA,
-                SecurityMode::Wpa2Psk,
+                ApSecurityMode::Wpa2Psk,
                 Some(okc_pmkid),
                 false,
                 None,
@@ -93,7 +93,7 @@ fn expired_entries_are_removed_before_lookup() {
     cache.entries.push(entry);
     assert!(
         cache
-            .lookup(SSID, AP1, STA, SecurityMode::Wpa2Psk, None, false, None,)
+            .lookup(SSID, AP1, STA, ApSecurityMode::Wpa2Psk, None, false, None,)
             .is_none()
     );
     assert_eq!(cache.len(), 0);
@@ -106,7 +106,7 @@ fn fresh_sae_entry_is_consumed_once_without_a_pmkid() {
         SSID.to_string(),
         AP1,
         STA,
-        SecurityMode::Sae,
+        ApSecurityMode::Sae,
         [0x42; 32],
         [0x11; 16],
         WifiMicAlg::AesCmac,
@@ -114,12 +114,12 @@ fn fresh_sae_entry_is_consumed_once_without_a_pmkid() {
         true,
     ));
     assert!(matches!(
-        cache.lookup(SSID, AP1, STA, SecurityMode::Sae, None, false, None),
+        cache.lookup(SSID, AP1, STA, ApSecurityMode::Sae, None, false, None),
         Some(PmkCacheHit::Exact(_))
     ));
     assert!(
         cache
-            .lookup(SSID, AP1, STA, SecurityMode::Sae, None, false, None)
+            .lookup(SSID, AP1, STA, ApSecurityMode::Sae, None, false, None)
             .is_none()
     );
 }
@@ -138,7 +138,7 @@ fn okc_requires_the_target_bss_psk() {
                 SSID,
                 AP2,
                 STA,
-                SecurityMode::Wpa2Psk,
+                ApSecurityMode::Wpa2Psk,
                 Some(target_pmkid),
                 true,
                 Some(target_pmk),
@@ -151,7 +151,7 @@ fn okc_requires_the_target_bss_psk() {
                 SSID,
                 AP2,
                 STA,
-                SecurityMode::Wpa2Psk,
+                ApSecurityMode::Wpa2Psk,
                 Some(pmkid_sha1(&entry.pmk, &AP2, &STA)),
                 true,
                 Some(entry.pmk),
@@ -179,7 +179,7 @@ fn okc_entries_respect_the_cache_bound() {
                 SSID,
                 AP2,
                 STA,
-                SecurityMode::Wpa2Psk,
+                ApSecurityMode::Wpa2Psk,
                 Some(target_pmkid),
                 true,
                 Some(entry.pmk),

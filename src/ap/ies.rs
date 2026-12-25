@@ -4,7 +4,8 @@
 
 use crate::{
     config::{
-        BssConfig, Cipher, IgnoreBroadcastSsid, Pmf, RadioConfig, SecurityMode,
+        ApBssConfig, ApCipher, ApIgnoreBroadcastSsid, ApPmf, ApRadioConfig,
+        ApSecurityMode,
     },
     nl::RegRule,
     phy::PhyIes,
@@ -103,7 +104,7 @@ pub(crate) fn country_ie(country: [u8; 2], channel: u32) -> Vec<u8> {
 pub(crate) fn country_ie_from_rules(
     country: [u8; 2],
     rules: &[RegRule],
-    radio: &RadioConfig,
+    radio: &ApRadioConfig,
     channel: u32,
     phy: &PhyIes,
 ) -> Vec<u8> {
@@ -290,7 +291,7 @@ pub(crate) fn wmm_parameter_ie(uapsd: bool) -> Vec<u8> {
 }
 
 pub(crate) fn capability_info(
-    security: &crate::config::SecurityConfig,
+    security: &crate::config::ApSecurityConfig,
     legacy_band: LegacyBand,
 ) -> u16 {
     let mut capability = CAPABILITY_ESS;
@@ -300,7 +301,7 @@ pub(crate) fn capability_info(
     if legacy_band.uses_erp {
         capability |= CAPABILITY_SHORT_SLOT_TIME;
     }
-    if security.mode != SecurityMode::Open {
+    if security.mode != ApSecurityMode::Open {
         capability |= CAPABILITY_PRIVACY;
     }
     capability
@@ -310,7 +311,7 @@ pub(crate) fn capability_info(
 /// TIM element (the kernel inserts the TIM itself).
 pub(crate) fn beacon_head(
     bssid: [u8; 6],
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     channel: u32,
     beacon_interval: u16,
     rates: &[u8],
@@ -329,9 +330,9 @@ pub(crate) fn beacon_head(
         &capability_info(&bss.security, legacy_band).to_le_bytes(),
     );
     let ssid = match bss.hidden_ssid_mode() {
-        IgnoreBroadcastSsid::Visible => bss.ssid.as_bytes().to_vec(),
-        IgnoreBroadcastSsid::ZeroLength => Vec::new(),
-        IgnoreBroadcastSsid::ZeroContents => vec![0; bss.ssid.len()],
+        ApIgnoreBroadcastSsid::Visible => bss.ssid.as_bytes().to_vec(),
+        ApIgnoreBroadcastSsid::ZeroLength => Vec::new(),
+        ApIgnoreBroadcastSsid::ZeroContents => vec![0; bss.ssid.len()],
     };
     out.extend_from_slice(&beacon_head_ies(channel, &ssid, rates, legacy_band));
     out
@@ -339,7 +340,7 @@ pub(crate) fn beacon_head(
 
 /// Beacon elements after the kernel-generated TIM element.
 pub(crate) fn beacon_tail(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     rates: &[u8],
     legacy_band: LegacyBand,
     country_ie: Option<&[u8]>,
@@ -376,7 +377,7 @@ pub(crate) fn beacon_tail(
 
 /// Probe response body: timestamp, beacon interval, capability and IEs.
 pub(crate) fn probe_resp_body(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     channel: u32,
     beacon_interval: u16,
     rates: &[u8],
@@ -401,62 +402,64 @@ pub(crate) fn probe_resp_body(
     body
 }
 
-pub(crate) fn cipher_suite(cipher: Cipher) -> wl_nl80211::Ieee80211CipherSuite {
+pub(crate) fn cipher_suite(
+    cipher: ApCipher,
+) -> wl_nl80211::Ieee80211CipherSuite {
     match cipher {
-        Cipher::Ccmp128 => wl_nl80211::Ieee80211CipherSuite::Ccmp128,
-        Cipher::Ccmp256 => wl_nl80211::Ieee80211CipherSuite::Ccmp256,
-        Cipher::Gcmp128 => wl_nl80211::Ieee80211CipherSuite::Gcmp128,
-        Cipher::Gcmp256 => wl_nl80211::Ieee80211CipherSuite::Gcmp256,
-        Cipher::Tkip => wl_nl80211::Ieee80211CipherSuite::Tkip,
-        Cipher::BipCmac128 => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
-        Cipher::BipCmac256 => wl_nl80211::Ieee80211CipherSuite::BipCmac256,
-        Cipher::BipGmac128 => wl_nl80211::Ieee80211CipherSuite::BipGmac128,
-        Cipher::BipGmac256 => wl_nl80211::Ieee80211CipherSuite::BipGmac256,
+        ApCipher::Ccmp128 => wl_nl80211::Ieee80211CipherSuite::Ccmp128,
+        ApCipher::Ccmp256 => wl_nl80211::Ieee80211CipherSuite::Ccmp256,
+        ApCipher::Gcmp128 => wl_nl80211::Ieee80211CipherSuite::Gcmp128,
+        ApCipher::Gcmp256 => wl_nl80211::Ieee80211CipherSuite::Gcmp256,
+        ApCipher::Tkip => wl_nl80211::Ieee80211CipherSuite::Tkip,
+        ApCipher::BipCmac128 => wl_nl80211::Ieee80211CipherSuite::BipCmac128,
+        ApCipher::BipCmac256 => wl_nl80211::Ieee80211CipherSuite::BipCmac256,
+        ApCipher::BipGmac128 => wl_nl80211::Ieee80211CipherSuite::BipGmac128,
+        ApCipher::BipGmac256 => wl_nl80211::Ieee80211CipherSuite::BipGmac256,
     }
 }
 
-pub(crate) fn cipher_selector(cipher: Cipher) -> [u8; 4] {
+pub(crate) fn cipher_selector(cipher: ApCipher) -> [u8; 4] {
     let suite = match cipher {
-        Cipher::Ccmp128 => 4,
-        Cipher::Ccmp256 => 10,
-        Cipher::Gcmp128 => 8,
-        Cipher::Gcmp256 => 9,
-        Cipher::Tkip => 2,
-        Cipher::BipCmac128 => 6,
-        Cipher::BipGmac128 => 11,
-        Cipher::BipGmac256 => 12,
-        Cipher::BipCmac256 => 13,
+        ApCipher::Ccmp128 => 4,
+        ApCipher::Ccmp256 => 10,
+        ApCipher::Gcmp128 => 8,
+        ApCipher::Gcmp256 => 9,
+        ApCipher::Tkip => 2,
+        ApCipher::BipCmac128 => 6,
+        ApCipher::BipGmac128 => 11,
+        ApCipher::BipGmac256 => 12,
+        ApCipher::BipCmac256 => 13,
     };
     [0x00, 0x0f, 0xac, suite]
 }
 
-fn akm_selector(mode: SecurityMode) -> [u8; 4] {
+fn akm_selector(mode: ApSecurityMode) -> [u8; 4] {
     let suite = match mode {
-        SecurityMode::Open => 0,
-        SecurityMode::Wpa2Psk => 2,
-        SecurityMode::Wpa2PskSha256 => 6,
-        SecurityMode::Sae => 8,
-        SecurityMode::Owe => 18,
-        SecurityMode::Wpa2Eap => 1,
-        SecurityMode::Wpa3Eap => 5,
-        SecurityMode::FtPsk => 4,
-        SecurityMode::FtSae => 9,
+        ApSecurityMode::Open => 0,
+        ApSecurityMode::Wpa2Psk => 2,
+        ApSecurityMode::Wpa2PskSha256 => 6,
+        ApSecurityMode::Sae => 8,
+        ApSecurityMode::Owe => 18,
+        ApSecurityMode::Wpa2Eap => 1,
+        ApSecurityMode::Wpa3Eap => 5,
+        ApSecurityMode::FtPsk => 4,
+        ApSecurityMode::FtSae => 9,
     };
     [0x00, 0x0f, 0xac, suite]
 }
 
 /// RSN element for the BSS, or `None` for an open network.
-pub(crate) fn rsne(bss: &BssConfig) -> Option<Vec<u8>> {
+pub(crate) fn rsne(bss: &ApBssConfig) -> Option<Vec<u8>> {
     rsne_with_pmkid(bss, None)
 }
 
 /// RSN element with an optional PMKID (FT PMKR1Name / PMKSA caching).
 pub(crate) fn rsne_with_pmkid(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     pmkid: Option<[u8; 16]>,
 ) -> Option<Vec<u8>> {
     let security = &bss.security;
-    if security.mode == SecurityMode::Open {
+    if security.mode == ApSecurityMode::Open {
         return None;
     }
     let mut body = Vec::new();
@@ -467,24 +470,24 @@ pub(crate) fn rsne_with_pmkid(
     body.extend_from_slice(&1u16.to_le_bytes()); // AKM count
     body.extend_from_slice(&akm_selector(security.mode));
     let mut capabilities = 0u16;
-    if security.pmf != Pmf::Disabled
+    if security.pmf != ApPmf::Disabled
         || matches!(
             security.mode,
-            SecurityMode::Sae
-                | SecurityMode::Owe
-                | SecurityMode::Wpa3Eap
-                | SecurityMode::FtSae
+            ApSecurityMode::Sae
+                | ApSecurityMode::Owe
+                | ApSecurityMode::Wpa3Eap
+                | ApSecurityMode::FtSae
         )
     {
         capabilities |= 0x0080; // MFPC
     }
-    if security.pmf == Pmf::Required
+    if security.pmf == ApPmf::Required
         || matches!(
             security.mode,
-            SecurityMode::Sae
-                | SecurityMode::Owe
-                | SecurityMode::Wpa3Eap
-                | SecurityMode::FtSae
+            ApSecurityMode::Sae
+                | ApSecurityMode::Owe
+                | ApSecurityMode::Wpa3Eap
+                | ApSecurityMode::FtSae
         )
     {
         capabilities |= 0x0040; // MFPR
@@ -504,9 +507,11 @@ pub(crate) fn rsne_with_pmkid(
 }
 
 /// RSNXE element for the BSS (SAE H2E capability), or empty.
-pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
-    if matches!(bss.security.mode, SecurityMode::Sae | SecurityMode::FtSae)
-        && bss.security.sae_pwe != crate::config::SaePwe::HnP
+pub(crate) fn rsnxe(bss: &ApBssConfig) -> Vec<u8> {
+    if matches!(
+        bss.security.mode,
+        ApSecurityMode::Sae | ApSecurityMode::FtSae
+    ) && bss.security.sae_pwe != crate::config::ApSaePwe::HnP
     {
         shuli_core::sae_rsnxe()
     } else {
@@ -515,8 +520,11 @@ pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
 }
 
 /// Mobility Domain element for a Fast BSS Transition BSS, or empty.
-pub(crate) fn ft_mdie(bss: &BssConfig) -> Vec<u8> {
-    if !matches!(bss.security.mode, SecurityMode::FtPsk | SecurityMode::FtSae) {
+pub(crate) fn ft_mdie(bss: &ApBssConfig) -> Vec<u8> {
+    if !matches!(
+        bss.security.mode,
+        ApSecurityMode::FtPsk | ApSecurityMode::FtSae
+    ) {
         return Vec::new();
     }
     let Some(ft) = bss.security.ft.as_ref() else {
@@ -541,7 +549,7 @@ pub(crate) fn ft_mdie(bss: &BssConfig) -> Vec<u8> {
 
 /// IEs shared by beacon, probe response and association response frames.
 pub(crate) fn management_ies(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     channel: u32,
     rates: &[u8],
     legacy_band: LegacyBand,
@@ -562,7 +570,7 @@ pub(crate) fn management_ies(
 /// Like [`management_ies`] but with an explicit SSID (an empty slice for
 /// the hidden-SSID beacon/probe template).
 pub(crate) fn management_ies_for(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     channel: u32,
     ssid: &[u8],
     rates: &[u8],
@@ -609,7 +617,7 @@ pub(crate) fn management_ies_for(
 /// response. Hostapd emits RM capabilities before the security and Fast
 /// BSS Transition IEs, followed by Extended Capabilities and RSNXE.
 pub(crate) fn association_tail(
-    bss: &BssConfig,
+    bss: &ApBssConfig,
     security_ies: &[u8],
     phy: &PhyIes,
 ) -> Vec<u8> {
