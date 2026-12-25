@@ -16,7 +16,7 @@ use std::{
 
 use netlink_packet_core::Parseable;
 #[cfg(feature = "enterprise")]
-use shuli_core::eapol::EapolEapFrame;
+use shuli_core::EapolEapFrame;
 use tokio::{io::unix::AsyncFd, task::JoinHandle};
 use wl_nl80211::Ieee80211EapolKeyFrame;
 

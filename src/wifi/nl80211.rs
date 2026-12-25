@@ -2,7 +2,7 @@
 
 use futures_util::TryStreamExt;
 use netlink_packet_core::{EthernetProtocol, Parseable};
-use shuli_core::wifi_wire::{ELEMENT_ID_RSN, find_ie_pos, ie_at};
+use shuli_core::{ELEMENT_ID_RSN, find_ie_pos, ie_at};
 use wl_nl80211::{
     Ieee80211CapabilityInfo, Ieee80211Element, Ieee80211Elements, Nl80211Attr,
     Nl80211BssInfo, Nl80211ConnectionHandle, Nl80211ControlPortFrame,

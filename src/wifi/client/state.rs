@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(feature = "enterprise")]
+use shuli_core::EapTlsConfig;
 use wl_nl80211::Nl80211WowlanTriggerSupport;
 
 #[cfg(feature = "enterprise")]
@@ -11,12 +13,12 @@ use super::{
     SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS, STARTUP_RETRY_SEC,
     WifiEventReceiver, WifiEventSender,
 };
+#[cfg(feature = "enterprise")]
+use crate::EapConfig;
 use crate::{
     BssInfo, ETH_ALEN, NetworkConfig, ShuliNl80211Connection, WifiConfig,
     WifiError,
 };
-#[cfg(feature = "enterprise")]
-use crate::{EapConfig, eap_tls::EapTlsConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -475,7 +477,7 @@ pub(crate) struct FourWayCompletion {
     /// happened before `msg4_sent`.
     pub(crate) msg4: Vec<u8>,
     /// Message 3 KDEs (GTK, IGTK, BIGTK) that still need installing.
-    pub(crate) kdes: shuli_core::wifi_wire::Ieee80211KeyDataKdes,
+    pub(crate) kdes: shuli_core::Ieee80211KeyDataKdes,
     /// GTK receive sequence counter from Message 3.
     pub(crate) key_rsc: Vec<u8>,
     /// Extended Key ID selected by the AP, when negotiated.

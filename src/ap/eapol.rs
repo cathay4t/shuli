@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use shuli_core::{ErrorKind, WifiError, eap::EapPacket};
+use shuli_core::{EapPacket, ErrorKind, WifiError};
 use tokio::{io::unix::AsyncFd, sync::mpsc::UnboundedSender, task::JoinHandle};
 
 const ETH_P_PAE: u16 = 0x888E;

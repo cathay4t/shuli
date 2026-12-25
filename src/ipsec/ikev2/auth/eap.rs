@@ -2,10 +2,7 @@
 
 //! EAP-TLS client bridge for IKEv2 EAP authentication.
 
-use shuli_core::{
-    EapTlsMethod,
-    eap::{EapAction, EapPacket, EapPeer, MSK_LEN},
-};
+use shuli_core::{EapAction, EapPacket, EapPeer, EapTlsMethod, MSK_LEN};
 
 use crate::{config::EapTlsConfig, error::IpsecError};
 

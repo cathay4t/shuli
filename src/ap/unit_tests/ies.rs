@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use netlink_packet_core::Parseable;
-use shuli_core::wifi_wire::{
+use shuli_core::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN_EXT, ap_rsne_supports_ocv,
     find_ie_pos, ie_at,
 };

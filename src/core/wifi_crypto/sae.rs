@@ -1287,7 +1287,7 @@ fn u64_from_mac(mac: &[u8; 6]) -> u64 {
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
-pub mod fuzzing {
+pub(crate) mod fuzzing {
     /// Parse a SAE Commit element chain without running the handshake.
     pub fn commit_elements(data: &[u8]) {
         let _ = super::parse_commit_elements(data);

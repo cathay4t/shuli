@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_core::wifi_wire::{Ieee80211FtIe, mdie, parse_ftie};
+use shuli_core::{Ieee80211FtIe, mdie, parse_ftie};
 
 use super::*;
 

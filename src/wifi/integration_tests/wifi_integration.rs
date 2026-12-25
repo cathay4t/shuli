@@ -50,7 +50,7 @@ use shuli_ap::{
     Pmf, R0khEntry, R1khEntry, RadioConfig, SaePwe, SecurityConfig,
     SecurityMode,
 };
-use shuli_core::wifi_wire::EapolKeyFrameExt;
+use shuli_core::{EapolKeyFrameExt, MicAlg};
 use wl_nl80211::{
     Ieee80211EapolKeyFrame, Ieee80211ReasonCode, Ieee80211StatusCode,
     Nl80211Attr, Nl80211Command, Nl80211Message,
@@ -65,7 +65,6 @@ use crate::{
         WifiIfaceState, WifiState,
     },
     config::TestModeOverride,
-    crypto::handshake4::MicAlg,
     pmksa::PmksaEntry,
 };
 

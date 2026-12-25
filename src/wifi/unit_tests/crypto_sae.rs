@@ -4,14 +4,12 @@ use p256::{
     AffinePoint,
     elliptic_curve::{Group, point::AffineCoordinates},
 };
-
-use crate::{
-    auth::{AuthAction, AuthMethod},
-    crypto::sae::{
-        SaeAuth, compute_pwe_h2e, compute_pwe_h2e_with_id, compute_pwe_hnp,
-        parse_anti_clogging_token,
-    },
+use shuli_core::{
+    SaeAuth, compute_pwe_h2e, compute_pwe_h2e_with_id, compute_pwe_hnp,
+    parse_anti_clogging_token,
 };
+
+use crate::auth::{AuthAction, AuthMethod};
 
 fn affine_x_bytes(point: &AffinePoint) -> [u8; 32] {
     let mut bytes = [0u8; 32];
@@ -538,7 +536,7 @@ fn test_sae_groups_20_and_21_complete_h2e_and_hnp() {
     let ssid = "Test-WIFI";
     for group in [19, 20, 21] {
         let (scalar_len, element_len) =
-            crate::crypto::sae::sae_group_lengths(group).unwrap();
+            shuli_core::sae_group_lengths(group).unwrap();
         for h2e in [true, false] {
             let mut supp = SaeAuth::new_with_group(
                 group, password, ssid, mac_sta, mac_ap, h2e, false, None,
@@ -588,7 +586,7 @@ fn test_sae_rejects_unsupported_groups_and_bad_peer_values() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("unsupported SAE group"));
-    assert!(crate::crypto::sae::sae_group_lengths(99).is_none());
+    assert!(shuli_core::sae_group_lengths(99).is_none());
 
     let new = || {
         SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)

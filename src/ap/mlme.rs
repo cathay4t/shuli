@@ -3,7 +3,7 @@
 //! Pure AP MLME parsing and admission decisions.
 
 use netlink_packet_core::Parseable;
-use shuli_core::wifi_wire::{
+use shuli_core::{
     ELEMENT_ID_RSN, Ieee80211FtIe, find_ie_pos, ie_at, parse_mdie,
 };
 

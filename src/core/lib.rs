@@ -7,26 +7,24 @@
 #[cfg(feature = "eap")]
 mod config;
 #[cfg(feature = "eap")]
-pub mod eap;
+mod eap;
 #[cfg(feature = "eap")]
-pub mod eap_md5_server;
+mod eap_md5_server;
 #[cfg(feature = "eap")]
-pub mod eap_mschapv2_server;
+mod eap_mschapv2_server;
 #[cfg(feature = "eap")]
-pub mod eap_server;
+mod eap_server;
 #[cfg(feature = "eap")]
-pub mod eap_tls;
+mod eap_tls;
 #[cfg(feature = "eap")]
-pub mod eap_tls_server;
+mod eap_tls_server;
 #[cfg(feature = "eap")]
-pub mod eapol;
+mod eapol;
 mod error;
 #[cfg(feature = "wifi-crypto")]
-#[doc(hidden)]
-pub mod wifi_crypto;
+mod wifi_crypto;
 #[cfg(feature = "wifi-crypto")]
-#[doc(hidden)]
-pub mod wifi_wire;
+mod wifi_wire;
 
 #[cfg(test)]
 mod unit_tests;
@@ -34,13 +32,22 @@ mod unit_tests;
 pub use self::error::{ErrorKind, WifiError};
 #[cfg(feature = "eap")]
 pub use self::{
-    config::EapConfig,
-    eap_md5_server::{EapMd5Server, EapMd5ServerConfig},
-    eap_mschapv2_server::{EapMschapv2Server, EapMschapv2ServerConfig},
-    eap_server::{
-        EapServer, EapServerAction, EapServerMethod, EapServerMethodAction,
-        EapUser, parse_eap_credentials, parse_eap_users,
-    },
-    eap_tls::{EapTlsConfig, EapTlsMethod},
-    eap_tls_server::{EapTlsServer, EapTlsServerConfig},
+    config::EapConfig, eap::*, eap_md5_server::*, eap_mschapv2_server::*,
+    eap_server::*, eap_tls::*, eap_tls_server::*, eapol::*,
 };
+#[cfg(feature = "wifi-crypto")]
+pub use self::{
+    wifi_crypto::ft::*, wifi_crypto::handshake4::*, wifi_crypto::kdf::*,
+    wifi_crypto::ocv::*, wifi_crypto::owe::*, wifi_crypto::sae::*,
+    wifi_wire::*,
+};
+
+#[cfg(all(feature = "fuzzing", feature = "wifi-crypto"))]
+#[doc(hidden)]
+pub mod fuzzing {
+    //! Parser entry points used only by the out-of-tree fuzz targets.
+
+    pub fn commit_elements(data: &[u8]) {
+        crate::wifi_crypto::sae::fuzzing::commit_elements(data);
+    }
+}

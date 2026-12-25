@@ -6,14 +6,9 @@ use std::{collections::HashMap, path::Path};
 
 use netlink_packet_core::Parseable;
 use shuli_core::{
-    ErrorKind, WifiError,
-    wifi_crypto::{
-        ft::{PmkR1, derive_ft_ptk},
-        handshake4::{MicAlg, aes_cmac, aes_key_wrap},
-        kdf,
-        ocv::verify_oci,
-    },
-    wifi_wire::{EapolKeyFrameExt, build_oci_kde},
+    EapolKeyFrameExt, ErrorKind, MicAlg, PmkR1, WifiError, aes_cmac,
+    aes_key_wrap, build_oci_kde, derive_ft_ptk, hmac_sha1_mic, hmac_sha256_mic,
+    kdf, pbkdf2_pmk, prf_sha1, verify_oci,
 };
 use subtle::ConstantTimeEq;
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
@@ -146,7 +141,7 @@ fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], WifiError> {
     } else if (8..=63).contains(&psk.len())
         && psk.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
     {
-        Ok(kdf::pbkdf2_pmk(psk, ssid))
+        Ok(pbkdf2_pmk(psk, ssid))
     } else {
         Err(WifiError::new(
             ErrorKind::InvalidConfig,
@@ -483,7 +478,7 @@ pub(crate) fn derive_ptk(
             context.extend_from_slice(&mac2);
             context.extend_from_slice(snonce);
             context.extend_from_slice(anonce);
-            ptk = kdf::kdf(&pmk_r1.key, "FT-PTK", &context, 16 + 16 + tk_len);
+            ptk = kdf(&pmk_r1.key, "FT-PTK", &context, 16 + 16 + tk_len);
         }
         return ptk;
     }
@@ -503,15 +498,10 @@ pub(crate) fn derive_ptk(
     context.extend_from_slice(&nonce1);
     context.extend_from_slice(&nonce2);
     match mic_alg {
-        MicAlg::HmacSha1 => kdf::prf_sha1(
-            pmk,
-            "Pairwise key expansion",
-            &context,
-            16 + 16 + tk_len,
-        ),
-        _ => {
-            kdf::kdf(pmk, "Pairwise key expansion", &context, 16 + 16 + tk_len)
+        MicAlg::HmacSha1 => {
+            prf_sha1(pmk, "Pairwise key expansion", &context, 16 + 16 + tk_len)
         }
+        _ => kdf(pmk, "Pairwise key expansion", &context, 16 + 16 + tk_len),
     }
 }
 
@@ -522,8 +512,8 @@ fn compute_mic(
 ) -> Result<[u8; 16], WifiError> {
     match alg {
         MicAlg::AesCmac => aes_cmac(kck, pdu),
-        MicAlg::HmacSha1 => Ok(kdf::hmac_sha1_mic(kck, pdu)),
-        MicAlg::HmacSha256 => Ok(kdf::hmac_sha256_mic(kck, pdu)),
+        MicAlg::HmacSha1 => Ok(hmac_sha1_mic(kck, pdu)),
+        MicAlg::HmacSha256 => Ok(hmac_sha256_mic(kck, pdu)),
         _ => Err(WifiError::new(
             ErrorKind::HandshakeFailed,
             "unsupported MIC algorithm",

@@ -2,7 +2,7 @@
 
 //! Unit tests for the scan-phase security classification.
 
-use shuli_core::wifi_wire::{
+use shuli_core::{
     parse_group_mgmt_cipher, wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,
     wpa2_psk_ie_with_pmkid_cipher,
 };

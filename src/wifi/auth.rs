@@ -8,6 +8,10 @@
 //! today; WPA2-PSK (no pre-association exchange, PMK derived from the
 //! passphrase) and EAP/802.1X plug in here without touching the client flow.
 
+use shuli_core::SaeAuth;
+#[cfg(feature = "enterprise")]
+use shuli_core::{EapConfig, EapPeer, EapTlsConfig, EapTlsMethod};
+
 use crate::{
     ETH_ALEN, ErrorKind, WifiError, WifiIface,
     client::{
@@ -17,14 +21,7 @@ use crate::{
             sae_auth_attrs,
         },
     },
-    crypto::sae::SaeAuth,
     scan::SecurityType,
-};
-#[cfg(feature = "enterprise")]
-use crate::{
-    EapConfig,
-    eap::EapPeer,
-    eap_tls::{EapTlsConfig, EapTlsMethod},
 };
 
 /// What the client should do after processing an authentication frame.
@@ -176,11 +173,9 @@ fn process_sae_frame(
     // anti-clogging token required (status 76): re-send the commit
     // with the token, which sits after the group in the payload (in the
     // Anti-Clogging Token Container element for H2E).
-    if auth_seq == 1 && status == crate::crypto::sae::SAE_STATUS_ANTI_CLOGGING {
-        let token = crate::crypto::sae::parse_anti_clogging_token(
-            sae.is_h2e(),
-            payload,
-        )?;
+    if auth_seq == 1 && status == shuli_core::SAE_STATUS_ANTI_CLOGGING {
+        let token =
+            shuli_core::parse_anti_clogging_token(sae.is_h2e(), payload)?;
         return Ok(AuthAction::SendCommitWithToken(token));
     }
 
@@ -189,7 +184,7 @@ fn process_sae_frame(
     // included in every commit when configured, so a 123 here means the
     // AP does not accept our identifier.
     if auth_seq == 1
-        && status == crate::crypto::sae::SAE_STATUS_UNKNOWN_PASSWORD_IDENTIFIER
+        && status == shuli_core::SAE_STATUS_UNKNOWN_PASSWORD_IDENTIFIER
     {
         return Err(WifiError::new(
             ErrorKind::AuthFailed,
@@ -275,7 +270,7 @@ fn process_sae_frame(
                 ));
             }
             let Some((scalar_len, element_len)) =
-                crate::crypto::sae::sae_group_lengths(group)
+                shuli_core::sae_group_lengths(group)
             else {
                 return Err(WifiError::new(
                     ErrorKind::AuthFailed,
@@ -487,10 +482,8 @@ impl WifiIface {
                         "password required for WPA2-PSK",
                     )
                 })?;
-            self.auth.psk_pmk = Some(crate::crypto::kdf::pbkdf2_pmk(
-                password,
-                &self.link.network.ssid,
-            ));
+            self.auth.psk_pmk =
+                Some(shuli_core::pbkdf2_pmk(password, &self.link.network.ssid));
         }
 
         if self.link.bss_info.security != SecurityType::Open

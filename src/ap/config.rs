@@ -10,8 +10,7 @@ use shuli_core::{ErrorKind, WifiError};
 /// Legacy rates in 100 kbit/s units, in the order used by hostapd.
 const LEGACY_RATES: [u16; 12] =
     [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540];
-const SUPPORTED_SAE_GROUPS: [u16; 3] =
-    shuli_core::wifi_crypto::sae::SAE_SUPPORTED_GROUPS;
+const SUPPORTED_SAE_GROUPS: [u16; 3] = shuli_core::SAE_SUPPORTED_GROUPS;
 const HT_PHY_RATE: u8 = 0xff;
 const VHT_PHY_RATE: u8 = 0xfe;
 const HE_PHY_RATE: u8 = 0xfa;

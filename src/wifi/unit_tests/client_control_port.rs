@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_core::wifi_wire::EapolKeyFrameExt;
+use shuli_core::EapolKeyFrameExt;
 use wl_nl80211::Ieee80211EapolKeyFrame;
 
 use super::*;
@@ -126,10 +126,7 @@ fn control_port_payload_classifies_eapol_key_frames() {
 #[cfg(feature = "enterprise")]
 #[test]
 fn control_port_payload_classifies_eapol_eap_frames() {
-    use shuli_core::{
-        eap::{CODE_REQUEST, EapPacket, TYPE_IDENTITY},
-        eapol::EapolEapFrame,
-    };
+    use shuli_core::{CODE_REQUEST, EapPacket, EapolEapFrame, TYPE_IDENTITY};
 
     let eap = EapPacket::build(CODE_REQUEST, 1, Some(TYPE_IDENTITY), b"");
     let pdu = EapolEapFrame::build(&eap);

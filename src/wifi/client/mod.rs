@@ -17,6 +17,9 @@ use std::sync::{
 };
 
 use netlink_packet_core::NetlinkMessage;
+#[cfg(feature = "enterprise")]
+use shuli_core::{EapAction, EapPacket, EapPeer};
+use shuli_core::{FourWayState, MicAlg, OweAuth};
 use wl_nl80211::{
     Ieee80211ReasonCode, Ieee80211StatusCode, Nl80211Attr, Nl80211Disconnect,
     Nl80211Event, Nl80211Key, Nl80211KeyDefaultType, Nl80211RekeyOffload,
@@ -24,17 +27,10 @@ use wl_nl80211::{
     Nl80211SchedScanPlanAttr, Nl80211Wowlan, Nl80211WowlanTriggerSupport,
 };
 
-#[cfg(feature = "enterprise")]
-use crate::eap::{EapAction, EapPacket, EapPeer};
 use crate::{
     ErrorKind, NetworkConfig, ShuliNl80211Connection, WifiError,
     auth::{AuthAction, AuthMethod},
     config::WifiConfig,
-    crypto::{
-        handshake4::{FourWayState, MicAlg},
-        kdf,
-        owe::{self, OweAuth},
-    },
     pmksa::{PmksaCache, PmksaEntry},
     scan::{SecurityType, best_retry_candidate, format_ssids},
 };

@@ -3,8 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use shuli_core::{
-    ErrorKind, WifiError,
-    wifi_wire::{ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, rsne_set_ocvc},
+    ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ErrorKind, WifiError, rsne_set_ocvc,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -491,7 +490,7 @@ fn group_rekey_waits_for_station_key_handshakes() {
                 wpa::PskAuth::from_parts(
                     &crate::config::BssConfig::new("test"),
                     [0; 32],
-                    shuli_core::wifi_crypto::handshake4::MicAlg::AesCmac,
+                    shuli_core::MicAlg::AesCmac,
                     2,
                     false,
                     &wpa::GroupKeys::new(&security),
@@ -868,7 +867,7 @@ fn enterprise_bss_requires_an_eap_server_section() {
 
 #[test]
 fn owe_rejects_missing_and_invalid_dh_elements() {
-    use shuli_core::wifi_crypto::owe::{OweAuth, find_owe_dh_element};
+    use shuli_core::{OweAuth, find_owe_dh_element};
 
     assert!(find_owe_dh_element(&[]).is_none());
     assert!(find_owe_dh_element(&[255, 8, 32]).is_none());
@@ -1023,9 +1022,7 @@ fn cipher_suite_maps_every_configured_cipher() {
 #[test]
 fn runtime_eap_config_exposes_methods_and_identities() {
     use shuli_core::{
-        eap::{TYPE_MD5, TYPE_MSCHAPV2},
-        eap_md5_server::EapMd5ServerConfig,
-        eap_mschapv2_server::EapMschapv2ServerConfig,
+        EapMd5ServerConfig, EapMschapv2ServerConfig, TYPE_MD5, TYPE_MSCHAPV2,
     };
 
     let mschap =
@@ -1062,7 +1059,7 @@ fn eap_bss(
 
 #[test]
 fn build_eap_config_loads_mschapv2_and_md5_users() {
-    use shuli_core::eap::{TYPE_MD5, TYPE_MSCHAPV2};
+    use shuli_core::{TYPE_MD5, TYPE_MSCHAPV2};
 
     let path = std::env::temp_dir()
         .join(format!("shuli-ap-eap-users-{}", std::process::id()));

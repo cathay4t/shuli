@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::crypto::ft::{
-    PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
-};
+use shuli_core::{PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic};
 
 // Known-answer vectors computed independently from the 802.11-2020
 // §12.8.2 formulas with KDF-Hash-Length (SHA-256).

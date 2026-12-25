@@ -15,10 +15,8 @@ use std::{
 };
 
 use shuli_core::{
-    EapConfig, ErrorKind, WifiError,
-    eap::{EapAction, EapPacket, EapPeer, MSK_LEN},
-    eap_tls::EapTlsConfig,
-    eapol::EapolEapFrame,
+    EapAction, EapConfig, EapPacket, EapPeer, EapTlsConfig, EapolEapFrame,
+    ErrorKind, MSK_LEN, WifiError,
 };
 use tokio::io::unix::AsyncFd;
 
@@ -157,7 +155,7 @@ impl EapSession {
         // authorized. A completed EAP-TLS method cannot process a new
         // Start, so start from a fresh peer.
         if self.state == EapState::Connected
-            && packet.code == shuli_core::eap::CODE_REQUEST
+            && packet.code == shuli_core::CODE_REQUEST
         {
             log::info!("wired 802.1X reauthentication requested");
             self.reset_peer()?;

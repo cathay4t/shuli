@@ -17,13 +17,14 @@
 
 use futures_util::StreamExt;
 use netlink_packet_core::{Emitable, Parseable};
-use shuli_core::wifi_wire::{
+use shuli_core::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
-    find_ie, find_ie_pos, ft_psk_ie_cipher, ft_psk_rsne_cipher,
+    FT_PTK_LEN, FourWayState, PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0,
+    derive_pmk_r1, find_ie, find_ie_pos, ft_psk_ie_cipher, ft_psk_rsne_cipher,
     ft_sae_ext_key_ie_cipher, ft_sae_ext_key_rsne_cipher, ft_sae_ie_cipher,
-    ft_sae_rsne_cipher, ftie_auth_request, ie_at, mdie, parse_ftie, parse_mdie,
-    rsne_first_pmkid, rsne_match_ignore_pmkid, rsne_set_ext_key_id,
-    rsne_set_ocvc, sae_rsnxe,
+    ft_sae_rsne_cipher, ftie_auth_request, ftie_reassoc_request, ie_at, mdie,
+    parse_ftie, parse_mdie, rsne_first_pmkid, rsne_match_ignore_pmkid,
+    rsne_set_ext_key_id, rsne_set_ocvc, sae_rsnxe, unwrap_ft_key,
 };
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211ActionFrameBtmRequest,
@@ -46,13 +47,6 @@ use crate::{
         SignalPollInterval, WifiEvent, WifiState, is_enoent,
     },
     config::SaePwe,
-    crypto::{
-        ft::{
-            FT_PTK_LEN, PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0,
-            derive_pmk_r1, ftie_reassoc_request, unwrap_ft_key,
-        },
-        handshake4::FourWayState,
-    },
     scan::{BssInfo, SecurityType},
 };
 
@@ -1122,20 +1116,16 @@ impl WifiIface {
         // plain PMKID here would just be rejected by the target AP.
         let (pmkid, mic_alg) = match target.security {
             SecurityType::Wpa2Psk => (
-                crate::crypto::kdf::pmkid_sha1(
-                    &pmk,
-                    &target.bssid,
-                    &self.core.nl.mac,
-                ),
-                crate::crypto::handshake4::MicAlg::HmacSha1,
+                shuli_core::pmkid_sha1(&pmk, &target.bssid, &self.core.nl.mac),
+                shuli_core::MicAlg::HmacSha1,
             ),
             SecurityType::Wpa2PskSha256 => (
-                crate::crypto::kdf::pmkid_sha256(
+                shuli_core::pmkid_sha256(
                     &pmk,
                     &target.bssid,
                     &self.core.nl.mac,
                 ),
-                crate::crypto::handshake4::MicAlg::AesCmac,
+                shuli_core::MicAlg::AesCmac,
             ),
             _ => return,
         };
@@ -1576,7 +1566,7 @@ impl WifiIface {
             mic_data.extend_from_slice(rsnxe_elem);
         }
         let kck: [u8; 16] = ptk[..16].try_into().unwrap();
-        let expected_mic = crate::crypto::ft::ft_mic(
+        let expected_mic = shuli_core::ft_mic(
             &kck,
             self.core.nl.mac,
             target.bssid,
@@ -1676,10 +1666,8 @@ impl WifiIface {
             rsne_set_ext_key_id(&mut rsne, true);
         }
         let ft_mic_alg = match target.security {
-            SecurityType::FtSaeExtKey => {
-                crate::crypto::handshake4::MicAlg::HmacSha256
-            }
-            _ => crate::crypto::handshake4::MicAlg::AesCmac,
+            SecurityType::FtSaeExtKey => shuli_core::MicAlg::HmacSha256,
+            _ => shuli_core::MicAlg::AesCmac,
         };
         let mut fw = FourWayState::new_ft(
             pmk_r1.clone(),
@@ -1732,7 +1720,7 @@ impl WifiIface {
         target: &BssInfo,
         ptk: &[u8; FT_PTK_LEN],
     ) -> Result<(), WifiError> {
-        use crate::crypto::ft::{FT_KCK_LEN, FT_KEK_LEN, FT_TK_LEN};
+        use shuli_core::{FT_KCK_LEN, FT_KEK_LEN, FT_TK_LEN};
         let tk = ptk[FT_KCK_LEN + FT_KEK_LEN..][..FT_TK_LEN].to_vec();
         let attrs = wl_nl80211::Nl80211Key::new(self.core.nl.if_index)
             .mac(target.bssid)

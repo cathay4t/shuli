@@ -29,7 +29,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{ETH_ALEN, crypto::handshake4::MicAlg, scan::SecurityType};
+use shuli_core::MicAlg;
+
+use crate::{ETH_ALEN, scan::SecurityType};
 
 /// PMK lifetime (seconds): 802.11-2020 §12.7.1.6 recommends 43200
 /// (12 hours); wpa_supplicant uses the same default.

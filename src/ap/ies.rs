@@ -508,7 +508,7 @@ pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
     if matches!(bss.security.mode, SecurityMode::Sae | SecurityMode::FtSae)
         && bss.security.sae_pwe != crate::config::SaePwe::Hnp
     {
-        shuli_core::wifi_wire::sae_rsnxe()
+        shuli_core::sae_rsnxe()
     } else {
         Vec::new()
     }
@@ -536,7 +536,7 @@ pub(crate) fn ft_mdie(bss: &BssConfig) -> Vec<u8> {
     ) else {
         return Vec::new();
     };
-    shuli_core::wifi_wire::mdie([first, second], 1)
+    shuli_core::mdie([first, second], 1)
 }
 
 /// IEs shared by beacon, probe response and association response frames.

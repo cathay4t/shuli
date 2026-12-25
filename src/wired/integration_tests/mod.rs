@@ -13,15 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustls::{ServerConfig, ServerConnection, crypto::ring};
+use rustls::{
+    ServerConfig, ServerConnection,
+    crypto::ring,
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+};
 use shuli_core::{
-    EapConfig,
-    eap::{CODE_REQUEST, CODE_SUCCESS, EapPacket, TYPE_IDENTITY, TYPE_TLS},
-    eap_tls::{
-        EAP_TLS_FLAG_START, build_tls_message, cert_from_pem, key_from_pem,
-        parse_tls_message,
-    },
-    eapol::EapolEapFrame,
+    CODE_REQUEST, CODE_SUCCESS, EAP_TLS_FLAG_START, EapConfig, EapPacket,
+    EapolEapFrame, TYPE_IDENTITY, TYPE_TLS, build_tls_message,
+    parse_tls_message,
 };
 
 use crate::{
@@ -118,12 +118,14 @@ impl Drop for WiredVethEnv {
     reason = "rustls offers no non-deprecated ring-backed provider"
 )]
 fn wired_server_config() -> ServerConfig {
-    let cert =
-        cert_from_pem(include_str!("../../../tests/testdata/certs/server.pem"))
-            .unwrap();
-    let key =
-        key_from_pem(include_str!("../../../tests/testdata/certs/server.key"))
-            .unwrap();
+    let cert = CertificateDer::from_pem_slice(
+        include_str!("../../../tests/testdata/certs/server.pem").as_bytes(),
+    )
+    .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(
+        include_str!("../../../tests/testdata/certs/server.key").as_bytes(),
+    )
+    .unwrap();
     ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -272,7 +274,7 @@ fn run_wired_authenticator_eap_macsec(
 ) {
     let server = run_wired_eap_tls(&fd, if_index, mac);
 
-    let mut key_material = [0u8; shuli_core::eap::MSK_LEN * 2];
+    let mut key_material = [0u8; shuli_core::MSK_LEN * 2];
     let key_material = server
         .export_keying_material(
             &mut key_material,
@@ -280,7 +282,7 @@ fn run_wired_authenticator_eap_macsec(
             Some(&[TYPE_TLS]),
         )
         .expect("server MSK export");
-    let msk = &key_material[..shuli_core::eap::MSK_LEN];
+    let msk = &key_material[..shuli_core::MSK_LEN];
     let mut method_id = [0u8; 64];
     let method_id = server
         .export_keying_material(
@@ -339,7 +341,7 @@ fn run_wired_authenticator_failure(fd: OwnedFd, if_index: u32, mac: [u8; 6]) {
         EapolEapFrame::parse(&response).expect("authenticator EAPOL");
     let response = EapPacket::parse(&response.payload).expect("EAP response");
     assert_eq!(response.type_, Some(TYPE_IDENTITY));
-    let failure = EapPacket::build(shuli_core::eap::CODE_FAILURE, 1, None, b"");
+    let failure = EapPacket::build(shuli_core::CODE_FAILURE, 1, None, b"");
     send_eapol_frame(
         fd.as_raw_fd(),
         if_index,

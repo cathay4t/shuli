@@ -7,9 +7,9 @@
 //! 4-way key derivation helpers. The role-specific state machines live in
 //! the consuming crates.
 
-pub mod ft;
-pub mod handshake4;
-pub mod kdf;
-pub mod ocv;
-pub mod owe;
-pub mod sae;
+pub(crate) mod ft;
+pub(crate) mod handshake4;
+pub(crate) mod kdf;
+pub(crate) mod ocv;
+pub(crate) mod owe;
+pub(crate) mod sae;

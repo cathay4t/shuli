@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_core::eap::{CODE_REQUEST, EapPacket, TYPE_IDENTITY};
+use shuli_core::{CODE_REQUEST, EapPacket, TYPE_IDENTITY};
 
 use super::*;
 

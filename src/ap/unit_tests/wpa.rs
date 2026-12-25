@@ -2,8 +2,7 @@
 
 use netlink_packet_core::{Emitable, Parseable};
 use shuli_core::{
-    wifi_crypto::handshake4::aes_key_unwrap,
-    wifi_wire::{EapolKeyFrameExt, mdie, parse_key_data_kdes, parse_oci_kde},
+    EapolKeyFrameExt, aes_key_unwrap, mdie, parse_key_data_kdes, parse_oci_kde,
 };
 
 use super::*;
@@ -178,7 +177,7 @@ fn per_station_psk_file_prefers_station_and_falls_back_to_wildcard() {
     let station = [0x02, 0, 0, 0, 0, 9];
     assert_eq!(
         file.lookup(station),
-        Some(kdf::pbkdf2_pmk("12345678", "Test-PSK-File"))
+        Some(pbkdf2_pmk("12345678", "Test-PSK-File"))
     );
     assert_eq!(
         file.lookup([0x02, 0, 0, 0, 0, 10]),
@@ -291,7 +290,7 @@ fn key_frame_parser_rejects_bad_eapol_framing() {
     truncated.pop();
     assert!(parse_key_frame(&truncated).is_none());
 
-    let eap = shuli_core::eapol::EapolEapFrame::build(&[2, 1, 0, 5, 1]);
+    let eap = shuli_core::EapolEapFrame::build(&[2, 1, 0, 5, 1]);
     assert!(parse_key_frame(&eap).is_none());
 
     let mut bad_version = raw.clone();

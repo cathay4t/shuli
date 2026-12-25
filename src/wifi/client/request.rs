@@ -7,7 +7,7 @@
 //! makes the exact wire attributes testable without a netlink socket.
 //! The async methods only execute the plan through the real connection.
 
-use shuli_core::wifi_wire::{
+use shuli_core::{
     ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher,
     owe_ie_cipher, sae_ext_key_ie_with_pmkid_cipher, sae_ie_with_pmkid_cipher,
     wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher,

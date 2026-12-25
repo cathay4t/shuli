@@ -14,29 +14,14 @@ use netlink_packet_core::{
     Emitable, NetlinkMessage, NetlinkPayload, Parseable,
 };
 use shuli_core::{
-    ErrorKind, WifiError,
-    eap::EapPacket,
-    eap_md5_server::EapMd5ServerConfig,
-    eap_mschapv2_server::EapMschapv2ServerConfig,
-    eap_server::{
-        EapServer, EapServerAction, EapServerMethod, parse_eap_credentials,
-        parse_eap_users,
-    },
-    eap_tls_server::EapTlsServerConfig,
-    eapol::EapolEapFrame,
-    wifi_crypto::{
-        ft::{
-            PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
-        },
-        handshake4::{MicAlg, aes_key_wrap},
-        owe::{OweAuth, find_owe_dh_element},
-        sae::{SaeAuth, sae_group_lengths},
-    },
-    wifi_wire::{
-        ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
-        find_ie, find_ie_pos, ie_at, mdie as build_mdie, oci_bytes, parse_ftie,
-        rsne_first_pmkid,
-    },
+    ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
+    EapMd5ServerConfig, EapMschapv2ServerConfig, EapPacket, EapServer,
+    EapServerAction, EapServerMethod, EapTlsServerConfig, EapolEapFrame,
+    ErrorKind, MicAlg, OweAuth, PmkR0, PmkR1, SaeAuth, WifiError, aes_key_wrap,
+    derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, find_ie, find_ie_pos,
+    find_owe_dh_element, ft_mic, ie_at, mdie as build_mdie, oci_bytes,
+    parse_eap_credentials, parse_eap_users, parse_ftie, rsne_first_pmkid,
+    sae_group_lengths,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -3275,14 +3260,10 @@ impl ApDaemon {
                     let bssid = self.bss[index].bssid;
                     let pmkid = match mode {
                         SecurityMode::Wpa2Psk => {
-                            shuli_core::wifi_crypto::kdf::pmkid_sha1(
-                                &auth.pmk, &bssid, &sta,
-                            )
+                            shuli_core::pmkid_sha1(&auth.pmk, &bssid, &sta)
                         }
                         SecurityMode::Wpa2PskSha256 => {
-                            shuli_core::wifi_crypto::kdf::pmkid_sha256(
-                                &auth.pmk, &bssid, &sta,
-                            )
+                            shuli_core::pmkid_sha256(&auth.pmk, &bssid, &sta)
                         }
                         _ => unreachable!(),
                     };

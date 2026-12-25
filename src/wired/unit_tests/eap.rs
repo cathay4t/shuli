@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use shuli_core::eap::{
+use shuli_core::{
     CODE_FAILURE, CODE_REQUEST, CODE_SUCCESS, EapMethod, MSK_LEN,
     TYPE_IDENTITY, TYPE_TLS,
 };

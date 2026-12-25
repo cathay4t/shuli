@@ -2,7 +2,7 @@
 
 //! Unit tests for the OWE Diffie-Hellman Parameter element parser.
 
-use crate::crypto::owe::find_owe_dh_element;
+use shuli_core::find_owe_dh_element;
 
 /// Build an IE buffer from (id, body) pairs.
 fn ies(parts: &[(u8, &[u8])]) -> Vec<u8> {

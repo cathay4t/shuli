@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::crypto::kdf::{
+use shuli_core::{
     hkdf_expand, hkdf_extract_sha256, hmac_sha1_mic, kdf, pbkdf2_pmk, prf_sha1,
 };
 

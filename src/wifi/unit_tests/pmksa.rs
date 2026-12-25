@@ -2,11 +2,9 @@
 
 use std::time::{Duration, Instant};
 
+use shuli_core::{MicAlg, pmkid_sha1, pmkid_sha256};
+
 use crate::{
-    crypto::{
-        handshake4::MicAlg,
-        kdf::{pmkid_sha1, pmkid_sha256},
-    },
     pmksa::{PMK_LIFETIME_SECS, PmksaCache, PmksaEntry},
     scan::SecurityType,
 };
@@ -230,7 +228,7 @@ fn test_rsne_pmkid_builder_roundtrip() {
     // The PMKID must appear verbatim in the RSNE built for association
     // and Message 2 (17th/18th bytes of the body = pmkid_count, then
     // the PMKID itself).
-    use shuli_core::wifi_wire::sae_ie_with_pmkid_cipher;
+    use shuli_core::sae_ie_with_pmkid_cipher;
     let pmkid = [0xAB; 16];
     let ie = sae_ie_with_pmkid_cipher(
         Some(pmkid),

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_core::wifi_wire::{rsne_set_ext_key_id, rsne_set_ocvc};
+use shuli_core::{
+    FourWayState, pmkid_sha1, pmkid_sha256, rsne_set_ext_key_id, rsne_set_ocvc,
+};
 use wl_nl80211::{Ieee80211Pmkid, Nl80211Pmksa, Nl80211UseMfp};
 
 use super::{
-    FastReconnect, MicAlg, PmksaEntry, WifiIface, WifiState, kdf,
+    FastReconnect, MicAlg, PmksaEntry, WifiIface, WifiState,
     request::{associate_request_plan, pmksa_set_attrs, rsne_for_security},
 };
-use crate::{SecurityType, WifiError, crypto::handshake4::FourWayState};
+use crate::{SecurityType, WifiError};
 
 impl WifiIface {
     /// enable OCV on the 4-way state with our OCI derived
@@ -228,7 +230,7 @@ impl WifiIface {
                         };
                         (
                             pmk,
-                            kdf::pmkid_sha1(
+                            pmkid_sha1(
                                 &pmk,
                                 &self.link.bss_info.bssid,
                                 &self.core.nl.mac,
@@ -244,7 +246,7 @@ impl WifiIface {
                         };
                         (
                             pmk,
-                            kdf::pmkid_sha256(
+                            pmkid_sha256(
                                 &pmk,
                                 &self.link.bss_info.bssid,
                                 &self.core.nl.mac,

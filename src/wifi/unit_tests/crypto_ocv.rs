@@ -4,10 +4,10 @@
 //! an OCI from a frequency, KDE framing/parsing) is covered by the
 //! `wl-nl80211` crate.
 
-use shuli_core::wifi_wire::build_oci_kde;
+use shuli_core::{build_oci_kde, verify_oci};
 use wl_nl80211::Ieee80211Oci;
 
-use crate::{ErrorKind, crypto::ocv::verify_oci};
+use crate::ErrorKind;
 
 #[test]
 fn verify_oci_rejects_missing_and_mismatched() {

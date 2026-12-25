@@ -2,12 +2,13 @@
 
 use netlink_packet_core::{Emitable, NetlinkPayload};
 #[cfg(feature = "enterprise")]
-use shuli_core::eapol::EapolEapFrame;
-use shuli_core::wifi_wire::{
-    EapolKeyFrameExt, ft_psk_ie_cipher, ft_sae_ext_key_ie_cipher,
-    ft_sae_ie_cipher, owe_ie_cipher, rsne_set_ext_key_id, rsne_set_ocvc,
-    sae_ext_key_ie_cipher, sae_ie_cipher, wpa2_ent_ie_cipher,
-    wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher, wpa2_psk_sha256_ie_cipher,
+use shuli_core::EapolEapFrame;
+use shuli_core::{
+    EapolKeyFrameExt, FourWayState, find_owe_dh_element, ft_psk_ie_cipher,
+    ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
+    rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_cipher, sae_ie_cipher,
+    wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher,
+    wpa2_psk_sha256_ie_cipher,
 };
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211AkmSuite, Ieee80211AuthFrame,
@@ -27,15 +28,13 @@ use super::{
         ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
     },
     fatal_disconnect_error, fmt_transition_disable, is_fatal_ap_disconnect,
-    owe,
     request::sae_auth_attrs,
     wowlan_wakeup_requires_reconnect,
 };
 #[cfg(feature = "enterprise")]
 use super::{EapAction, EapPacket};
 use crate::{
-    ETH_ALEN, auth::is_temporary_reject_status,
-    crypto::handshake4::FourWayState, nl80211::rsn_from_req_ie_or,
+    ETH_ALEN, auth::is_temporary_reject_status, nl80211::rsn_from_req_ie_or,
 };
 
 /// Extra information carried by a connection-terminating raw event that
@@ -2753,7 +2752,7 @@ impl WifiIface {
             log::warn!("OWE: no IEs in association response");
             return false;
         };
-        let Some(dh_data) = owe::find_owe_dh_element(ies) else {
+        let Some(dh_data) = find_owe_dh_element(ies) else {
             log::warn!("OWE: no DH Parameter Element in assoc response");
             return false;
         };

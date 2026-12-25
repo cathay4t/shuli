@@ -2,19 +2,14 @@
 
 use aes_kw::{KeyInit, KwAes128};
 use netlink_packet_core::Parseable;
-use shuli_core::wifi_wire::{
-    EapolKeyFrameExt, Ieee80211KeyDataKdes, build_oci_kde, parse_oci_kde,
+use shuli_core::{
+    EapolKeyFrameExt, FourWayState, Ieee80211KeyDataKdes, KEK_LEN, MicAlg,
+    PmkR1, aes_cmac, aes_key_unwrap, build_oci_kde, hmac_sha256_mic,
+    parse_oci_kde,
 };
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
-use crate::{
-    ErrorKind, WifiError,
-    crypto::{
-        ft::PmkR1,
-        handshake4::{FourWayState, KEK_LEN, MicAlg, aes_cmac, aes_key_unwrap},
-        kdf::hmac_sha256_mic,
-    },
-};
+use crate::{ErrorKind, WifiError};
 
 /// The OCI of a 20 MHz STA: operating class, channel, segment 0.
 fn oci(operating_class: u8, channel: u8) -> Ieee80211Oci {

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use futures_util::{StreamExt, future::BoxFuture};
 use netlink_packet_core::Parseable;
 use serde::{Deserialize, Serialize};
-use shuli_core::wifi_wire::{
+use shuli_core::{
     ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
     ap_rsne_supports_ext_key_id, ap_rsne_supports_ocv,
     ap_rsnxe_supports_sae_h2e, ap_supports_btm, ap_supports_rm_neighbor_report,

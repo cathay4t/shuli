@@ -5,8 +5,7 @@
 use std::path::PathBuf;
 
 use shuli_core::{
-    EapServer, EapServerAction, EapTlsServerConfig,
-    eap::{CODE_FAILURE, EapPacket},
+    CODE_FAILURE, EapPacket, EapServer, EapServerAction, EapTlsServerConfig,
 };
 
 use super::EapSession;

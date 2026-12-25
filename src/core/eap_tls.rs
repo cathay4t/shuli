@@ -93,13 +93,16 @@ pub(crate) fn client_config(
 }
 
 /// Parse a PEM certificate (first certificate in the file).
-pub fn cert_from_pem(pem: &str) -> Result<CertificateDer<'static>, WifiError> {
+#[cfg(test)]
+pub(crate) fn cert_from_pem(
+    pem: &str,
+) -> Result<CertificateDer<'static>, WifiError> {
     CertificateDer::from_pem_slice(pem.as_bytes()).map_err(tls_err)
 }
 
 /// Parse every certificate in a PEM file (certificate chains and CA
 /// bundles).
-pub fn certs_from_pem(
+pub(crate) fn certs_from_pem(
     pem: &str,
 ) -> Result<Vec<CertificateDer<'static>>, WifiError> {
     CertificateDer::pem_slice_iter(pem.as_bytes())
@@ -108,7 +111,9 @@ pub fn certs_from_pem(
 }
 
 /// Parse a PEM private key.
-pub fn key_from_pem(pem: &str) -> Result<PrivateKeyDer<'static>, WifiError> {
+pub(crate) fn key_from_pem(
+    pem: &str,
+) -> Result<PrivateKeyDer<'static>, WifiError> {
     PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(tls_err)
 }
 
@@ -119,11 +124,11 @@ fn tls_err(e: impl std::fmt::Display) -> WifiError {
 /// Immutable EAP-TLS client configuration, parsed once from the
 /// certificate/key files.
 ///
-/// Building a rustls [`ClientConfig`] reads and parses the CA, client
-/// certificate and private key, which is expensive enough that a client
-/// should not repeat it on every authentication attempt. The parsed
-/// configuration can create any number of [`EapTlsMethod`] instances
-/// (one per connection).
+/// Building the underlying TLS client configuration reads and parses the
+/// CA, client certificate and private key, which is expensive enough that
+/// a client should not repeat it on every authentication attempt. The
+/// parsed configuration can create any number of [`EapTlsMethod`]
+/// instances (one per connection).
 #[derive(Clone)]
 pub struct EapTlsConfig {
     config: Arc<ClientConfig>,
@@ -172,9 +177,24 @@ impl EapTlsConfig {
         Self::new(config, server_name)
     }
 
-    /// Build a reusable configuration from an already parsed rustls
-    /// `ClientConfig`.
-    pub fn new(
+    /// Build a reusable configuration from PEM certificate and key
+    /// strings instead of files on disk.
+    pub fn from_pem(
+        ca_pem: &str,
+        client_cert_pem: &str,
+        client_key_pem: &str,
+        server_name: &str,
+    ) -> Result<Self, WifiError> {
+        let ca = certs_from_pem(ca_pem)?;
+        let cert = certs_from_pem(client_cert_pem)?;
+        let key = key_from_pem(client_key_pem)?;
+        let config = client_config(&ca, cert, key)?;
+        Self::new(config, server_name)
+    }
+
+    /// Build a reusable configuration from an already parsed TLS client
+    /// configuration.
+    pub(crate) fn new(
         config: Arc<ClientConfig>,
         server_name: &str,
     ) -> Result<Self, WifiError> {
@@ -218,7 +238,7 @@ pub struct EapTlsMethod {
 }
 
 impl EapTlsMethod {
-    pub fn new(
+    pub(crate) fn new(
         config: Arc<ClientConfig>,
         server_name: &str,
     ) -> Result<Self, WifiError> {

@@ -4,10 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use shuli_core::wifi_crypto::{
-    handshake4::MicAlg,
-    kdf::{pmkid_sha1, pmkid_sha256},
-};
+use shuli_core::{MicAlg, pmkid_sha1, pmkid_sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::SecurityMode;
