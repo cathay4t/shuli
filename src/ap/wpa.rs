@@ -6,7 +6,7 @@ use std::{collections::HashMap, path::Path};
 
 use netlink_packet_core::Parseable;
 use shuli_core::{
-    EapolKeyFrameExt, ErrorKind, MicAlg, PmkR1, WifiError, aes_cmac,
+    EapolKeyFrameExt, ErrorKind, WifiError, WifiMicAlg, WifiPmkR1, aes_cmac,
     aes_key_wrap, build_oci_kde, derive_ft_ptk, hmac_sha1_mic, hmac_sha256_mic,
     kdf, pbkdf2_pmk, prf_sha1, verify_oci,
 };
@@ -87,7 +87,7 @@ impl GroupKeys {
 #[derive(Debug, Clone)]
 pub(crate) struct PskAuth {
     pub(crate) pmk: [u8; 32],
-    pub(crate) mic_alg: MicAlg,
+    pub(crate) mic_alg: WifiMicAlg,
     pub(crate) desc_version: u16,
     pub(crate) mfp: bool,
     pub(crate) group: GroupKeys,
@@ -97,7 +97,7 @@ pub(crate) struct PskAuth {
     pub(crate) ft_mdie: Vec<u8>,
     pub(crate) ft_ftie: Vec<u8>,
     pub(crate) rsnxe: Vec<u8>,
-    pub(crate) ft_pmk_r1: Option<PmkR1>,
+    pub(crate) ft_pmk_r1: Option<WifiPmkR1>,
     pub(crate) pairwise_key_len: u16,
     /// Whether the peer negotiated management frame protection.
     pub(crate) ocv: bool,
@@ -239,8 +239,8 @@ impl PskAuth {
     pub(crate) fn from_bss(bss: &BssConfig, group: GroupKeys) -> Option<Self> {
         let security = &bss.security;
         let (desc_version, mic_alg) = match security.mode {
-            SecurityMode::Wpa2Psk => (2, MicAlg::HmacSha1),
-            SecurityMode::Wpa2PskSha256 => (3, MicAlg::AesCmac),
+            SecurityMode::Wpa2Psk => (2, WifiMicAlg::HmacSha1),
+            SecurityMode::Wpa2PskSha256 => (3, WifiMicAlg::AesCmac),
             _ => return None,
         };
         let pmk = psk_pmk(security, &bss.ssid)?;
@@ -271,7 +271,7 @@ impl PskAuth {
     pub(crate) fn from_parts(
         bss: &BssConfig,
         pmk: [u8; 32],
-        mic_alg: MicAlg,
+        mic_alg: WifiMicAlg,
         desc_version: u16,
         mfp: bool,
         group: &GroupKeys,
@@ -328,8 +328,8 @@ impl PskAuth {
     ) -> Option<Self> {
         let security = &bss.security;
         let (desc_version, mic_alg) = match security.mode {
-            SecurityMode::Wpa2Psk => (2, MicAlg::HmacSha1),
-            SecurityMode::Wpa2PskSha256 => (3, MicAlg::AesCmac),
+            SecurityMode::Wpa2Psk => (2, WifiMicAlg::HmacSha1),
+            SecurityMode::Wpa2PskSha256 => (3, WifiMicAlg::AesCmac),
             _ => return None,
         };
         Some(Self {
@@ -357,8 +357,8 @@ impl PskAuth {
     /// PMK-R1 hierarchy instead of a plain PMK.
     pub(crate) fn from_ft(
         bss: &BssConfig,
-        pmk_r1: PmkR1,
-        mic_alg: MicAlg,
+        pmk_r1: WifiPmkR1,
+        mic_alg: WifiMicAlg,
         desc_version: u16,
         group: &GroupKeys,
     ) -> Self {
@@ -454,12 +454,12 @@ impl StaHandshake {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn derive_ptk(
     pmk: &[u8; 32],
-    ft_pmk_r1: Option<&PmkR1>,
+    ft_pmk_r1: Option<&WifiPmkR1>,
     bssid: [u8; 6],
     sta: [u8; 6],
     anonce: &[u8; 32],
     snonce: &[u8; 32],
-    mic_alg: MicAlg,
+    mic_alg: WifiMicAlg,
     tk_len: usize,
 ) -> Vec<u8> {
     if let Some(pmk_r1) = ft_pmk_r1 {
@@ -498,7 +498,7 @@ pub(crate) fn derive_ptk(
     context.extend_from_slice(&nonce1);
     context.extend_from_slice(&nonce2);
     match mic_alg {
-        MicAlg::HmacSha1 => {
+        WifiMicAlg::HmacSha1 => {
             prf_sha1(pmk, "Pairwise key expansion", &context, 16 + 16 + tk_len)
         }
         _ => kdf(pmk, "Pairwise key expansion", &context, 16 + 16 + tk_len),
@@ -506,14 +506,14 @@ pub(crate) fn derive_ptk(
 }
 
 fn compute_mic(
-    alg: MicAlg,
+    alg: WifiMicAlg,
     kck: &[u8; 16],
     pdu: &[u8],
 ) -> Result<[u8; 16], WifiError> {
     match alg {
-        MicAlg::AesCmac => aes_cmac(kck, pdu),
-        MicAlg::HmacSha1 => Ok(hmac_sha1_mic(kck, pdu)),
-        MicAlg::HmacSha256 => Ok(hmac_sha256_mic(kck, pdu)),
+        WifiMicAlg::AesCmac => aes_cmac(kck, pdu),
+        WifiMicAlg::HmacSha1 => Ok(hmac_sha1_mic(kck, pdu)),
+        WifiMicAlg::HmacSha256 => Ok(hmac_sha256_mic(kck, pdu)),
         _ => Err(WifiError::new(
             ErrorKind::HandshakeFailed,
             "unsupported MIC algorithm",

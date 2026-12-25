@@ -8,7 +8,7 @@
 //! today; WPA2-PSK (no pre-association exchange, PMK derived from the
 //! passphrase) and EAP/802.1X plug in here without touching the client flow.
 
-use shuli_core::SaeAuth;
+use shuli_core::WifiSaeAuth;
 #[cfg(feature = "enterprise")]
 use shuli_core::{EapConfig, EapPeer, EapTlsConfig, EapTlsMethod};
 
@@ -53,7 +53,7 @@ pub(crate) enum AuthAction {
 /// Enterprise EAP runs after association and does not need a
 /// pre-association [`AuthMethod`].
 pub(crate) enum AuthMethod {
-    Sae(SaeAuth),
+    Sae(WifiSaeAuth),
 }
 
 impl AuthMethod {
@@ -90,7 +90,7 @@ impl AuthMethod {
         hnp_fallback: bool,
         password_id: Option<&str>,
     ) -> Result<Self, WifiError> {
-        Ok(AuthMethod::Sae(SaeAuth::new_with_group(
+        Ok(AuthMethod::Sae(WifiSaeAuth::new_with_group(
             group,
             password,
             ssid,
@@ -159,7 +159,7 @@ impl AuthMethod {
 
 /// SAE exchange: commit (transaction 1) then confirm (transaction 2).
 fn process_sae_frame(
-    sae: &mut SaeAuth,
+    sae: &mut WifiSaeAuth,
     auth_seq: u16,
     status: u16,
     payload: &[u8],

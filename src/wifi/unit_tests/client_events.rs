@@ -352,9 +352,9 @@ fn association_loss_before_handshake_aborts_the_attempt() {
 
 #[test]
 fn only_an_installed_ptk_makes_message_1_a_rekey() {
-    let mut fw = FourWayState::new_with_ap_ies(
+    let mut fw = WifiFourWayState::new_with_ap_ies(
         &[0u8; 32],
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03; 6],
         [0x04; 6],
         Vec::new(),

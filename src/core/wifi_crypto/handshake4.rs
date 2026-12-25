@@ -36,7 +36,7 @@ pub const EAPOL_MIC_LEN: usize = 16;
 /// MIC / KDF algorithm selection, determined by the AKM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum MicAlg {
+pub enum WifiMicAlg {
     /// SAE (00-0F-AC:8): AES-CMAC MIC, KDF-Hash-Length PTK.
     AesCmac,
     /// OWE (00-0F-AC:18): HMAC-SHA256 MIC, KDF-Hash-Length PTK.
@@ -48,7 +48,7 @@ pub enum MicAlg {
 /// 4-Way Handshake state (supplicant side).
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub struct FourWayState {
+pub struct WifiFourWayState {
     pmk: [u8; 32],
     mac_sta: [u8; 6],
     mac_ap: [u8; 6],
@@ -74,14 +74,14 @@ pub struct FourWayState {
     ap_rsnxe: Vec<u8>,
     gtk: Option<Vec<u8>>,
     gtk_index: u8,
-    mic_alg: MicAlg,
+    mic_alg: WifiMicAlg,
     /// Key Descriptor Version echoed from Message 1 (0 = AKM-defined,
     /// 2 = HMAC-SHA1 MIC, 3 = AES-128-CMAC MIC).
     desc_version: u16,
     /// FT key hierarchy input: when set (initial association with an FT
     /// AKM), the PTK comes from PMK-R1 instead of the PMK
     /// (802.11-2020 §12.8.2.3).
-    ft_pmk_r1: Option<super::ft::PmkR1>,
+    ft_pmk_r1: Option<super::ft::WifiPmkR1>,
     /// OCV enabled (verify the AP's OCI in Messages 3 and
     /// group rekeys, and send our OCI in Message 2).
     ocv: bool,
@@ -97,7 +97,7 @@ pub struct FourWayState {
     key_id: Option<u8>,
 }
 
-impl FourWayState {
+impl WifiFourWayState {
     /// Create the 4-way handshake state, recording the AP's RSNE/RSNXE
     /// from the beacon/probe response so Message 3 can be validated
     /// against them (RSNE downgrade protection, 802.11-2020 §12.7.6.4).
@@ -105,7 +105,7 @@ impl FourWayState {
     /// handshakes by hand).
     pub fn new_with_ap_ies(
         pmk: &[u8; 32],
-        mic_alg: MicAlg,
+        mic_alg: WifiMicAlg,
         mac_sta: [u8; 6],
         mac_ap: [u8; 6],
         rsne: Vec<u8>,
@@ -147,8 +147,8 @@ impl FourWayState {
     /// MIC algorithm follows the AKM: AES-CMAC for FT-PSK and FT-SAE,
     /// HMAC-SHA-256 for FT-SAE-EXT-KEY (802.11-2024 Table 12-11).
     pub fn new_ft(
-        ft_pmk_r1: super::ft::PmkR1,
-        mic_alg: MicAlg,
+        ft_pmk_r1: super::ft::WifiPmkR1,
+        mic_alg: WifiMicAlg,
         mac_sta: [u8; 6],
         mac_ap: [u8; 6],
         rsne: Vec<u8>,
@@ -238,7 +238,7 @@ impl FourWayState {
         context.extend_from_slice(&nonce2);
 
         let result = match self.mic_alg {
-            MicAlg::HmacSha1 => kdf::prf_sha1(
+            WifiMicAlg::HmacSha1 => kdf::prf_sha1(
                 &self.pmk,
                 "Pairwise key expansion",
                 &context,
@@ -260,9 +260,9 @@ impl FourWayState {
         data: &[u8],
     ) -> Result<[u8; EAPOL_MIC_LEN], WifiError> {
         match self.mic_alg {
-            MicAlg::AesCmac => aes_cmac(kck, data),
-            MicAlg::HmacSha256 => Ok(kdf::hmac_sha256_mic(kck, data)),
-            MicAlg::HmacSha1 => Ok(kdf::hmac_sha1_mic(kck, data)),
+            WifiMicAlg::AesCmac => aes_cmac(kck, data),
+            WifiMicAlg::HmacSha256 => Ok(kdf::hmac_sha256_mic(kck, data)),
+            WifiMicAlg::HmacSha1 => Ok(kdf::hmac_sha1_mic(kck, data)),
         }
     }
 

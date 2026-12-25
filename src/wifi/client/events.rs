@@ -4,7 +4,7 @@ use netlink_packet_core::{Emitable, NetlinkPayload};
 #[cfg(feature = "enterprise")]
 use shuli_core::EapolEapFrame;
 use shuli_core::{
-    EapolKeyFrameExt, FourWayState, find_owe_dh_element, ft_psk_ie_cipher,
+    EapolKeyFrameExt, WifiFourWayState, find_owe_dh_element, ft_psk_ie_cipher,
     ft_sae_ext_key_ie_cipher, ft_sae_ie_cipher, owe_ie_cipher,
     rsne_set_ext_key_id, rsne_set_ocvc, sae_ext_key_ie_cipher, sae_ie_cipher,
     wpa2_ent_ie_cipher, wpa2_ent_sha256_ie_cipher, wpa2_psk_ie_cipher,
@@ -19,10 +19,10 @@ use wl_nl80211::{
 use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
     AuthMethod, ControlPortMode, ErrorKind, FastReconnect, FourWayCompletion,
-    Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MicAlg, MlmeMode,
+    Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MlmeMode,
     Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
-    Nl80211RekeyOffload, OweAuth, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX,
-    SecurityType, WifiError, WifiEvent, WifiIface, WifiState,
+    Nl80211RekeyOffload, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, SecurityType,
+    WifiError, WifiEvent, WifiIface, WifiMicAlg, WifiOweAuth, WifiState,
     association_result_applies,
     control_port::{
         ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
@@ -203,7 +203,7 @@ fn association_lost_before_handshake(
 /// rekey would skip [`WifiIface::cache_pmksa`] and leave the
 /// successfully proved PMK out of the cache, forcing the next reconnect
 /// through full SAE again.
-fn is_ptk_rekey(fourway: Option<&FourWayState>) -> bool {
+fn is_ptk_rekey(fourway: Option<&WifiFourWayState>) -> bool {
     fourway.is_some_and(|fw| fw.ptk_is_installed())
 }
 
@@ -656,7 +656,7 @@ impl WifiIface {
                     if status == Ieee80211StatusCode::Success {
                         if self.link.bss_info.security == SecurityType::Owe {
                             // OWE: associate with DH element.
-                            let owe_auth = OweAuth::new();
+                            let owe_auth = WifiOweAuth::new();
                             let dh_elem = owe_auth.build_dh_element();
                             self.auth.owe = Some(owe_auth);
                             log::info!(
@@ -2202,10 +2202,10 @@ impl WifiIface {
                         rsne_set_ext_key_id(&mut rsne, true);
                     }
                     let ft_mic_alg = match self.link.bss_info.security {
-                        SecurityType::FtSaeExtKey => MicAlg::HmacSha256,
-                        _ => MicAlg::AesCmac,
+                        SecurityType::FtSaeExtKey => WifiMicAlg::HmacSha256,
+                        _ => WifiMicAlg::AesCmac,
                     };
-                    let mut fw = FourWayState::new_ft(
+                    let mut fw = WifiFourWayState::new_ft(
                         ft.pmk_r1.clone(),
                         ft_mic_alg,
                         self.core.nl.mac,
@@ -2265,7 +2265,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::HmacSha256,
+                                    WifiMicAlg::HmacSha256,
                                 )
                             }
                             SecurityType::Wpa2Psk => {
@@ -2285,7 +2285,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::HmacSha1,
+                                    WifiMicAlg::HmacSha1,
                                 )
                             }
                             SecurityType::Wpa2PskSha256 => {
@@ -2305,7 +2305,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::AesCmac,
+                                    WifiMicAlg::AesCmac,
                                 )
                             }
                             SecurityType::Wpa2Ent => {
@@ -2325,7 +2325,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::HmacSha1,
+                                    WifiMicAlg::HmacSha1,
                                 )
                             }
                             SecurityType::Wpa2EntSha256 => {
@@ -2345,7 +2345,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::AesCmac,
+                                    WifiMicAlg::AesCmac,
                                 )
                             }
                             SecurityType::SaeExtKey => {
@@ -2371,7 +2371,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::HmacSha256,
+                                    WifiMicAlg::HmacSha256,
                                 )
                             }
                             _ => {
@@ -2395,7 +2395,7 @@ impl WifiIface {
                                                 .group_mgmt_cipher,
                                         )
                                     }),
-                                    MicAlg::AesCmac,
+                                    WifiMicAlg::AesCmac,
                                 )
                             }
                         }
@@ -2406,7 +2406,7 @@ impl WifiIface {
                     if self.link.network.ext_key_id {
                         rsne_set_ext_key_id(&mut rsne, true);
                     }
-                    let mut fw = FourWayState::new_with_ap_ies(
+                    let mut fw = WifiFourWayState::new_with_ap_ies(
                         &pmk,
                         mic_alg,
                         self.core.nl.mac,

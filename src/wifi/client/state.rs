@@ -8,10 +8,10 @@ use wl_nl80211::Nl80211WowlanTriggerSupport;
 use super::EapPeer;
 use super::{
     AttemptGeneration, AuthMethod, ControlPort, FAST_RECONNECT_DELAY_MS,
-    FourWayState, OweAuth, PmksaCache, PmksaEntry, RETRY_AUTH_SEC,
-    RETRY_BACKOFF_MAX_SEC, ROAM_SIGNAL_CHECK_SECS, ROAM_SIGNAL_IDLE_CHECK_SECS,
+    PmksaCache, PmksaEntry, RETRY_AUTH_SEC, RETRY_BACKOFF_MAX_SEC,
+    ROAM_SIGNAL_CHECK_SECS, ROAM_SIGNAL_IDLE_CHECK_SECS,
     SCHED_SCAN_INTERVAL_SEC, SCHED_SCAN_WATCHDOG_SECS, STARTUP_RETRY_SEC,
-    WifiEventReceiver, WifiEventSender,
+    WifiEventReceiver, WifiEventSender, WifiFourWayState, WifiOweAuth,
 };
 #[cfg(feature = "enterprise")]
 use crate::EapConfig;
@@ -424,7 +424,7 @@ pub(crate) struct Link {
     /// treated as a stale event from the previous link.
     pub(crate) assoc_done: bool,
     /// 4-way handshake state (shared by all auth methods).
-    pub(crate) fourway: Option<FourWayState>,
+    pub(crate) fourway: Option<WifiFourWayState>,
     /// The PMKSA entry of the connection attempt in flight, when the
     /// association is (to be) done with a cached PMKID.
     pub(crate) pmksa_in_use: Option<PmksaEntry>,
@@ -517,7 +517,7 @@ pub(crate) struct AuthSession {
     /// Active pre-association authentication method.
     pub(crate) method: Option<AuthMethod>,
     /// OWE DH exchange state (only for OWE networks).
-    pub(crate) owe: Option<OweAuth>,
+    pub(crate) owe: Option<WifiOweAuth>,
     /// WPA2-PSK PMK derived via PBKDF2 (only for WPA2-PSK networks).
     pub(crate) psk_pmk: Option<[u8; 32]>,
     /// EAP peer state machine for 802.1X networks

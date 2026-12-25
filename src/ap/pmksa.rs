@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use shuli_core::{MicAlg, pmkid_sha1, pmkid_sha256};
+use shuli_core::{WifiMicAlg, pmkid_sha1, pmkid_sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::SecurityMode;
@@ -19,7 +19,7 @@ pub(crate) struct PmkCacheEntry {
     pub(crate) mode: SecurityMode,
     pub(crate) pmk: [u8; 32],
     pub(crate) pmkid: [u8; 16],
-    pub(crate) mic_alg: MicAlg,
+    pub(crate) mic_alg: WifiMicAlg,
     pub(crate) expires: Instant,
     pub(crate) fresh: bool,
 }
@@ -33,7 +33,7 @@ impl PmkCacheEntry {
         mode: SecurityMode,
         pmk: [u8; 32],
         pmkid: [u8; 16],
-        mic_alg: MicAlg,
+        mic_alg: WifiMicAlg,
         lifetime_secs: u32,
         fresh: bool,
     ) -> Self {

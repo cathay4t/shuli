@@ -490,7 +490,7 @@ fn group_rekey_waits_for_station_key_handshakes() {
                 wpa::PskAuth::from_parts(
                     &crate::config::BssConfig::new("test"),
                     [0; 32],
-                    shuli_core::MicAlg::AesCmac,
+                    shuli_core::WifiMicAlg::AesCmac,
                     2,
                     false,
                     &wpa::GroupKeys::new(&security),
@@ -867,12 +867,12 @@ fn enterprise_bss_requires_an_eap_server_section() {
 
 #[test]
 fn owe_rejects_missing_and_invalid_dh_elements() {
-    use shuli_core::{OweAuth, find_owe_dh_element};
+    use shuli_core::{WifiOweAuth, find_owe_dh_element};
 
     assert!(find_owe_dh_element(&[]).is_none());
     assert!(find_owe_dh_element(&[255, 8, 32]).is_none());
 
-    let mut owe = OweAuth::new();
+    let mut owe = WifiOweAuth::new();
     let err = owe.process_sta_dh_element(&[]).unwrap_err();
     assert!(err.msg.contains("too short"));
     let err = owe.process_sta_dh_element(&[20, 0, 0, 0, 0]).unwrap_err();

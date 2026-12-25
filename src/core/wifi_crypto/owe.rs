@@ -28,7 +28,7 @@ const PMK_LEN: usize = 32;
 const OWE_DH_EXTENSION_ID: u8 = 32;
 
 /// OWE Diffie-Hellman state for a single association attempt.
-pub struct OweAuth {
+pub struct WifiOweAuth {
     secret: SecretKey,
     /// Our public key as raw x||y (64 bytes for P-256).
     our_pubkey_raw: Vec<u8>,
@@ -37,7 +37,7 @@ pub struct OweAuth {
     pmkid: Option<[u8; 16]>,
 }
 
-impl OweAuth {
+impl WifiOweAuth {
     pub fn new() -> Self {
         let secret = SecretKey::generate();
         let pubkey = secret.public_key();
@@ -205,7 +205,7 @@ impl OweAuth {
     }
 }
 
-impl Default for OweAuth {
+impl Default for WifiOweAuth {
     fn default() -> Self {
         Self::new()
     }

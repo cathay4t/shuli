@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use shuli_core::{MicAlg, pmkid_sha1, pmkid_sha256};
+use shuli_core::{WifiMicAlg, pmkid_sha1, pmkid_sha256};
 
 use crate::{
     pmksa::{PMK_LIFETIME_SECS, PmksaCache, PmksaEntry},
@@ -24,7 +24,7 @@ fn entry_with_security(
         security,
         pmkid,
         [0x42; 32],
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
     )
 }
 
@@ -65,7 +65,7 @@ fn test_pmksa_insert_lookup() {
         .expect("cache hit");
     assert_eq!(hit.pmkid, [0x11; 16]);
     assert_eq!(hit.pmk, [0x42; 32]);
-    assert_eq!(hit.mic_alg, MicAlg::AesCmac);
+    assert_eq!(hit.mic_alg, WifiMicAlg::AesCmac);
 
     // Different BSSID / SSID / AKM must not match.
     assert!(cache.lookup(SSID, [0xff; 6], SecurityType::Sae).is_none());

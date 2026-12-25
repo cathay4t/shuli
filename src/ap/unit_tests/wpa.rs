@@ -606,11 +606,11 @@ fn cached_pmk_and_ft_constructors_keep_the_configured_security() {
     assert!(PskAuth::from_pmk(&bss, [0x11; 32], &group).is_none());
 
     bss.security.mode = SecurityMode::FtSae;
-    let pmk_r1 = PmkR1 {
+    let pmk_r1 = WifiPmkR1 {
         key: [0x22; 32],
         name: [0x33; 16],
     };
-    let ft = PskAuth::from_ft(&bss, pmk_r1, MicAlg::AesCmac, 0, &group);
+    let ft = PskAuth::from_ft(&bss, pmk_r1, WifiMicAlg::AesCmac, 0, &group);
     assert!(ft.mfp);
     assert!(ft.ft_pmk_r1.is_some());
     assert_eq!(ft.pairwise_key_len, 32);
@@ -618,7 +618,7 @@ fn cached_pmk_and_ft_constructors_keep_the_configured_security() {
 
 #[test]
 fn ft_ptk_derivation_extends_to_256_bit_ciphers() {
-    let pmk_r1 = PmkR1 {
+    let pmk_r1 = WifiPmkR1 {
         key: [0x22; 32],
         name: [0x33; 16],
     };
@@ -629,7 +629,7 @@ fn ft_ptk_derivation_extends_to_256_bit_ciphers() {
         [0x02, 0, 0, 0, 0, 1],
         &[0x44; 32],
         &[0x55; 32],
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         32,
     );
     assert_eq!(ptk.len(), 64);

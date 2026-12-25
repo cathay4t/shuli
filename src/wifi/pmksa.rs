@@ -29,7 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shuli_core::MicAlg;
+use shuli_core::WifiMicAlg;
 
 use crate::{ETH_ALEN, scan::SecurityType};
 
@@ -55,7 +55,7 @@ pub(crate) struct PmksaEntry {
     pub pmk: [u8; 32],
     /// MIC / KDF algorithm of the AKM the entry was created with; the
     /// 4-way handshake over a cached PMK must keep using it.
-    pub mic_alg: MicAlg,
+    pub mic_alg: WifiMicAlg,
     pub expires: Instant,
     /// When the reauthentication threshold is reached: from then on the
     /// entry is no longer offered for new associations.
@@ -70,7 +70,7 @@ impl PmksaEntry {
         security: SecurityType,
         pmkid: [u8; 16],
         pmk: [u8; 32],
-        mic_alg: MicAlg,
+        mic_alg: WifiMicAlg,
     ) -> Self {
         let established = Instant::now();
         let lifetime = Duration::from_secs(PMK_LIFETIME_SECS);

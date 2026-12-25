@@ -15,7 +15,7 @@ fn psk_entry() -> PmkCacheEntry {
         SecurityMode::Wpa2Psk,
         [0x42; 32],
         pmkid_sha1(&[0x42; 32], &AP1, &STA),
-        MicAlg::HmacSha1,
+        WifiMicAlg::HmacSha1,
         60,
         false,
     )
@@ -109,7 +109,7 @@ fn fresh_sae_entry_is_consumed_once_without_a_pmkid() {
         SecurityMode::Sae,
         [0x42; 32],
         [0x11; 16],
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         60,
         true,
     ));

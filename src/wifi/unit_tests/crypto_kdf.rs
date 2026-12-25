@@ -121,7 +121,7 @@ fn test_prf_sha1_ptk_384() {
     let spa = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02]; // STA (supplicant)
 
     // Context: (min || max) of the MACs then of the nonces, mirroring
-    // handshake4::FourWayState::derive_ptk.
+    // handshake4::WifiFourWayState::derive_ptk.
     let mut context = Vec::with_capacity(12 + 64);
     context.extend_from_slice(&aa); // aa < spa
     context.extend_from_slice(&spa);

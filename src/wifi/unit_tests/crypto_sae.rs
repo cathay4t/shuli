@@ -5,7 +5,7 @@ use p256::{
     elliptic_curve::{Group, point::AffineCoordinates},
 };
 use shuli_core::{
-    SaeAuth, compute_pwe_h2e, compute_pwe_h2e_with_id, compute_pwe_hnp,
+    WifiSaeAuth, compute_pwe_h2e, compute_pwe_h2e_with_id, compute_pwe_hnp,
     parse_anti_clogging_token,
 };
 
@@ -83,7 +83,7 @@ fn test_sae_password_identifier() {
 
     // Commit payload: group(2) || scalar(32) || element(64) ||
     // FF || 1+len || 33 || id
-    let mut sae = SaeAuth::new_with_password_id(
+    let mut sae = WifiSaeAuth::new_with_password_id(
         password,
         ssid,
         mac_sta,
@@ -105,7 +105,7 @@ fn test_sae_password_identifier() {
 
     // Same identifier on both sides -> matching PMK.
     let mut rng = getrandom::SysRng;
-    let mut supp = SaeAuth::new_with_password_id(
+    let mut supp = WifiSaeAuth::new_with_password_id(
         password,
         ssid,
         mac_sta,
@@ -116,7 +116,7 @@ fn test_sae_password_identifier() {
     )
     .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
-    let mut ap = SaeAuth::new_with_password_id(
+    let mut ap = WifiSaeAuth::new_with_password_id(
         password,
         ssid,
         mac_ap,
@@ -144,7 +144,8 @@ fn test_sae_ext_key_commit_carries_and_validates_akm_selector() {
     let selector = [0x00, 0x0f, 0xac, 0x18];
 
     let mut supp =
-        SaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false).unwrap();
+        WifiSaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false)
+            .unwrap();
     supp.set_akm_selector(Some(selector));
     let auth_data = supp.build_init_auth_msg();
     assert_eq!(
@@ -157,7 +158,8 @@ fn test_sae_ext_key_commit_carries_and_validates_akm_selector() {
     let supp_elem = &body[34..98];
 
     let mut ap =
-        SaeAuth::new("12345678", ssid, mac_ap, mac_sta, true, false).unwrap();
+        WifiSaeAuth::new("12345678", ssid, mac_ap, mac_sta, true, false)
+            .unwrap();
     ap.set_akm_selector(Some(selector));
     let ap_auth = ap.build_init_auth_msg();
     let ap_body = &ap_auth[4..];
@@ -172,7 +174,8 @@ fn test_sae_ext_key_commit_carries_and_validates_akm_selector() {
     assert_eq!(supp.pmk(), ap.pmk());
 
     let mut missing =
-        SaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false).unwrap();
+        WifiSaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false)
+            .unwrap();
     missing.set_akm_selector(Some(selector));
     missing.build_commit(&mut rng).unwrap();
     let err = missing
@@ -181,7 +184,8 @@ fn test_sae_ext_key_commit_carries_and_validates_akm_selector() {
     assert!(err.to_string().contains("AKM Suite Selector"), "{err}");
 
     let mut wrong =
-        SaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false).unwrap();
+        WifiSaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false)
+            .unwrap();
     wrong.set_akm_selector(Some([0x00, 0x0f, 0xac, 0x19]));
     wrong.build_commit(&mut rng).unwrap();
     let err = wrong
@@ -275,11 +279,13 @@ fn test_hnp_full_exchange() {
     let ssid = "Test-WIFI";
 
     let mut supp =
-        SaeAuth::new(password, ssid, mac_sta, mac_ap, false, false).unwrap();
+        WifiSaeAuth::new(password, ssid, mac_sta, mac_ap, false, false)
+            .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
 
     let mut ap =
-        SaeAuth::new(password, ssid, mac_ap, mac_sta, false, false).unwrap();
+        WifiSaeAuth::new(password, ssid, mac_ap, mac_sta, false, false)
+            .unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
 
     let _supp_confirm = supp.process_commit(&ap_scalar, &ap_elem).unwrap();
@@ -300,7 +306,7 @@ fn test_hnp_full_exchange() {
 fn test_commit_with_token_format() {
     let (mac_sta, mac_ap) = test_macs();
     let mut sae =
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
             .unwrap();
     let initial = sae.build_init_auth_msg();
     assert_eq!(initial.len(), 6 + 32 + 64);
@@ -329,9 +335,15 @@ fn test_commit_with_token_format() {
 #[test]
 fn test_hnp_commit_with_token_reuses_commit_and_prefixes_token() {
     let (mac_sta, mac_ap) = test_macs();
-    let mut sae =
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, false, false)
-            .unwrap();
+    let mut sae = WifiSaeAuth::new(
+        "12345678",
+        "Test-WIFI",
+        mac_sta,
+        mac_ap,
+        false,
+        false,
+    )
+    .unwrap();
     let initial = sae.build_init_auth_msg();
     let token: Vec<u8> = (0u8..32).collect();
     let auth_data = sae
@@ -354,7 +366,7 @@ fn test_reflected_commit_is_rejected() {
     let mut rng = getrandom::SysRng;
     let (mac_sta, mac_ap) = test_macs();
     let mut sae =
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
             .unwrap();
     let (scalar, element) = sae.build_commit(&mut rng).unwrap();
     let err = sae
@@ -402,11 +414,11 @@ fn test_full_sae_exchange() {
     let ssid = "Test-WIFI";
 
     let mut supp =
-        SaeAuth::new(password, ssid, mac_sta, mac_ap, true, false).unwrap();
+        WifiSaeAuth::new(password, ssid, mac_sta, mac_ap, true, false).unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
 
     let mut ap =
-        SaeAuth::new(password, ssid, mac_ap, mac_sta, true, false).unwrap();
+        WifiSaeAuth::new(password, ssid, mac_ap, mac_sta, true, false).unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
 
     let supp_pwe_x = supp.pwe_public_key();
@@ -433,10 +445,10 @@ fn test_sae_confirm_retransmission_increments_send_confirm() {
     let mut rng = getrandom::SysRng;
     let (mac_sta, mac_ap) = test_macs();
     let mut supp =
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
             .unwrap();
     let mut ap =
-        SaeAuth::new("12345678", "Test-WIFI", mac_ap, mac_sta, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_ap, mac_sta, true, false)
             .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
@@ -456,10 +468,10 @@ fn test_duplicate_sae_confirm_is_idempotent() {
     let mut rng = getrandom::SysRng;
     let (mac_sta, mac_ap) = test_macs();
     let mut supp =
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
             .unwrap();
     let mut ap =
-        SaeAuth::new("12345678", "Test-WIFI", mac_ap, mac_sta, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_ap, mac_sta, true, false)
             .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
@@ -480,11 +492,12 @@ fn test_sae_different_passwords() {
     let ssid = "Test-WIFI";
 
     let mut supp =
-        SaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false).unwrap();
+        WifiSaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false)
+            .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
 
     let mut ap =
-        SaeAuth::new("wrong_password", ssid, mac_ap, mac_sta, true, false)
+        WifiSaeAuth::new("wrong_password", ssid, mac_ap, mac_sta, true, false)
             .unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
 
@@ -504,11 +517,12 @@ fn test_sae_wrong_password_confirm_mismatch() {
     let ssid = "Test-WIFI";
 
     let mut supp =
-        SaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false).unwrap();
+        WifiSaeAuth::new("12345678", ssid, mac_sta, mac_ap, true, false)
+            .unwrap();
     let (supp_scalar, supp_elem) = supp.build_commit(&mut rng).unwrap();
 
     let mut ap =
-        SaeAuth::new("wrong_password", ssid, mac_ap, mac_sta, true, false)
+        WifiSaeAuth::new("wrong_password", ssid, mac_ap, mac_sta, true, false)
             .unwrap();
     let (ap_scalar, ap_elem) = ap.build_commit(&mut rng).unwrap();
 
@@ -538,11 +552,11 @@ fn test_sae_groups_20_and_21_complete_h2e_and_hnp() {
         let (scalar_len, element_len) =
             shuli_core::sae_group_lengths(group).unwrap();
         for h2e in [true, false] {
-            let mut supp = SaeAuth::new_with_group(
+            let mut supp = WifiSaeAuth::new_with_group(
                 group, password, ssid, mac_sta, mac_ap, h2e, false, None,
             )
             .unwrap();
-            let mut ap = SaeAuth::new_with_group(
+            let mut ap = WifiSaeAuth::new_with_group(
                 group, password, ssid, mac_ap, mac_sta, h2e, false, None,
             )
             .unwrap();
@@ -574,7 +588,7 @@ fn test_sae_groups_20_and_21_complete_h2e_and_hnp() {
 #[test]
 fn test_sae_rejects_unsupported_groups_and_bad_peer_values() {
     let (mac_sta, mac_ap) = test_macs();
-    let err = SaeAuth::new_with_group(
+    let err = WifiSaeAuth::new_with_group(
         99,
         "12345678",
         "Test-WIFI",
@@ -589,7 +603,7 @@ fn test_sae_rejects_unsupported_groups_and_bad_peer_values() {
     assert!(shuli_core::sae_group_lengths(99).is_none());
 
     let new = || {
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
             .unwrap()
     };
 
@@ -643,7 +657,7 @@ fn test_sae_rejects_unsupported_groups_and_bad_peer_values() {
 fn test_commit_with_token_generates_a_commit_when_none_was_sent() {
     let (mac_sta, mac_ap) = test_macs();
     let mut auth =
-        SaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
+        WifiSaeAuth::new("12345678", "Test-WIFI", mac_sta, mac_ap, true, false)
             .unwrap();
     let token = [0x55u8; 16];
     let auth_data = auth.build_commit_with_token(&token).unwrap();

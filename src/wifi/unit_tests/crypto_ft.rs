@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use shuli_core::{PmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic};
+use shuli_core::{
+    WifiPmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
+};
 
 // Known-answer vectors computed independently from the 802.11-2020
 // §12.8.2 formulas with KDF-Hash-Length (SHA-256).
@@ -79,11 +81,11 @@ fn test_ft_mic_deterministic() {
 
 #[test]
 fn test_ft_pmk_r1_clone() {
-    // PmkR1 is carried across the roam state machine; a clone must keep
+    // WifiPmkR1 is carried across the roam state machine; a clone must keep
     // the derivation reproducible.
     let pmk_r0 = derive_pmk_r0(&XXKEY, SSID, MDID, R0KH_ID, S0KH_ID);
     let pmk_r1 = derive_pmk_r1(&pmk_r0, R1KH_ID, S1KH_ID);
-    let cloned: PmkR1 = pmk_r1.clone();
+    let cloned: WifiPmkR1 = pmk_r1.clone();
     assert_eq!(
         derive_ft_ptk(&cloned, &SNONCE, &ANONCE, R1KH_ID, S1KH_ID),
         EXPECTED_PTK

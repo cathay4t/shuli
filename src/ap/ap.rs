@@ -17,11 +17,11 @@ use shuli_core::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
     EapMd5ServerConfig, EapMschapv2ServerConfig, EapPacket, EapServer,
     EapServerAction, EapServerMethod, EapTlsServerConfig, EapolEapFrame,
-    ErrorKind, MicAlg, OweAuth, PmkR0, PmkR1, SaeAuth, WifiError, aes_key_wrap,
-    derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, find_ie, find_ie_pos,
-    find_owe_dh_element, ft_mic, ie_at, mdie as build_mdie, oci_bytes,
-    parse_eap_credentials, parse_eap_users, parse_ftie, rsne_first_pmkid,
-    sae_group_lengths,
+    ErrorKind, WifiError, WifiMicAlg, WifiOweAuth, WifiPmkR0, WifiPmkR1,
+    WifiSaeAuth, aes_key_wrap, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1,
+    find_ie, find_ie_pos, find_owe_dh_element, ft_mic, ie_at,
+    mdie as build_mdie, oci_bytes, parse_eap_credentials, parse_eap_users,
+    parse_ftie, rsne_first_pmkid, sae_group_lengths,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -168,7 +168,7 @@ fn station_blocks_group_rekey(station: &Station) -> bool {
 }
 
 struct FtSession {
-    pmk_r1: PmkR1,
+    pmk_r1: WifiPmkR1,
     anonce: [u8; 32],
     snonce: [u8; 32],
     r0kh_id: Vec<u8>,
@@ -182,14 +182,14 @@ struct FtPmkR0 {
     ssid: String,
     mdid: [u8; 2],
     r0kh_id: Vec<u8>,
-    pmk: PmkR0,
+    pmk: WifiPmkR0,
 }
 
 #[derive(Default)]
 struct SaeSession {
     challenged: bool,
     token: Vec<u8>,
-    auth: Option<SaeAuth>,
+    auth: Option<WifiSaeAuth>,
     ap_confirm: Vec<u8>,
     pmk: Option<[u8; 32]>,
     pmkid: Option<[u8; 16]>,
@@ -2047,7 +2047,7 @@ impl ApDaemon {
             .clone()
             .or_else(|| security.passphrase.clone())
             .unwrap_or_default();
-        let mut auth = SaeAuth::new_with_group(
+        let mut auth = WifiSaeAuth::new_with_group(
             group,
             &password,
             &self.bss[index].config.ssid,
@@ -2124,7 +2124,7 @@ impl ApDaemon {
                             bss.config.security.mode,
                             pmk,
                             pmkid,
-                            MicAlg::AesCmac,
+                            WifiMicAlg::AesCmac,
                             lifetime,
                             true,
                         ));
@@ -2363,7 +2363,7 @@ impl ApDaemon {
                         SecurityMode::Sae => Some(wpa::PskAuth::from_parts(
                             &self.bss[index].config,
                             cached.pmk,
-                            MicAlg::AesCmac,
+                            WifiMicAlg::AesCmac,
                             0,
                             true,
                             &self.bss[index].group,
@@ -2447,8 +2447,8 @@ impl ApDaemon {
                     },
                 );
                 let (mic_alg, desc) = match mode {
-                    SecurityMode::FtPsk => (MicAlg::AesCmac, 3),
-                    _ => (MicAlg::AesCmac, 0),
+                    SecurityMode::FtPsk => (WifiMicAlg::AesCmac, 3),
+                    _ => (WifiMicAlg::AesCmac, 0),
                 };
                 let mut auth = wpa::PskAuth::from_ft(
                     &self.bss[index].config,
@@ -2496,7 +2496,7 @@ impl ApDaemon {
                 .await?;
                 return Ok(());
             };
-            let mut owe = OweAuth::new();
+            let mut owe = WifiOweAuth::new();
             let ap_element = owe.build_dh_element();
             if let Err(e) = owe.process_sta_dh_element(dh_data) {
                 log::warn!(
@@ -2521,7 +2521,7 @@ impl ApDaemon {
                 psk_auth = Some(wpa::PskAuth::from_parts(
                     &self.bss[index].config,
                     pmk,
-                    MicAlg::HmacSha256,
+                    WifiMicAlg::HmacSha256,
                     0,
                     true,
                     &self.bss[index].group,
@@ -2810,7 +2810,7 @@ impl ApDaemon {
         let Some(mut auth) = wpa::PskAuth::from_ft(
             &self.bss[index].config,
             session.pmk_r1.clone(),
-            MicAlg::AesCmac,
+            WifiMicAlg::AesCmac,
             if self.bss[index].config.security.mode == SecurityMode::FtPsk {
                 3
             } else {
@@ -3372,12 +3372,12 @@ impl ApDaemon {
                 let mode = self.bss[index].config.security.mode;
                 let (mic_alg, desc_version, mfp) = match mode {
                     SecurityMode::Wpa2Eap => (
-                        MicAlg::HmacSha1,
+                        WifiMicAlg::HmacSha1,
                         2,
                         self.bss[index].config.security.pmf
                             != crate::config::Pmf::Disabled,
                     ),
-                    SecurityMode::Wpa3Eap => (MicAlg::AesCmac, 3, true),
+                    SecurityMode::Wpa3Eap => (WifiMicAlg::AesCmac, 3, true),
                     _ => {
                         log::warn!("{}: EAP success on a non-EAP BSS", iface);
                         return Ok(());

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use shuli_core::{
-    FourWayState, pmkid_sha1, pmkid_sha256, rsne_set_ext_key_id, rsne_set_ocvc,
+    WifiFourWayState, pmkid_sha1, pmkid_sha256, rsne_set_ext_key_id,
+    rsne_set_ocvc,
 };
 use wl_nl80211::{Ieee80211Pmkid, Nl80211Pmksa, Nl80211UseMfp};
 
 use super::{
-    FastReconnect, MicAlg, PmksaEntry, WifiIface, WifiState,
+    FastReconnect, PmksaEntry, WifiIface, WifiMicAlg, WifiState,
     request::{associate_request_plan, pmksa_set_attrs, rsne_for_security},
 };
 use crate::{SecurityType, WifiError};
@@ -21,7 +22,7 @@ impl WifiIface {
     /// local config and the AP's OCVC bit). Returns false (and logs)
     /// only when OCV is otherwise usable but the frequency cannot be
     /// mapped to an OCI.
-    pub(crate) fn enable_ocv(&self, fw: &mut FourWayState) -> bool {
+    pub(crate) fn enable_ocv(&self, fw: &mut WifiFourWayState) -> bool {
         if !self.link.network.ocv {
             return true;
         }
@@ -207,7 +208,7 @@ impl WifiIface {
                         else {
                             return;
                         };
-                        (pmk, pmkid, MicAlg::AesCmac)
+                        (pmk, pmkid, WifiMicAlg::AesCmac)
                     }
                     // SAE-EXT-KEY: same SAE PMK/PMKID derivation; the
                     // 4-way MIC is HMAC-SHA256 (AKM-defined).
@@ -220,7 +221,7 @@ impl WifiIface {
                         else {
                             return;
                         };
-                        (pmk, pmkid, MicAlg::HmacSha256)
+                        (pmk, pmkid, WifiMicAlg::HmacSha256)
                     }
                     // WPA2-PSK: PMKID = Truncate-128(HMAC-SHA1(PMK,
                     // "PMK Name" || AA || SPA)), 802.11-2020 §9.4.2.25.3.
@@ -235,7 +236,7 @@ impl WifiIface {
                                 &self.link.bss_info.bssid,
                                 &self.core.nl.mac,
                             ),
-                            MicAlg::HmacSha1,
+                            WifiMicAlg::HmacSha1,
                         )
                     }
                     // PSK-SHA256: PMKID = Truncate-128(HMAC-SHA256(PMK,
@@ -251,7 +252,7 @@ impl WifiIface {
                                 &self.link.bss_info.bssid,
                                 &self.core.nl.mac,
                             ),
-                            MicAlg::AesCmac,
+                            WifiMicAlg::AesCmac,
                         )
                     }
                     _ => return,

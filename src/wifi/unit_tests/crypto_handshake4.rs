@@ -3,9 +3,9 @@
 use aes_kw::{KeyInit, KwAes128};
 use netlink_packet_core::Parseable;
 use shuli_core::{
-    EapolKeyFrameExt, FourWayState, Ieee80211KeyDataKdes, KEK_LEN, MicAlg,
-    PmkR1, aes_cmac, aes_key_unwrap, build_oci_kde, hmac_sha256_mic,
-    parse_oci_kde,
+    EapolKeyFrameExt, Ieee80211KeyDataKdes, KEK_LEN, WifiFourWayState,
+    WifiMicAlg, WifiPmkR1, aes_cmac, aes_key_unwrap, build_oci_kde,
+    hmac_sha256_mic, parse_oci_kde,
 };
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
@@ -34,9 +34,9 @@ fn test_ptk_derivation() {
     let pmk = [0x01u8; 32];
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -63,9 +63,9 @@ fn test_psk_sha256_kdv3_handshake() {
     let pmk = [0x01u8; 32];
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -174,12 +174,12 @@ fn test_gtk_unwrap() {
 fn test_ft_sae_ext_key_uses_hmac_sha256_mic() {
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_ft(
-        PmkR1 {
+    let mut state = WifiFourWayState::new_ft(
+        WifiPmkR1 {
             key: [0x11u8; 32],
             name: [0x22u8; 16],
         },
-        MicAlg::HmacSha256,
+        WifiMicAlg::HmacSha256,
         sta,
         ap,
         vec![],
@@ -239,9 +239,9 @@ fn test_group_rekey() {
     let pmk = [0x11u8; 32];
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -293,9 +293,9 @@ fn test_group_rekey() {
 #[test]
 fn test_group_rekey_returns_management_keys() {
     let pmk = [0x11u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -351,9 +351,9 @@ fn test_update_replay_counter_from_driver() {
     let pmk = [0x11u8; 32];
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -372,12 +372,12 @@ fn test_update_replay_counter_from_driver() {
 fn test_ft_state_with_precomputed_ptk_processes_group_rekey() {
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_ft(
-        PmkR1 {
+    let mut state = WifiFourWayState::new_ft(
+        WifiPmkR1 {
             key: [0x11u8; 32],
             name: [0x22u8; 16],
         },
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -440,7 +440,7 @@ fn build_mgmt_key_kde(
 /// Run Message 1 then a wrapped Message 3 against `state`, returning the
 /// parsed Message 4 and the Message 3 KDEs.
 fn run_msg1_msg3(
-    state: &mut FourWayState,
+    state: &mut WifiFourWayState,
     key_data_plain: &[u8],
 ) -> Result<(Vec<u8>, Ieee80211KeyDataKdes), WifiError> {
     let msg1 = Ieee80211EapolKeyFrame::build(
@@ -499,9 +499,9 @@ fn test_msg3_igtk_kde_and_rsne_check() {
     let igtk = [0x88u8; 16];
     let ipn = [9, 8, 7, 6, 5, 4];
 
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         ap_rsne.clone(),
@@ -534,9 +534,9 @@ fn test_msg3_igtk_kde_and_rsne_check() {
 fn test_msg3_rsne_downgrade_rejected() {
     let pmk = [0x01u8; 32];
     let ap_rsne = vec![0x30, 0x02, 0x01, 0x00];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         ap_rsne.clone(),
@@ -555,9 +555,9 @@ fn test_msg3_rsnxe_downgrade_rejected() {
     let pmk = [0x01u8; 32];
     let ap_rsne = vec![0x30, 0x02, 0x01, 0x00];
     let ap_rsnxe = vec![0xF4, 0x01, 0x20];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         ap_rsne.clone(),
@@ -576,9 +576,9 @@ fn test_msg3_rsnxe_downgrade_rejected() {
 #[test]
 fn test_ptk_rekey_fresh_snonce() {
     let pmk = [0x01u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -612,9 +612,9 @@ fn test_ptk_rekey_fresh_snonce() {
 #[test]
 fn test_unverified_msg1_does_not_replace_live_ptk() {
     let pmk = [0x01u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -650,7 +650,7 @@ fn test_unverified_msg1_does_not_replace_live_ptk() {
 /// Message 3 is accepted only when the AP's OCI matches the BSS
 /// frequency.
 fn build_msg3(
-    state: &FourWayState,
+    state: &WifiFourWayState,
     replay_counter: u64,
     nonce: &[u8; 32],
     corrupt_mic: bool,
@@ -681,9 +681,9 @@ fn build_msg3(
 #[test]
 fn test_duplicate_msg1_reuses_snonce_and_msg2() {
     let pmk = [0x01u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -703,9 +703,9 @@ fn test_duplicate_msg1_reuses_snonce_and_msg2() {
 #[test]
 fn test_bad_msg3_mic_does_not_advance_replay_counter() {
     let pmk = [0x01u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -732,9 +732,9 @@ fn test_bad_msg3_mic_does_not_advance_replay_counter() {
 #[test]
 fn test_unencrypted_key_data_is_rejected() {
     let pmk = [0x01u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -775,9 +775,9 @@ fn test_unencrypted_key_data_is_rejected() {
 #[test]
 fn test_bad_group_rekey_mic_does_not_advance_replay_counter() {
     let pmk = [0x11u8; 32];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         [0x03u8; 6],
         [0x04u8; 6],
         vec![],
@@ -831,9 +831,9 @@ fn test_ocv_oci_in_msg2_and_msg3_verification() {
     let pmk = [0x01u8; 32];
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -896,9 +896,9 @@ fn test_ocv_oci_in_msg2_and_msg3_verification() {
     state.process_message_3(&parsed3).unwrap();
 
     // Message 3 without an OCI KDE: rejected under OCV.
-    let mut state2 = FourWayState::new_with_ap_ies(
+    let mut state2 = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::AesCmac,
+        WifiMicAlg::AesCmac,
         sta,
         ap,
         vec![],
@@ -965,70 +965,66 @@ fn test_extended_key_id_handshake() {
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
 
-    let run =
-        |key_data: Vec<u8>| -> Result<
-            (FourWayState, Ieee80211KeyDataKdes),
-            WifiError,
-        > {
-            let mut state = FourWayState::new_with_ap_ies(
-                &pmk,
-                MicAlg::AesCmac,
-                sta,
-                ap,
-                vec![],
-                vec![],
-                vec![],
-            );
-            state.set_ext_key_id(true);
-            let msg1 = Ieee80211EapolKeyFrame::build(
-                0x0080 | 0x0008,
-                16,
-                1,
-                &[0x55u8; 32],
-                &[0u8; 16],
-                &[0u8; 8],
-                &[0u8; 8],
-                &[0u8; 16],
-                b"",
-            );
-            let parsed1 = Ieee80211EapolKeyFrame::parse(&msg1).unwrap();
-            state
-                .process_message_1(
-                    &parsed1.key_nonce,
-                    parsed1.replay_counter,
-                    parsed1.desc_version(),
-                )
-                .unwrap();
-            let kck = state.kck().unwrap();
-            let kek = state.kek().unwrap();
-            let mut padded = key_data;
-            while padded.len() < 16 || !padded.len().is_multiple_of(8) {
-                padded.push(0);
-            }
-            let wrapped = aes_key_wrap(&kek, &padded).unwrap();
-            let msg3_key_info =
-                0x0008 | 0x0040 | 0x0080 | 0x0100 | 0x0200 | 0x1000;
-            let mut msg3 = Ieee80211EapolKeyFrame::build(
-                msg3_key_info,
-                16,
-                2,
-                &[0x55u8; 32],
-                &[0u8; 16],
-                &[0u8; 8],
-                &[0u8; 8],
-                &[0u8; 16],
-                &wrapped,
-            );
-            let msg3_mic = aes_cmac(
-                &kck,
-                &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&msg3),
+    let run = |key_data: Vec<u8>| -> Result<
+        (WifiFourWayState, Ieee80211KeyDataKdes),
+        WifiError,
+    > {
+        let mut state = WifiFourWayState::new_with_ap_ies(
+            &pmk,
+            WifiMicAlg::AesCmac,
+            sta,
+            ap,
+            vec![],
+            vec![],
+            vec![],
+        );
+        state.set_ext_key_id(true);
+        let msg1 = Ieee80211EapolKeyFrame::build(
+            0x0080 | 0x0008,
+            16,
+            1,
+            &[0x55u8; 32],
+            &[0u8; 16],
+            &[0u8; 8],
+            &[0u8; 8],
+            &[0u8; 16],
+            b"",
+        );
+        let parsed1 = Ieee80211EapolKeyFrame::parse(&msg1).unwrap();
+        state
+            .process_message_1(
+                &parsed1.key_nonce,
+                parsed1.replay_counter,
+                parsed1.desc_version(),
             )
             .unwrap();
-            Ieee80211EapolKeyFrame::set_mic(&mut msg3, &msg3_mic);
-            let parsed3 = Ieee80211EapolKeyFrame::parse(&msg3).unwrap();
-            let (_, kdes) = state.process_message_3(&parsed3)?;
-            Ok((state, kdes))
-        };
+        let kck = state.kck().unwrap();
+        let kek = state.kek().unwrap();
+        let mut padded = key_data;
+        while padded.len() < 16 || !padded.len().is_multiple_of(8) {
+            padded.push(0);
+        }
+        let wrapped = aes_key_wrap(&kek, &padded).unwrap();
+        let msg3_key_info = 0x0008 | 0x0040 | 0x0080 | 0x0100 | 0x0200 | 0x1000;
+        let mut msg3 = Ieee80211EapolKeyFrame::build(
+            msg3_key_info,
+            16,
+            2,
+            &[0x55u8; 32],
+            &[0u8; 16],
+            &[0u8; 8],
+            &[0u8; 8],
+            &[0u8; 16],
+            &wrapped,
+        );
+        let msg3_mic =
+            aes_cmac(&kck, &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&msg3))
+                .unwrap();
+        Ieee80211EapolKeyFrame::set_mic(&mut msg3, &msg3_mic);
+        let parsed3 = Ieee80211EapolKeyFrame::parse(&msg3).unwrap();
+        let (_, kdes) = state.process_message_3(&parsed3)?;
+        Ok((state, kdes))
+    };
 
     // Valid Key ID 1: accepted and recorded.
     let key_data = vec![0xDD, 6, 0x00, 0x0F, 0xAC, 10, 1, 0];
@@ -1055,9 +1051,9 @@ fn test_sae_ext_key_handshake() {
     let pmk = [0x01u8; 32];
     let sta = [0x03u8; 6];
     let ap = [0x04u8; 6];
-    let mut state = FourWayState::new_with_ap_ies(
+    let mut state = WifiFourWayState::new_with_ap_ies(
         &pmk,
-        MicAlg::HmacSha256,
+        WifiMicAlg::HmacSha256,
         sta,
         ap,
         vec![],

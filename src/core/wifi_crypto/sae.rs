@@ -770,7 +770,7 @@ impl SaeGroupState {
 /// Supports NIST P-256 (group 19), P-384 (group 20) and P-521 (group
 /// 21), with hash-to-element and hunting-and-pecking PWE derivation.
 #[derive(Clone, Debug)]
-pub struct SaeAuth {
+pub struct WifiSaeAuth {
     state: SaeGroupState,
     h2e: bool,
     hnp_fallback: bool,
@@ -785,7 +785,7 @@ pub struct SaeAuth {
     akm_selector: Option<[u8; 4]>,
 }
 
-impl SaeAuth {
+impl WifiSaeAuth {
     /// Convenience constructor without a password identifier (group 19).
     #[allow(dead_code)]
     pub fn new(

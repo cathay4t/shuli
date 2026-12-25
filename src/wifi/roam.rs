@@ -19,12 +19,13 @@ use futures_util::StreamExt;
 use netlink_packet_core::{Emitable, Parseable};
 use shuli_core::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
-    FT_PTK_LEN, FourWayState, PmkR0, PmkR1, derive_ft_ptk, derive_pmk_r0,
-    derive_pmk_r1, find_ie, find_ie_pos, ft_psk_ie_cipher, ft_psk_rsne_cipher,
-    ft_sae_ext_key_ie_cipher, ft_sae_ext_key_rsne_cipher, ft_sae_ie_cipher,
-    ft_sae_rsne_cipher, ftie_auth_request, ftie_reassoc_request, ie_at, mdie,
-    parse_ftie, parse_mdie, rsne_first_pmkid, rsne_match_ignore_pmkid,
-    rsne_set_ext_key_id, rsne_set_ocvc, sae_rsnxe, unwrap_ft_key,
+    FT_PTK_LEN, WifiFourWayState, WifiPmkR0, WifiPmkR1, derive_ft_ptk,
+    derive_pmk_r0, derive_pmk_r1, find_ie, find_ie_pos, ft_psk_ie_cipher,
+    ft_psk_rsne_cipher, ft_sae_ext_key_ie_cipher, ft_sae_ext_key_rsne_cipher,
+    ft_sae_ie_cipher, ft_sae_rsne_cipher, ftie_auth_request,
+    ftie_reassoc_request, ie_at, mdie, parse_ftie, parse_mdie,
+    rsne_first_pmkid, rsne_match_ignore_pmkid, rsne_set_ext_key_id,
+    rsne_set_ocvc, sae_rsnxe, unwrap_ft_key,
 };
 use wl_nl80211::{
     Ieee80211ActionFrame, Ieee80211ActionFrameBtmRequest,
@@ -95,10 +96,10 @@ pub(crate) struct FtContext {
     pub mdid: [u8; 2],
     pub ft_capab: u8,
     pub r0kh_id: Vec<u8>,
-    pub pmk_r0: PmkR0,
+    pub pmk_r0: WifiPmkR0,
     /// PMK-R1 shared with the AP of the current association (its R1KH);
     /// kept for the 4-way handshake of the initial FT association.
-    pub pmk_r1: PmkR1,
+    pub pmk_r1: WifiPmkR1,
     /// MDIE + FTIE of the (Re)Association Response, echoed in the
     /// 4-way Message 2 key data for FT AKMs.
     pub assoc_resp_ft_ies: Vec<u8>,
@@ -109,7 +110,7 @@ pub(crate) struct FtContext {
 pub(crate) struct FtRoam {
     pub target: BssInfo,
     pub snonce: [u8; 32],
-    pub pmk_r1: Option<PmkR1>,
+    pub pmk_r1: Option<WifiPmkR1>,
     pub r1kh_id: Option<[u8; 6]>,
     pub ptk: Option<[u8; FT_PTK_LEN]>,
 }
@@ -1117,7 +1118,7 @@ impl WifiIface {
         let (pmkid, mic_alg) = match target.security {
             SecurityType::Wpa2Psk => (
                 shuli_core::pmkid_sha1(&pmk, &target.bssid, &self.core.nl.mac),
-                shuli_core::MicAlg::HmacSha1,
+                shuli_core::WifiMicAlg::HmacSha1,
             ),
             SecurityType::Wpa2PskSha256 => (
                 shuli_core::pmkid_sha256(
@@ -1125,7 +1126,7 @@ impl WifiIface {
                     &target.bssid,
                     &self.core.nl.mac,
                 ),
-                shuli_core::MicAlg::AesCmac,
+                shuli_core::WifiMicAlg::AesCmac,
             ),
             _ => return,
         };
@@ -1369,7 +1370,7 @@ impl WifiIface {
         &mut self,
         target: &BssInfo,
         ptk: &[u8; FT_PTK_LEN],
-        pmk_r1: &PmkR1,
+        pmk_r1: &WifiPmkR1,
         r1kh_id: [u8; 6],
         snonce: &[u8; 32],
         anonce: &[u8; 32],
@@ -1666,10 +1667,10 @@ impl WifiIface {
             rsne_set_ext_key_id(&mut rsne, true);
         }
         let ft_mic_alg = match target.security {
-            SecurityType::FtSaeExtKey => shuli_core::MicAlg::HmacSha256,
-            _ => shuli_core::MicAlg::AesCmac,
+            SecurityType::FtSaeExtKey => shuli_core::WifiMicAlg::HmacSha256,
+            _ => shuli_core::WifiMicAlg::AesCmac,
         };
-        let mut fw = FourWayState::new_ft(
+        let mut fw = WifiFourWayState::new_ft(
             pmk_r1.clone(),
             ft_mic_alg,
             self.core.nl.mac,

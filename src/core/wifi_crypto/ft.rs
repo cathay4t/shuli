@@ -42,14 +42,14 @@ pub const FT_R1KH_ID_LEN: usize = 6;
 
 /// Result of the PMK-R0 derivation: the key and its name (PMKR0Name).
 #[derive(Debug, Clone)]
-pub struct PmkR0 {
+pub struct WifiPmkR0 {
     pub key: [u8; 32],
     pub name: [u8; 16],
 }
 
 /// Result of the PMK-R1 derivation: the key and its name (PMKR1Name).
 #[derive(Debug, Clone)]
-pub struct PmkR1 {
+pub struct WifiPmkR1 {
     pub key: [u8; 32],
     pub name: [u8; 16],
 }
@@ -66,7 +66,7 @@ pub fn derive_pmk_r0(
     mdid: [u8; 2],
     r0kh_id: &[u8],
     s0kh_id: [u8; ETH_ALEN],
-) -> PmkR0 {
+) -> WifiPmkR0 {
     let mut context =
         Vec::with_capacity(1 + ssid.len() + 2 + 1 + r0kh_id.len() + 6);
     context.push(ssid.len() as u8);
@@ -89,17 +89,17 @@ pub fn derive_pmk_r0(
 
     let mut name = [0u8; 16];
     name.copy_from_slice(&hash[..16]);
-    PmkR0 { key, name }
+    WifiPmkR0 { key, name }
 }
 
 /// PMK-R1 = KDF-SHA256(PMK-R0, "FT-R1", R1KH-ID || S1KH-ID); PMKR1Name =
 /// Truncate-128(SHA256("FT-R1N" || PMKR0Name || R1KH-ID || S1KH-ID))
 /// (802.11-2020 §12.8.2.2). `s1kh_id` is the STA MAC address.
 pub fn derive_pmk_r1(
-    pmk_r0: &PmkR0,
+    pmk_r0: &WifiPmkR0,
     r1kh_id: [u8; FT_R1KH_ID_LEN],
     s1kh_id: [u8; ETH_ALEN],
-) -> PmkR1 {
+) -> WifiPmkR1 {
     let mut context = Vec::with_capacity(FT_R1KH_ID_LEN + ETH_ALEN);
     context.extend_from_slice(&r1kh_id);
     context.extend_from_slice(&s1kh_id);
@@ -116,14 +116,14 @@ pub fn derive_pmk_r1(
 
     let mut name = [0u8; 16];
     name.copy_from_slice(&hash[..16]);
-    PmkR1 { key, name }
+    WifiPmkR1 { key, name }
 }
 
 /// PTK = KDF-SHA256(PMK-R1, "FT-PTK", SNonce || ANonce || BSSID ||
 /// STA-ADDR) (802.11-2020 §12.8.2.3), 48 bytes: KCK (16) || KEK (16) ||
 /// TK (16) for CCMP-128 pairwise.
 pub fn derive_ft_ptk(
-    pmk_r1: &PmkR1,
+    pmk_r1: &WifiPmkR1,
     snonce: &[u8; 32],
     anonce: &[u8; 32],
     bssid: [u8; ETH_ALEN],
