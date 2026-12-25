@@ -15,7 +15,9 @@ use tokio::{
 };
 
 use crate::{
-    client::{ChildSaHandle, IpsecEvent, IpsecLease, IpsecState, error_event},
+    client::{
+        IpsecChildSaHandle, IpsecEvent, IpsecLease, IpsecState, error_event,
+    },
     config::{
         ChildProposal, DhGroup, IkeProposal, IpsecAuthConfig, IpsecConfig,
         IpsecIpNet, IpsecTrafficSelector, IpsecTrafficSelectorPair,
@@ -141,7 +143,7 @@ struct IkeRuntime {
 }
 
 struct ChildRuntime {
-    handle: ChildSaHandle,
+    handle: IpsecChildSaHandle,
 }
 
 struct Runner<T: IkeTransportIo> {
@@ -1490,7 +1492,7 @@ impl<T: IkeTransportIo> Runner<T> {
                             spis: vec![u64::from(local_spi)],
                         });
                         self.remove_child(
-                            crate::client::ChildSaRemovalReason::PeerDelete,
+                            crate::client::IpsecChildSaRemovalReason::PeerDelete,
                         )
                         .await;
                     }
@@ -1506,8 +1508,10 @@ impl<T: IkeTransportIo> Runner<T> {
         let encrypted = self.seal(&header, &response)?;
         self.transport.send(&encrypted).await?;
         if deleted_ike {
-            self.remove_child(crate::client::ChildSaRemovalReason::PeerDelete)
-                .await;
+            self.remove_child(
+                crate::client::IpsecChildSaRemovalReason::PeerDelete,
+            )
+            .await;
             self.phase = Phase::Closed;
             self.set_state(IpsecState::Closed).await;
         }
@@ -2231,7 +2235,7 @@ impl<T: IkeTransportIo> Runner<T> {
 
     async fn install_child(
         &mut self,
-        handle: ChildSaHandle,
+        handle: IpsecChildSaHandle,
         suite: ChildProposal,
     ) {
         let lease = self.lease(&handle);
@@ -2277,7 +2281,7 @@ impl<T: IkeTransportIo> Runner<T> {
 
     async fn remove_child(
         &mut self,
-        reason: crate::client::ChildSaRemovalReason,
+        reason: crate::client::IpsecChildSaRemovalReason,
     ) {
         if let Some(ike) = self.ike.as_mut() {
             ike.child = None;
@@ -2289,7 +2293,7 @@ impl<T: IkeTransportIo> Runner<T> {
         });
     }
 
-    fn lease(&self, handle: &ChildSaHandle) -> IpsecLease {
+    fn lease(&self, handle: &IpsecChildSaHandle) -> IpsecLease {
         let (local_inner_addresses, dns) = self
             .ike
             .as_ref()
@@ -2357,7 +2361,7 @@ impl<T: IkeTransportIo> Runner<T> {
             self.retransmit = None;
             if self.phase == Phase::Established {
                 self.remove_child(
-                    crate::client::ChildSaRemovalReason::PeerDead,
+                    crate::client::IpsecChildSaRemovalReason::PeerDead,
                 )
                 .await;
                 self.phase = Phase::Closed;
@@ -2376,8 +2380,10 @@ impl<T: IkeTransportIo> Runner<T> {
             return Ok(());
         }
         if self.dpd_failures >= self.config.dpd.retries {
-            self.remove_child(crate::client::ChildSaRemovalReason::PeerDead)
-                .await;
+            self.remove_child(
+                crate::client::IpsecChildSaRemovalReason::PeerDead,
+            )
+            .await;
             self.phase = Phase::Closed;
             self.set_state(IpsecState::Failed).await;
             return Err(IpsecError::new(
@@ -2848,8 +2854,8 @@ fn narrow(
     Ok(selected)
 }
 
-fn clone_handle(handle: &ChildSaHandle) -> ChildSaHandle {
-    ChildSaHandle {
+fn clone_handle(handle: &IpsecChildSaHandle) -> IpsecChildSaHandle {
+    IpsecChildSaHandle {
         local_spi: handle.local_spi,
         remote_spi: handle.remote_spi,
         encryption: handle.encryption,

@@ -19,11 +19,11 @@ use std::{
 };
 
 use shuli_ipsec::{
-    InstallSpec, InstalledChildSa, IpsecAuthConfig, IpsecChildConfig,
-    IpsecClient, IpsecConfig, IpsecDpdConfig, IpsecEvent, IpsecIdentity,
-    IpsecIkeConfig, IpsecLease, IpsecLocalConfig, IpsecPeerConfig,
-    IpsecRekeyConfig, IpsecRemoteConfig, IpsecSecret, IpsecTopology,
-    IpsecTrafficSelectorPair, XfrmConfig, XfrmInterface, XfrmInterfaceSpec,
+    IpsecAuthConfig, IpsecChildConfig, IpsecClient, IpsecConfig,
+    IpsecDpdConfig, IpsecEvent, IpsecIdentity, IpsecIkeConfig, IpsecLease,
+    IpsecLocalConfig, IpsecPeerConfig, IpsecRekeyConfig, IpsecRemoteConfig,
+    IpsecSecret, IpsecTopology, IpsecTrafficSelectorPair, XfrmConfig,
+    XfrmInstallSpec, XfrmInstalledChildSa, XfrmInterface, XfrmInterfaceSpec,
     XfrmManager,
 };
 
@@ -64,7 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut manager = XfrmManager::new().await?;
     let mut installed: HashMap<
         (String, usize),
-        (InstalledChildSa, XfrmInterface),
+        (XfrmInstalledChildSa, XfrmInterface),
     > = HashMap::new();
 
     loop {
@@ -110,9 +110,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn install(
     manager: &mut XfrmManager,
     config: &IpsecConfig,
-    child: &shuli_ipsec::ChildSaHandle,
+    child: &shuli_ipsec::IpsecChildSaHandle,
     lease: &IpsecLease,
-) -> Result<(InstalledChildSa, XfrmInterface), Box<dyn std::error::Error>> {
+) -> Result<(XfrmInstalledChildSa, XfrmInterface), Box<dyn std::error::Error>> {
     let spec = XfrmInterfaceSpec {
         name: config.xfrm.interface.clone(),
         if_id: Some(lease.if_id),
@@ -128,7 +128,7 @@ async fn install(
     let installed = manager
         .install(
             child,
-            &InstallSpec {
+            &XfrmInstallSpec {
                 interface: Some(interface.clone()),
                 if_id: lease.if_id,
                 reqid: lease.reqid,

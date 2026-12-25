@@ -5,7 +5,7 @@
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    client::ChildSaHandle,
+    client::IpsecChildSaHandle,
     config::{
         EncryptionAlgorithm, IntegrityAlgorithm, IpsecChildMode,
         IpsecTrafficSelector, PrfAlgorithm,
@@ -189,7 +189,7 @@ pub(crate) fn derive_child_keys(
     local_selectors: Vec<IpsecTrafficSelector>,
     remote_selectors: Vec<IpsecTrafficSelector>,
     esn: bool,
-) -> ChildSaHandle {
+) -> IpsecChildSaHandle {
     let mut seed = Vec::new();
     if let Some(shared) = dh_shared {
         seed.extend_from_slice(shared);
@@ -220,7 +220,7 @@ pub(crate) fn derive_child_keys(
         (encryption_r, encryption_i, integrity_r, integrity_i)
     };
 
-    ChildSaHandle {
+    IpsecChildSaHandle {
         local_spi,
         remote_spi,
         encryption,

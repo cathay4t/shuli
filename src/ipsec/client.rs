@@ -37,7 +37,7 @@ pub enum IpsecState {
 /// Reason a Child SA was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ChildSaRemovalReason {
+pub enum IpsecChildSaRemovalReason {
     /// The peer deleted the SA.
     PeerDelete,
     /// The local side deleted the SA (rekey or shutdown).
@@ -87,19 +87,19 @@ pub enum IpsecEvent {
     ChildSaReady {
         connection: String,
         peer_index: usize,
-        child: ChildSaHandle,
+        child: IpsecChildSaHandle,
         lease: IpsecLease,
     },
     ChildSaRefreshed {
         connection: String,
         peer_index: usize,
-        child: ChildSaHandle,
+        child: IpsecChildSaHandle,
         lease: IpsecLease,
     },
     ChildSaRemoved {
         connection: String,
         peer_index: usize,
-        reason: ChildSaRemovalReason,
+        reason: IpsecChildSaRemovalReason,
     },
     Error {
         connection: String,
@@ -113,7 +113,7 @@ pub enum IpsecEvent {
 /// are zeroized on drop.  Consumers pass it to
 /// [`crate::XfrmManager::install`] and never see the raw bytes through the
 /// public API.
-pub struct ChildSaHandle {
+pub struct IpsecChildSaHandle {
     pub(crate) local_spi: u32,
     pub(crate) remote_spi: u32,
     pub(crate) encryption: EncryptionAlgorithm,
@@ -128,7 +128,7 @@ pub struct ChildSaHandle {
     pub(crate) inbound_integrity_key: Option<Zeroizing<Vec<u8>>>,
 }
 
-impl ChildSaHandle {
+impl IpsecChildSaHandle {
     /// Local ESP SPI.
     pub fn local_spi(&self) -> u32 {
         self.local_spi
@@ -155,9 +155,9 @@ impl ChildSaHandle {
     }
 }
 
-impl std::fmt::Debug for ChildSaHandle {
+impl std::fmt::Debug for IpsecChildSaHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChildSaHandle")
+        f.debug_struct("IpsecChildSaHandle")
             .field("local_spi", &self.local_spi)
             .field("remote_spi", &self.remote_spi)
             .field("encryption", &self.encryption)

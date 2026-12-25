@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 
 pub use self::{interface::XfrmInterface, monitor::XfrmEvent};
 use crate::{
-    client::ChildSaHandle,
+    client::IpsecChildSaHandle,
     config::{IpsecChildMode, IpsecTrafficSelector, XfrmConfig},
     error::{IpsecError, IpsecErrorKind},
 };
@@ -59,7 +59,7 @@ impl XfrmInterfaceSpec {
 
 /// Parameters for installing one Child SA.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstallSpec {
+pub struct XfrmInstallSpec {
     /// XFRM interface for route-based tunnels.
     pub interface: Option<XfrmInterface>,
     pub if_id: u32,
@@ -79,7 +79,7 @@ pub struct InstallSpec {
     pub nat_t: bool,
 }
 
-impl InstallSpec {
+impl XfrmInstallSpec {
     fn direction_family(&self) -> XfrmAddressFamily {
         XfrmAddressFamily::from(self.local_address)
     }
@@ -87,7 +87,7 @@ impl InstallSpec {
 
 /// A Child SA installed by this manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledChildSa {
+pub struct XfrmInstalledChildSa {
     pub if_id: u32,
     pub reqid: u32,
     pub local_address: IpAddr,
@@ -257,11 +257,11 @@ impl XfrmManager {
     /// Install one Child SA and its policies.
     pub fn install<'a>(
         &'a mut self,
-        child: &'a ChildSaHandle,
-        spec: &'a InstallSpec,
+        child: &'a IpsecChildSaHandle,
+        spec: &'a XfrmInstallSpec,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<InstalledChildSa, IpsecError>>
+            dyn Future<Output = Result<XfrmInstalledChildSa, IpsecError>>
                 + Send
                 + 'a,
         >,
@@ -314,7 +314,7 @@ impl XfrmManager {
             }
             self.sas.insert(inbound_id.clone(), ());
 
-            let mut installed = InstalledChildSa {
+            let mut installed = XfrmInstalledChildSa {
                 if_id: spec.if_id,
                 reqid: spec.reqid,
                 local_address: spec.local_address,
@@ -341,7 +341,7 @@ impl XfrmManager {
     /// Remove exactly the SAs and policies recorded in `installed`.
     pub async fn remove(
         &mut self,
-        installed: &InstalledChildSa,
+        installed: &XfrmInstalledChildSa,
     ) -> Result<(), IpsecError> {
         let mut first_error = None;
 
@@ -539,9 +539,9 @@ impl XfrmManager {
 
     fn install_policies<'a>(
         &'a mut self,
-        child: &'a ChildSaHandle,
-        spec: &'a InstallSpec,
-        installed: &'a mut InstalledChildSa,
+        child: &'a IpsecChildSaHandle,
+        spec: &'a XfrmInstallSpec,
+        installed: &'a mut XfrmInstalledChildSa,
     ) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
         Box::pin(async move {
             let pairs: Vec<(IpsecTrafficSelector, IpsecTrafficSelector)> =
@@ -623,7 +623,10 @@ impl XfrmManager {
     }
 
     /// Release every policy reference this install attempt acquired.
-    async fn rollback_policies(&mut self, installed: &mut InstalledChildSa) {
+    async fn rollback_policies(
+        &mut self,
+        installed: &mut XfrmInstalledChildSa,
+    ) {
         for record in &installed.local_policies {
             let _ = self.release_policy(record).await;
         }
@@ -640,8 +643,8 @@ impl XfrmManager {
 
     fn state_message(
         &self,
-        child: &ChildSaHandle,
-        spec: &InstallSpec,
+        child: &IpsecChildSaHandle,
+        spec: &XfrmInstallSpec,
         outbound: bool,
     ) -> Result<XfrmStateModifyMessage, IpsecError> {
         state::build(child, spec, outbound)

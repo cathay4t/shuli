@@ -12,15 +12,15 @@ use netlink_packet_xfrm::{
 };
 
 use crate::{
-    client::ChildSaHandle,
+    client::IpsecChildSaHandle,
     config::{EncryptionAlgorithm, IntegrityAlgorithm, IpsecChildMode},
     error::IpsecError,
-    xfrm::InstallSpec,
+    xfrm::XfrmInstallSpec,
 };
 
 pub(crate) fn build(
-    child: &ChildSaHandle,
-    spec: &InstallSpec,
+    child: &IpsecChildSaHandle,
+    spec: &XfrmInstallSpec,
     outbound: bool,
 ) -> Result<XfrmStateModifyMessage, IpsecError> {
     let (src, dst, spi, enc_key, auth_key) = if outbound {
@@ -129,9 +129,9 @@ pub(crate) fn delete<'a>(
 
 fn apply_tunnel_selector(
     selector: &mut XfrmSelector,
-    child: &ChildSaHandle,
+    child: &IpsecChildSaHandle,
     outbound: bool,
-    spec: &InstallSpec,
+    spec: &XfrmInstallSpec,
 ) -> Result<(), IpsecError> {
     let (source, destination) = if outbound {
         (&child.local_selectors, &child.remote_selectors)
@@ -207,7 +207,7 @@ fn common_prefix_len(start: &IpAddr, end: &IpAddr) -> u8 {
 fn encryption_transform(
     algorithm: EncryptionAlgorithm,
     key: &[u8],
-    spec: &InstallSpec,
+    spec: &XfrmInstallSpec,
 ) -> Result<XfrmAttribute, IpsecError> {
     if algorithm.is_aead() {
         XfrmAlgAead::new("rfc4106(gcm(aes))", key, 128)

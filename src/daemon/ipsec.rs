@@ -17,16 +17,16 @@ use std::{
 
 use shuli_core::{ErrorKind, WifiError};
 use shuli_ipsec::{
-    ChildSaHandle, InstallSpec, InstalledChildSa, IpsecChildMode, IpsecClient,
-    IpsecConfig, IpsecEvent, IpsecLease, IpsecTrafficSelector, XfrmInterface,
-    XfrmInterfaceSpec, XfrmManager,
+    IpsecChildMode, IpsecChildSaHandle, IpsecClient, IpsecConfig, IpsecEvent,
+    IpsecLease, IpsecTrafficSelector, XfrmInstallSpec, XfrmInstalledChildSa,
+    XfrmInterface, XfrmInterfaceSpec, XfrmManager,
 };
 use tokio::sync::watch;
 
 use crate::config::DnsConfig;
 
 struct Applied {
-    installed: InstalledChildSa,
+    installed: XfrmInstalledChildSa,
     interface: Option<XfrmInterface>,
     routes: Vec<(IpAddr, u8, u32)>,
 }
@@ -143,7 +143,7 @@ fn apply_dns(dns: &DnsConfig) {
 async fn apply_child(
     manager: &mut XfrmManager,
     config: &IpsecConfig,
-    child: &ChildSaHandle,
+    child: &IpsecChildSaHandle,
     lease: &IpsecLease,
 ) -> Result<Applied, WifiError> {
     let mode = config.child.mode;
@@ -174,7 +174,7 @@ async fn apply_child(
         None => route_source_ip(remote_address)?,
     };
 
-    let install = InstallSpec {
+    let install = XfrmInstallSpec {
         interface: interface.clone(),
         if_id: if interface.is_some() { lease.if_id } else { 0 },
         reqid: lease.reqid,

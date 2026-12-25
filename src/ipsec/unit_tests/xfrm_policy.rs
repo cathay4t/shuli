@@ -5,8 +5,8 @@ use std::{net::Ipv4Addr, time::Duration};
 use super::*;
 use crate::config::{EncryptionAlgorithm, IpsecIpNet};
 
-fn child() -> ChildSaHandle {
-    ChildSaHandle {
+fn child() -> IpsecChildSaHandle {
+    IpsecChildSaHandle {
         local_spi: 1,
         remote_spi: 2,
         encryption: EncryptionAlgorithm::AesGcm16_128,
@@ -22,8 +22,8 @@ fn child() -> ChildSaHandle {
     }
 }
 
-fn spec(mode: IpsecChildMode, if_id: u32) -> InstallSpec {
-    InstallSpec {
+fn spec(mode: IpsecChildMode, if_id: u32) -> XfrmInstallSpec {
+    XfrmInstallSpec {
         interface: None,
         if_id,
         reqid: 7,

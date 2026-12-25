@@ -36,7 +36,7 @@ pub type EapConfig = IpsecEapTlsConfig;
 
 pub use self::{
     client::{
-        ChildSaHandle, ChildSaRemovalReason, IpsecClient, IpsecEvent,
+        IpsecChildSaHandle, IpsecChildSaRemovalReason, IpsecClient, IpsecEvent,
         IpsecLease, IpsecState,
     },
     config::{
@@ -51,7 +51,7 @@ pub use self::{
     error::{IpsecError, IpsecErrorKind},
     identity::IpsecIdentity,
     xfrm::{
-        InstallSpec, InstalledChildSa, XfrmEvent, XfrmInterface,
+        XfrmEvent, XfrmInstallSpec, XfrmInstalledChildSa, XfrmInterface,
         XfrmInterfaceSpec, XfrmManager,
     },
 };

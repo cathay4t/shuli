@@ -4,13 +4,13 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
 use crate::{
-    InstallSpec,
+    XfrmInstallSpec,
     config::{EncryptionAlgorithm, IpsecIpNet, IpsecTrafficSelector},
 };
 
-fn child() -> ChildSaHandle {
+fn child() -> IpsecChildSaHandle {
     let local = IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1));
-    ChildSaHandle {
+    IpsecChildSaHandle {
         local_spi: 0x1122_3344,
         remote_spi: 0x5566_7788,
         encryption: EncryptionAlgorithm::AesGcm16_256,
@@ -31,8 +31,8 @@ fn child() -> ChildSaHandle {
     }
 }
 
-fn spec(mode: IpsecChildMode) -> InstallSpec {
-    InstallSpec {
+fn spec(mode: IpsecChildMode) -> XfrmInstallSpec {
+    XfrmInstallSpec {
         interface: None,
         if_id: 0,
         reqid: 1,

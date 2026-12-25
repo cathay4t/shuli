@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    ChildSaHandle, InstallSpec, XfrmInterface, XfrmManager,
+    IpsecChildSaHandle, XfrmInstallSpec, XfrmInterface, XfrmManager,
     config::{
         EncryptionAlgorithm, IpsecChildMode, IpsecIpNet, IpsecTrafficSelector,
     },
@@ -59,9 +59,9 @@ fn child(
     remote_spi: u32,
     local: Ipv4Addr,
     remote: Ipv4Addr,
-) -> ChildSaHandle {
+) -> IpsecChildSaHandle {
     let key = vec![0x11u8; 32 + 4];
-    ChildSaHandle {
+    IpsecChildSaHandle {
         local_spi,
         remote_spi,
         encryption: EncryptionAlgorithm::AesGcm16_256,
@@ -77,8 +77,8 @@ fn child(
     }
 }
 
-fn install_spec(interface: &XfrmInterface) -> InstallSpec {
-    InstallSpec {
+fn install_spec(interface: &XfrmInterface) -> XfrmInstallSpec {
+    XfrmInstallSpec {
         interface: Some(interface.clone()),
         if_id: interface.if_id,
         reqid: interface.if_id,

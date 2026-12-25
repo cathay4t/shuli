@@ -14,10 +14,10 @@ use netlink_packet_xfrm::{
 };
 
 use crate::{
-    client::ChildSaHandle,
+    client::IpsecChildSaHandle,
     config::{IpsecChildMode, IpsecTrafficSelector},
     error::IpsecError,
-    xfrm::{InstallSpec, PolicyRecord},
+    xfrm::{PolicyRecord, XfrmInstallSpec},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +45,8 @@ pub(crate) fn build(
     direction: Direction,
     source: IpsecTrafficSelector,
     destination: IpsecTrafficSelector,
-    spec: &InstallSpec,
-    _child: &ChildSaHandle,
+    spec: &XfrmInstallSpec,
+    _child: &IpsecChildSaHandle,
 ) -> Result<PolicyRecord, IpsecError> {
     if source.family() != destination.family() {
         return Err(IpsecError::xfrm(

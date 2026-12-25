@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 #[cfg(feature = "xfrm-integration-tests")]
-use crate::ChildSaHandle;
+use crate::IpsecChildSaHandle;
 use crate::{
     IpsecIdentity,
     config::{
@@ -977,7 +977,7 @@ async fn xfrm_install_and_remove_owned_state() {
     let interface = manager.ensure_interface(&spec).await.unwrap();
 
     let key = vec![0x11u8; 32 + 4];
-    let child = ChildSaHandle {
+    let child = IpsecChildSaHandle {
         local_spi: 0x1122_3344,
         remote_spi: 0x5566_7788,
         encryption: crate::config::EncryptionAlgorithm::AesGcm16_256,
@@ -1003,7 +1003,7 @@ async fn xfrm_install_and_remove_owned_state() {
         inbound_key: zeroize::Zeroizing::new(key),
         inbound_integrity_key: None,
     };
-    let install = crate::InstallSpec {
+    let install = crate::XfrmInstallSpec {
         interface: Some(interface.clone()),
         if_id,
         reqid: if_id,
@@ -1307,7 +1307,7 @@ async fn peer_delete_removes_child_sa() {
                 connection: String::new(),
                 state: crate::IpsecState::Closed,
             }))
-            && reason == crate::ChildSaRemovalReason::PeerDelete
+            && reason == crate::IpsecChildSaRemovalReason::PeerDelete
         {
             removed = true;
         }
