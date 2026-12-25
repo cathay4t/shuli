@@ -35,7 +35,7 @@ pub(crate) struct ShuliConfig {
 
 /// SAE PWE derivation mode as configured in the YAML file. Kept as its
 /// own serde type (the `shuli-wifi` library does not depend on serde); maps
-/// onto `shuli_wifi::SaePwe`.
+/// onto `shuli_wifi::WifiSaePwe`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SaePweConfig {
@@ -49,11 +49,11 @@ pub(crate) enum SaePweConfig {
 }
 
 impl SaePweConfig {
-    fn to_lib(self) -> shuli_wifi::SaePwe {
+    fn to_lib(self) -> shuli_wifi::WifiSaePwe {
         match self {
-            SaePweConfig::Auto => shuli_wifi::SaePwe::Auto,
-            SaePweConfig::H2e => shuli_wifi::SaePwe::H2E,
-            SaePweConfig::Hnp => shuli_wifi::SaePwe::HnP,
+            SaePweConfig::Auto => shuli_wifi::WifiSaePwe::Auto,
+            SaePweConfig::H2e => shuli_wifi::WifiSaePwe::H2E,
+            SaePweConfig::Hnp => shuli_wifi::WifiSaePwe::HnP,
         }
     }
 }
@@ -73,7 +73,7 @@ pub(crate) struct WifiEntry {
     /// Optional scan hints. For example, `frequencies-mhz` restricts the
     /// first scan to the channels where this network is expected.
     #[serde(default)]
-    pub hints: shuli_wifi::NetworkConfigHints,
+    pub hints: shuli_wifi::WifiNetworkConfigHints,
     /// Hidden SSID: probe for this network with an SSID-specific probe
     /// request (wpa_supplicant's `scan_ssid=1`). Visible networks
     /// (default) are found by the wildcard probe every scan carries.
@@ -889,7 +889,7 @@ impl ShuliConfig {
     ) -> shuli_wifi::WifiConfig {
         let mut config = shuli_wifi::WifiConfig::new(iface_name);
         for entry in entries {
-            let mut network = shuli_wifi::NetworkConfig::new(&entry.ssid);
+            let mut network = shuli_wifi::WifiNetworkConfig::new(&entry.ssid);
             if let Some(password) = entry.password.as_deref() {
                 network.set_password(password);
             }

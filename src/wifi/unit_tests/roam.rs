@@ -3,7 +3,7 @@
 use wl_nl80211::Nl80211KeyAttr;
 
 use super::*;
-use crate::config::SaePwe;
+use crate::config::WifiSaePwe;
 
 #[test]
 fn connected_wait_is_bounded_by_the_post_connect_deadline() {
@@ -94,13 +94,31 @@ fn signal_poll_interval_switches_at_the_near_edge_boundary() {
 #[test]
 fn ft_reassoc_rsnxe_follows_sae_pwe_mode() {
     let cases = [
-        (SecurityType::FtSae, SaePwe::Auto, false, None, false),
-        (SecurityType::FtSae, SaePwe::Auto, true, None, true),
-        (SecurityType::FtSae, SaePwe::H2E, false, None, true),
-        (SecurityType::FtSae, SaePwe::HnP, true, None, false),
-        (SecurityType::FtSaeExtKey, SaePwe::Auto, true, None, true),
-        (SecurityType::FtSae, SaePwe::Auto, false, Some("corp"), true),
-        (SecurityType::FtPsk, SaePwe::Auto, true, None, false),
+        (
+            WifiSecurityType::FtSae,
+            WifiSaePwe::Auto,
+            false,
+            None,
+            false,
+        ),
+        (WifiSecurityType::FtSae, WifiSaePwe::Auto, true, None, true),
+        (WifiSecurityType::FtSae, WifiSaePwe::H2E, false, None, true),
+        (WifiSecurityType::FtSae, WifiSaePwe::HnP, true, None, false),
+        (
+            WifiSecurityType::FtSaeExtKey,
+            WifiSaePwe::Auto,
+            true,
+            None,
+            true,
+        ),
+        (
+            WifiSecurityType::FtSae,
+            WifiSaePwe::Auto,
+            false,
+            Some("corp"),
+            true,
+        ),
+        (WifiSecurityType::FtPsk, WifiSaePwe::Auto, true, None, false),
     ];
     for (security, sae_pwe, ap_h2e, password_id, expected) in cases {
         assert_eq!(

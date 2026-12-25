@@ -10,7 +10,7 @@ use super::{
     FastReconnect, PmksaEntry, WifiIface, WifiMicAlg, WifiState,
     request::{associate_request_plan, pmksa_set_attrs, rsne_for_security},
 };
-use crate::{SecurityType, WifiError};
+use crate::{WifiError, WifiSecurityType};
 
 impl WifiIface {
     /// enable OCV on the 4-way state with our OCI derived
@@ -130,9 +130,9 @@ impl WifiIface {
         );
         let ie = self.rsne_with_pmkid(Some(entry.pmkid));
         let mfp = match self.link.bss_info.security {
-            SecurityType::Sae
-            | SecurityType::SaeExtKey
-            | SecurityType::FtSaeExtKey => Some(Nl80211UseMfp::Required),
+            WifiSecurityType::Sae
+            | WifiSecurityType::SaeExtKey
+            | WifiSecurityType::FtSaeExtKey => Some(Nl80211UseMfp::Required),
             _ => self
                 .link
                 .bss_info
@@ -199,7 +199,7 @@ impl WifiIface {
                 let (pmk, pmkid, mic_alg) = match self.link.bss_info.security {
                     // SAE: the PMKID is derived by the SAE exchange
                     // itself (L(val, 0, 128)); the AP caches that one.
-                    SecurityType::Sae => {
+                    WifiSecurityType::Sae => {
                         let Some((pmk, pmkid)) = self
                             .auth
                             .method
@@ -212,7 +212,7 @@ impl WifiIface {
                     }
                     // SAE-EXT-KEY: same SAE PMK/PMKID derivation; the
                     // 4-way MIC is HMAC-SHA256 (AKM-defined).
-                    SecurityType::SaeExtKey => {
+                    WifiSecurityType::SaeExtKey => {
                         let Some((pmk, pmkid)) = self
                             .auth
                             .method
@@ -225,7 +225,7 @@ impl WifiIface {
                     }
                     // WPA2-PSK: PMKID = Truncate-128(HMAC-SHA1(PMK,
                     // "PMK Name" || AA || SPA)), 802.11-2020 §9.4.2.25.3.
-                    SecurityType::Wpa2Psk => {
+                    WifiSecurityType::Wpa2Psk => {
                         let Some(pmk) = self.auth.psk_pmk else {
                             return;
                         };
@@ -241,7 +241,7 @@ impl WifiIface {
                     }
                     // PSK-SHA256: PMKID = Truncate-128(HMAC-SHA256(PMK,
                     // "PMK Name" || AA || SPA)).
-                    SecurityType::Wpa2PskSha256 => {
+                    WifiSecurityType::Wpa2PskSha256 => {
                         let Some(pmk) = self.auth.psk_pmk else {
                             return;
                         };

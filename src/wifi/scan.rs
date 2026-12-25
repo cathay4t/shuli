@@ -22,8 +22,8 @@ use wl_nl80211::{
 };
 
 use crate::{
-    DEFAULT_SWITCH_SSID_LOWER_THAN_DBM, ETH_ALEN, ErrorKind, NetworkConfig,
-    ShuliNl80211Connection, WifiError, WifiIface,
+    DEFAULT_SWITCH_SSID_LOWER_THAN_DBM, ETH_ALEN, ErrorKind,
+    ShuliNl80211Connection, WifiError, WifiIface, WifiNetworkConfig,
     client::{
         MlmeMode, WifiEvent, WifiState, request::fullmac_security_rejection,
     },
@@ -115,7 +115,7 @@ async fn retry_scan_request<T: ScanTrigger + ?Sized>(
 )]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum SecurityType {
+pub enum WifiSecurityType {
     /// No RSNE — open / no encryption.
     #[default]
     Open,
@@ -148,24 +148,24 @@ pub enum SecurityType {
     Unsupported,
 }
 
-impl SecurityType {
+impl WifiSecurityType {
     /// Whether this security type supports Fast BSS Transition.
     pub(crate) fn is_ft(&self) -> bool {
         matches!(
             self,
-            SecurityType::FtPsk
-                | SecurityType::FtSae
-                | SecurityType::FtSaeExtKey
+            WifiSecurityType::FtPsk
+                | WifiSecurityType::FtSae
+                | WifiSecurityType::FtSaeExtKey
         )
     }
 
     /// The non-FT counterpart of an FT AKM (used to match a roam
     /// candidate against the network's authentication method).
-    pub(crate) fn base(&self) -> SecurityType {
+    pub(crate) fn base(&self) -> WifiSecurityType {
         match self {
-            SecurityType::FtPsk => SecurityType::Wpa2Psk,
-            SecurityType::FtSae => SecurityType::Sae,
-            SecurityType::FtSaeExtKey => SecurityType::SaeExtKey,
+            WifiSecurityType::FtPsk => WifiSecurityType::Wpa2Psk,
+            WifiSecurityType::FtSae => WifiSecurityType::Sae,
+            WifiSecurityType::FtSaeExtKey => WifiSecurityType::SaeExtKey,
             other => *other,
         }
     }
@@ -174,7 +174,7 @@ impl SecurityType {
 /// Mobility Domain element contents (802.11-2020 §9.4.2.47).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct MdieInfo {
+pub struct WifiMdieInfo {
     pub mdid: [u8; 2],
     pub ft_capab: u8,
 }
@@ -184,14 +184,14 @@ pub struct MdieInfo {
 #[non_exhaustive]
 pub struct WifiScanResult {
     /// Parsed BSS metadata.
-    pub bss: BssInfo,
+    pub bss: WifiBssInfo,
     /// Raw information elements from the scan result.
     pub ies: Vec<u8>,
 }
 
 impl WifiScanResult {
     /// Create one scan result from parsed BSS metadata and raw IEs.
-    pub fn new(bss: BssInfo, ies: impl Into<Vec<u8>>) -> Self {
+    pub fn new(bss: WifiBssInfo, ies: impl Into<Vec<u8>>) -> Self {
         Self {
             bss,
             ies: ies.into(),
@@ -202,13 +202,13 @@ impl WifiScanResult {
 /// The best BSS candidate for the configured SSID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct BssInfo {
+pub struct WifiBssInfo {
     pub bssid: [u8; ETH_ALEN],
     pub freq_mhz: u32,
     /// Signal strength of the BSS in dBm (converted from the kernel's
     /// mBm scan signal).
     pub signal_dbm: i32,
-    pub security: SecurityType,
+    pub security: WifiSecurityType,
     /// The AP's RSNE as a full element (ID + length + body) from the
     /// beacon / probe response; empty on open BSSes. Used to validate
     /// 4-way handshake Message 3 against downgrade attacks.
@@ -221,7 +221,7 @@ pub struct BssInfo {
     /// BIP-CMAC-128.
     pub(crate) group_mgmt_cipher: Ieee80211CipherSuite,
     /// Mobility Domain (present only on FT-capable BSSes).
-    pub mdie: Option<MdieInfo>,
+    pub mdie: Option<WifiMdieInfo>,
     /// Whether the AP hides its SSID in beacons while still answering
     /// directed probe requests with the SSID.
     pub hidden: bool,
@@ -258,13 +258,13 @@ pub struct BssInfo {
     pub channel_width_mhz: u16,
 }
 
-impl Default for BssInfo {
+impl Default for WifiBssInfo {
     fn default() -> Self {
         Self {
             bssid: [0; ETH_ALEN],
             freq_mhz: 0,
             signal_dbm: 0,
-            security: SecurityType::Open,
+            security: WifiSecurityType::Open,
             ap_rsne: Vec::new(),
             ap_rsnxe: Vec::new(),
             group_mgmt_cipher: Ieee80211CipherSuite::BipCmac128,
@@ -288,7 +288,7 @@ impl Default for BssInfo {
     }
 }
 
-impl BssInfo {
+impl WifiBssInfo {
     /// Whether the AP advertises management frame protection (IEEE
     /// 802.11w) in its RSNE capabilities: MFPC (optional) or MFPR
     /// (required). When true, shuli requests MFP at association time -
@@ -356,7 +356,7 @@ fn rsne_mfp_capable(rsne: &[u8]) -> bool {
 
 // Prefer the strongest signal; break ties by frequency (higher band first),
 // then BSSID for a stable total order.
-impl Ord for BssInfo {
+impl Ord for WifiBssInfo {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         (self.signal_dbm, self.freq_mhz, self.bssid).cmp(&(
             other.signal_dbm,
@@ -366,7 +366,7 @@ impl Ord for BssInfo {
     }
 }
 
-impl PartialOrd for BssInfo {
+impl PartialOrd for WifiBssInfo {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
@@ -376,7 +376,7 @@ impl PartialOrd for BssInfo {
 /// (`frequencies_mhz` plus every known-BSS frequency), sorted and
 /// de-duplicated. Zero is dropped because it means "unknown" in
 /// shuli's BSS bookkeeping.
-fn configured_hint_frequencies(networks: &[NetworkConfig]) -> Vec<u32> {
+fn configured_hint_frequencies(networks: &[WifiNetworkConfig]) -> Vec<u32> {
     let mut freqs: Vec<u32> = networks
         .iter()
         .flat_map(|network| {
@@ -405,8 +405,8 @@ fn configured_hint_frequencies(networks: &[NetworkConfig]) -> Vec<u32> {
 /// preferred SSID is found, the strongest BSS among all configured
 /// networks is selected.
 fn best_scan_candidate(
-    candidates: &[(BssInfo, NetworkConfig)],
-) -> Option<(BssInfo, NetworkConfig)> {
+    candidates: &[(WifiBssInfo, WifiNetworkConfig)],
+) -> Option<(WifiBssInfo, WifiNetworkConfig)> {
     best_scan_candidate_filtered(candidates, |_| true)
 }
 
@@ -416,9 +416,9 @@ fn best_scan_candidate(
 /// preferred-SSID logic intact. A network pinned to a BSSID only ever
 /// matches that BSS, whatever the predicate says.
 pub(crate) fn best_scan_candidate_filtered(
-    candidates: &[(BssInfo, NetworkConfig)],
-    include: impl Fn(&BssInfo) -> bool,
-) -> Option<(BssInfo, NetworkConfig)> {
+    candidates: &[(WifiBssInfo, WifiNetworkConfig)],
+    include: impl Fn(&WifiBssInfo) -> bool,
+) -> Option<(WifiBssInfo, WifiNetworkConfig)> {
     candidates
         .iter()
         .filter(|(bss, network)| {
@@ -443,15 +443,15 @@ pub(crate) fn best_scan_candidate_filtered(
 }
 
 /// Best candidate among the BSSes the configured networks already know
-/// (`NetworkConfigHints::known_bss`), applying the same preferred /
+/// (`WifiNetworkConfigHints::known_bss`), applying the same preferred /
 /// strongest-signal ordering as [`best_scan_candidate_filtered`].
 ///
 /// Returns `None` when no scan result matches a known BSS.
 fn best_hinted_candidate_filtered(
-    candidates: &[(BssInfo, NetworkConfig)],
-    include: impl Fn(&BssInfo) -> bool,
-) -> Option<(BssInfo, NetworkConfig)> {
-    let hinted: Vec<(BssInfo, NetworkConfig)> = candidates
+    candidates: &[(WifiBssInfo, WifiNetworkConfig)],
+    include: impl Fn(&WifiBssInfo) -> bool,
+) -> Option<(WifiBssInfo, WifiNetworkConfig)> {
+    let hinted: Vec<(WifiBssInfo, WifiNetworkConfig)> = candidates
         .iter()
         .filter(|(bss, network)| network.hints.knows_bssid(&bss.bssid))
         .cloned()
@@ -469,10 +469,10 @@ fn best_hinted_candidate_filtered(
 /// network has a visible BSS, which the hinted-scan caller treats as a
 /// miss to trigger a full scan.
 fn best_preferred_candidate_filtered(
-    candidates: &[(BssInfo, NetworkConfig)],
-    include: impl Fn(&BssInfo) -> bool,
-) -> Option<(BssInfo, NetworkConfig)> {
-    let preferred: Vec<(BssInfo, NetworkConfig)> = candidates
+    candidates: &[(WifiBssInfo, WifiNetworkConfig)],
+    include: impl Fn(&WifiBssInfo) -> bool,
+) -> Option<(WifiBssInfo, WifiNetworkConfig)> {
+    let preferred: Vec<(WifiBssInfo, WifiNetworkConfig)> = candidates
         .iter()
         .filter(|(_, network)| network.preferred)
         .cloned()
@@ -489,12 +489,12 @@ fn best_preferred_candidate_filtered(
 /// (wpa_supplicant's fast-associate behavior), and a network pinned to a
 /// BSSID never falls over to another BSS of the SSID.
 pub(crate) fn best_retry_candidate(
-    candidates: &[(BssInfo, NetworkConfig)],
+    candidates: &[(WifiBssInfo, WifiNetworkConfig)],
     failed_bssid: [u8; ETH_ALEN],
     ssid: &str,
-    security_base: SecurityType,
+    security_base: WifiSecurityType,
     is_ignored: impl Fn(&[u8; ETH_ALEN]) -> bool,
-) -> Option<(BssInfo, NetworkConfig)> {
+) -> Option<(WifiBssInfo, WifiNetworkConfig)> {
     candidates
         .iter()
         .filter(|(bss, network)| {
@@ -511,7 +511,7 @@ impl WifiIface {
     /// Why `security` cannot be joined on the detected MLME path.
     pub(crate) fn mlme_security_unsupported(
         &self,
-        security: SecurityType,
+        security: WifiSecurityType,
     ) -> Option<&'static str> {
         if self.caps.mlme == MlmeMode::SoftMac {
             return None;
@@ -997,7 +997,7 @@ impl WifiIface {
         // yields no joinable candidate, this turns the generic "SSID not
         // found" into a precise NoSupport error for the API user.
         self.scan.unsupported_security = None;
-        let mut candidates: Vec<(BssInfo, NetworkConfig)> = Vec::new();
+        let mut candidates: Vec<(WifiBssInfo, WifiNetworkConfig)> = Vec::new();
         for bss in &bss_list {
             let Some(ies) = extract_ies(bss) else {
                 continue;
@@ -1034,7 +1034,7 @@ impl WifiIface {
                 extract_rates(ies);
             let wmm_qos = extract_wmm(ies);
             let phy = extract_phy_metadata(ies);
-            if bss_security.security != SecurityType::Unsupported
+            if bss_security.security != WifiSecurityType::Unsupported
                 && !network.accepts_security(bss_security.security)
             {
                 let reason = credential_mismatch_reason(bss_security.security);
@@ -1051,7 +1051,7 @@ impl WifiIface {
             // (WPA1/TKIP, ...) as a connection candidate - classifying
             // it open would make the client associate without
             // encryption.
-            if bss_security.security == SecurityType::Unsupported {
+            if bss_security.security == WifiSecurityType::Unsupported {
                 let reason = bss_security
                     .unsupported_reason
                     .unwrap_or_else(|| "unsupported security mode".to_string());
@@ -1078,7 +1078,7 @@ impl WifiIface {
                 continue;
             }
             candidates.push((
-                BssInfo {
+                WifiBssInfo {
                     bssid,
                     freq_mhz,
                     signal_dbm,
@@ -1166,12 +1166,12 @@ pub(crate) fn negotiate_group_mgmt_cipher(
 
 /// Security facts about a BSS collected from its scan IEs.
 pub(crate) struct BssScanSecurity {
-    pub(crate) security: SecurityType,
+    pub(crate) security: WifiSecurityType,
     pub(crate) ap_rsne: Vec<u8>,
     pub(crate) ap_rsnxe: Vec<u8>,
     pub(crate) group_mgmt_cipher: Ieee80211CipherSuite,
-    pub(crate) mdie: Option<MdieInfo>,
-    /// Why `security` is [`SecurityType::Unsupported`], e.g.
+    pub(crate) mdie: Option<WifiMdieInfo>,
+    /// Why `security` is [`WifiSecurityType::Unsupported`], e.g.
     /// `TKIP WPA2 is deprecated and not supported by shuli`. `None` when
     /// the BSS is joinable or open.
     pub(crate) unsupported_reason: Option<String>,
@@ -1180,20 +1180,20 @@ pub(crate) struct BssScanSecurity {
 /// Human-readable description of a supported security type, used to
 /// name the protocol in an unsupported-security reason (e.g. the
 /// `WPA2` in `TKIP WPA2 is deprecated and not supported by shuli`).
-fn security_name(security: SecurityType) -> &'static str {
+fn security_name(security: WifiSecurityType) -> &'static str {
     match security {
-        SecurityType::Open => "Open",
-        SecurityType::Wpa2Psk | SecurityType::Wpa2PskSha256 => "WPA2",
-        SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256 => {
+        WifiSecurityType::Open => "Open",
+        WifiSecurityType::Wpa2Psk | WifiSecurityType::Wpa2PskSha256 => "WPA2",
+        WifiSecurityType::Wpa2Ent | WifiSecurityType::Wpa2EntSha256 => {
             "WPA2-Enterprise"
         }
-        SecurityType::Owe => "OWE",
-        SecurityType::Sae | SecurityType::SaeExtKey => "WPA3",
-        SecurityType::FtPsk => "WPA2",
-        SecurityType::FtSae | SecurityType::FtSaeExtKey => "WPA3",
+        WifiSecurityType::Owe => "OWE",
+        WifiSecurityType::Sae | WifiSecurityType::SaeExtKey => "WPA3",
+        WifiSecurityType::FtPsk => "WPA2",
+        WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey => "WPA3",
         // The named security types cover every joinable AKM;
         // `Unsupported` has no protocol name.
-        SecurityType::Unsupported => "WPA",
+        WifiSecurityType::Unsupported => "WPA",
     }
 }
 
@@ -1236,7 +1236,7 @@ pub(crate) fn detect_security_with_privacy(
             }
             ELEMENT_ID_MDIE if mdie.is_none() => {
                 mdie = parse_mdie(body)
-                    .map(|(mdid, ft_capab)| MdieInfo { mdid, ft_capab });
+                    .map(|(mdid, ft_capab)| WifiMdieInfo { mdid, ft_capab });
             }
             IE_ID_VENDOR if !wpa_ie => {
                 // Vendor-specific: WPA (OUI 00:50:F2, type 1) marks a
@@ -1253,16 +1253,16 @@ pub(crate) fn detect_security_with_privacy(
         security_from_rsne(&rsne[2..])
     } else if wpa_ie {
         (
-            SecurityType::Unsupported,
+            WifiSecurityType::Unsupported,
             Some("WPA1 is not supported".to_string()),
         )
     } else if privacy {
         (
-            SecurityType::Unsupported,
+            WifiSecurityType::Unsupported,
             Some("WEP/privacy-only networks are not supported".to_string()),
         )
     } else {
-        (SecurityType::Open, None)
+        (WifiSecurityType::Open, None)
     };
     let group_mgmt_cipher = if rsne.len() > 2 {
         negotiate_group_mgmt_cipher(&rsne)
@@ -1284,17 +1284,17 @@ pub(crate) fn detect_security_with_privacy(
 /// personal/OWE AKMs, and finally 802.1X (a network configured with a
 /// passphrase must not pick an enterprise AKM it has no EAP
 /// credentials for).
-fn akm_rank(security: SecurityType) -> u8 {
+fn akm_rank(security: WifiSecurityType) -> u8 {
     match security {
-        SecurityType::FtSae => 5,
-        SecurityType::FtSaeExtKey => 5,
-        SecurityType::FtPsk => 4,
-        SecurityType::Sae => 4,
-        SecurityType::SaeExtKey => 4,
-        SecurityType::Wpa2PskSha256 => 3,
-        SecurityType::Owe | SecurityType::Wpa2Psk => 2,
-        SecurityType::Wpa2EntSha256 | SecurityType::Wpa2Ent => 1,
-        SecurityType::Open | SecurityType::Unsupported => 0,
+        WifiSecurityType::FtSae => 5,
+        WifiSecurityType::FtSaeExtKey => 5,
+        WifiSecurityType::FtPsk => 4,
+        WifiSecurityType::Sae => 4,
+        WifiSecurityType::SaeExtKey => 4,
+        WifiSecurityType::Wpa2PskSha256 => 3,
+        WifiSecurityType::Owe | WifiSecurityType::Wpa2Psk => 2,
+        WifiSecurityType::Wpa2EntSha256 | WifiSecurityType::Wpa2Ent => 1,
+        WifiSecurityType::Open | WifiSecurityType::Unsupported => 0,
     }
 }
 
@@ -1310,28 +1310,32 @@ fn akm_rank(security: SecurityType) -> u8 {
 /// Returns the detected security type plus, when it is `Unsupported`, a
 /// user-facing reason (e.g. `TKIP WPA2 is deprecated and not supported
 /// by shuli`).
-fn security_from_rsne(body: &[u8]) -> (SecurityType, Option<String>) {
+fn security_from_rsne(body: &[u8]) -> (WifiSecurityType, Option<String>) {
     let Ok(rsn) = Ieee80211ElementRsn::parse(body) else {
         return (
-            SecurityType::Unsupported,
+            WifiSecurityType::Unsupported,
             Some("unparsable security information".to_string()),
         );
     };
-    let mut best = SecurityType::Open;
+    let mut best = WifiSecurityType::Open;
     for akm in &rsn.akm_suites {
         let candidate = match akm {
-            Ieee80211AkmSuite::FtSae => SecurityType::FtSae,
+            Ieee80211AkmSuite::FtSae => WifiSecurityType::FtSae,
             Ieee80211AkmSuite::FtSaeGroupDependentHash => {
-                SecurityType::FtSaeExtKey
+                WifiSecurityType::FtSaeExtKey
             }
-            Ieee80211AkmSuite::FtPsk => SecurityType::FtPsk,
-            Ieee80211AkmSuite::Sae => SecurityType::Sae,
-            Ieee80211AkmSuite::SaeGroupDependentHash => SecurityType::SaeExtKey,
-            Ieee80211AkmSuite::Owe => SecurityType::Owe,
-            Ieee80211AkmSuite::Psk => SecurityType::Wpa2Psk,
-            Ieee80211AkmSuite::PskSha256 => SecurityType::Wpa2PskSha256,
-            Ieee80211AkmSuite::Ieee8021x => SecurityType::Wpa2Ent,
-            Ieee80211AkmSuite::Ieee8021xSha256 => SecurityType::Wpa2EntSha256,
+            Ieee80211AkmSuite::FtPsk => WifiSecurityType::FtPsk,
+            Ieee80211AkmSuite::Sae => WifiSecurityType::Sae,
+            Ieee80211AkmSuite::SaeGroupDependentHash => {
+                WifiSecurityType::SaeExtKey
+            }
+            Ieee80211AkmSuite::Owe => WifiSecurityType::Owe,
+            Ieee80211AkmSuite::Psk => WifiSecurityType::Wpa2Psk,
+            Ieee80211AkmSuite::PskSha256 => WifiSecurityType::Wpa2PskSha256,
+            Ieee80211AkmSuite::Ieee8021x => WifiSecurityType::Wpa2Ent,
+            Ieee80211AkmSuite::Ieee8021xSha256 => {
+                WifiSecurityType::Wpa2EntSha256
+            }
             // AKMs shuli cannot join (FT-802.1X, TDLS, WPA3-Enterprise
             // 192-bit, other OUIs and vendor suites) contribute nothing.
             _ => continue,
@@ -1345,7 +1349,7 @@ fn security_from_rsne(body: &[u8]) -> (SecurityType, Option<String>) {
     // protocol in the reason is derived from the AP's AKM suites so the
     // caller can say what exactly is unsupported.
     if rsn.group_cipher == Some(Ieee80211CipherSuite::Tkip) {
-        let reason = if best == SecurityType::Open {
+        let reason = if best == WifiSecurityType::Open {
             // No supported AKM: TKIP itself is the unsupported protocol.
             "TKIP is deprecated and not supported by shuli".to_string()
         } else {
@@ -1354,13 +1358,13 @@ fn security_from_rsne(body: &[u8]) -> (SecurityType, Option<String>) {
                 security_name(best)
             )
         };
-        return (SecurityType::Unsupported, Some(reason));
+        return (WifiSecurityType::Unsupported, Some(reason));
     }
     // No supported AKM suite among the advertised ones: an encrypted
     // AP shuli cannot join.
-    if best == SecurityType::Open {
+    if best == WifiSecurityType::Open {
         (
-            SecurityType::Unsupported,
+            WifiSecurityType::Unsupported,
             Some("unsupported security mode".to_string()),
         )
     } else {
@@ -1368,11 +1372,11 @@ fn security_from_rsne(body: &[u8]) -> (SecurityType, Option<String>) {
     }
 }
 
-fn credential_mismatch_reason(security: SecurityType) -> String {
+fn credential_mismatch_reason(security: WifiSecurityType) -> String {
     #[cfg(not(feature = "enterprise"))]
     if matches!(
         security,
-        SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256
+        WifiSecurityType::Wpa2Ent | WifiSecurityType::Wpa2EntSha256
     ) {
         return format!(
             "BSS uses {security:?}, but shuli-wifi was built without the \
@@ -1567,7 +1571,7 @@ fn extract_phy_metadata(ies: &[u8]) -> PhyMetadata {
 }
 
 /// Convert a kernel scan dump (the raw `NL80211_CMD_GET_SCAN` BSS list)
-/// into `(BssInfo, raw IE buffer)` entries, one per BSS.
+/// into `(WifiBssInfo, raw IE buffer)` entries, one per BSS.
 pub(crate) fn scan_results_from_bss_list(
     bss_list: &[Vec<Nl80211BssInfo>],
 ) -> Vec<WifiScanResult> {
@@ -1614,7 +1618,7 @@ pub(crate) fn scan_results_from_bss_list(
         let (supported_rates_100kbps, basic_rates_100kbps) = extract_rates(ies);
         let wmm_qos = extract_wmm(ies);
         let phy = extract_phy_metadata(ies);
-        let info = BssInfo {
+        let info = WifiBssInfo {
             bssid,
             freq_mhz,
             signal_dbm,

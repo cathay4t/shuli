@@ -3,8 +3,10 @@
 #[cfg(feature = "enterprise")]
 use crate::EapConfig;
 use crate::{
-    Ieee80211CipherSuite, SecurityType,
-    config::{KnownBss, NetworkConfig, NetworkConfigHints, WifiConfig},
+    Ieee80211CipherSuite, WifiSecurityType,
+    config::{
+        WifiConfig, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
+    },
 };
 
 #[test]
@@ -36,7 +38,7 @@ fn wifi_config_multiple_networks() {
 
 #[test]
 fn network_config_builder() {
-    let mut network = NetworkConfig::new("Test-WIFI");
+    let mut network = WifiNetworkConfig::new("Test-WIFI");
     network.set_password("12345678");
     assert_eq!(network.ssid, "Test-WIFI");
     assert_eq!(network.password, Some("12345678".to_string()));
@@ -54,7 +56,7 @@ fn roaming_defaults_to_enabled_with_default_threshold() {
 
 #[test]
 fn roaming_can_be_disabled_and_threshold_adjusted() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     network.roaming_threshold = -80;
     assert_eq!(network.roaming_threshold, -80);
     network.roaming = false;
@@ -63,7 +65,7 @@ fn roaming_can_be_disabled_and_threshold_adjusted() {
 
 #[test]
 fn wowlan_is_opt_in_and_can_be_enabled() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(!network.wowlan, "WoWLAN must default to disabled");
     network.set_wowlan(true);
     assert!(network.wowlan);
@@ -73,7 +75,7 @@ fn wowlan_is_opt_in_and_can_be_enabled() {
 
 #[test]
 fn hidden_defaults_to_false_and_can_be_set() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(
         !network.hidden,
         "visible networks are found by the wildcard probe"
@@ -86,7 +88,7 @@ fn hidden_defaults_to_false_and_can_be_set() {
 
 #[test]
 fn preferred_defaults_to_false_and_can_be_set() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(
         !network.preferred,
         "all SSIDs are equal until one is marked preferred"
@@ -99,7 +101,7 @@ fn preferred_defaults_to_false_and_can_be_set() {
 
 #[test]
 fn bssid_pin_defaults_to_none_and_can_be_set() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(network.bssid.is_none(), "the BSSID pin must be opt-in");
 
     let bssid = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
@@ -112,7 +114,7 @@ fn bssid_pin_defaults_to_none_and_can_be_set() {
 
 #[test]
 fn bssid_pin_only_matches_the_pinned_bssid() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     let pinned = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
     let other = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02];
 
@@ -130,7 +132,7 @@ fn bssid_pin_only_matches_the_pinned_bssid() {
 
 #[test]
 fn scan_free_hints_respect_the_bssid_pin() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     network.set_password("secret");
     network.set_hints(complete_hints());
     assert!(network.scan_free_bss_info().is_some());
@@ -148,21 +150,21 @@ fn scan_free_hints_respect_the_bssid_pin() {
 
 #[test]
 fn network_hints_default_to_empty_and_can_be_set() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(
         network.hints.frequencies_mhz.is_empty(),
         "frequency hints must be opt-in"
     );
 
     network.set_hints(
-        NetworkConfigHints::new().with_frequencies_mhz(vec![5180, 5765]),
+        WifiNetworkConfigHints::new().with_frequencies_mhz(vec![5180, 5765]),
     );
     assert_eq!(network.hints.frequencies_mhz, vec![5180, 5765]);
 }
 
 #[test]
 fn known_bss_hints_are_opt_in_and_do_not_enable_scan_free() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(network.hints.known_bss.is_empty());
     assert!(
         !network
@@ -172,8 +174,8 @@ fn known_bss_hints_are_opt_in_and_do_not_enable_scan_free() {
 
     let bssid = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
     network.set_hints(
-        NetworkConfigHints::new()
-            .with_known_bss(vec![KnownBss::new(bssid, 2412)]),
+        WifiNetworkConfigHints::new()
+            .with_known_bss(vec![WifiKnownBss::new(bssid, 2412)]),
     );
 
     assert_eq!(network.hints.known_bss.len(), 1);
@@ -189,16 +191,16 @@ fn known_bss_hints_are_opt_in_and_do_not_enable_scan_free() {
     );
 }
 
-fn complete_hints() -> NetworkConfigHints {
-    NetworkConfigHints {
+fn complete_hints() -> WifiNetworkConfigHints {
+    WifiNetworkConfigHints {
         frequencies_mhz: vec![5765],
-        known_bss: vec![KnownBss::new(
+        known_bss: vec![WifiKnownBss::new(
             [0x52, 0xc3, 0xa2, 0x3a, 0x61, 0xe4],
             5765,
         )],
         bssid: Some([0x52, 0xc3, 0xa2, 0x3a, 0x61, 0xe4]),
         frequency_mhz: Some(5765),
-        security: Some(SecurityType::Wpa2Psk),
+        security: Some(WifiSecurityType::Wpa2Psk),
         ap_rsne: Some(vec![0x30, 0x02, 0x01, 0x00]),
         ap_rsnxe: Some(Vec::new()),
         group_mgmt_cipher: Some(Ieee80211CipherSuite::BipCmac128),
@@ -216,10 +218,10 @@ fn scan_free_hints_require_complete_bss_info() {
         "complete hints must enable scan-free"
     );
 
-    let bss = hints.bss_info().expect("complete hints build BssInfo");
+    let bss = hints.bss_info().expect("complete hints build WifiBssInfo");
     assert_eq!(bss.bssid, [0x52, 0xc3, 0xa2, 0x3a, 0x61, 0xe4]);
     assert_eq!(bss.freq_mhz, 5765);
-    assert_eq!(bss.security, SecurityType::Wpa2Psk);
+    assert_eq!(bss.security, WifiSecurityType::Wpa2Psk);
     assert_eq!(bss.ap_rsne, vec![0x30, 0x02, 0x01, 0x00]);
     assert!(bss.btm_support);
     assert!(!bss.rm_neighbor_report);
@@ -230,7 +232,7 @@ fn scan_free_hints_require_complete_bss_info() {
 
     // An unsupported security guess must never be used directly.
     hints.ap_rsnxe = Some(Vec::new());
-    hints.security = Some(SecurityType::Unsupported);
+    hints.security = Some(WifiSecurityType::Unsupported);
     assert!(hints.bss_info().is_none());
 }
 
@@ -238,7 +240,7 @@ fn scan_free_hints_require_complete_bss_info() {
 fn network_hints_serde_roundtrip() {
     let hints = complete_hints();
     let json = serde_json::to_string(&hints).expect("serialize hints");
-    let decoded: NetworkConfigHints =
+    let decoded: WifiNetworkConfigHints =
         serde_json::from_str(&json).expect("deserialize hints");
     assert_eq!(decoded, hints);
     assert!(
@@ -249,19 +251,19 @@ fn network_hints_serde_roundtrip() {
 
 #[test]
 fn security_type_serde_uses_stable_names() {
-    let json = serde_json::to_string(&SecurityType::Wpa2PskSha256)
+    let json = serde_json::to_string(&WifiSecurityType::Wpa2PskSha256)
         .expect("serialize security type");
     assert_eq!(json, "\"wpa2-psk-sha256\"");
 
-    let decoded: SecurityType =
+    let decoded: WifiSecurityType =
         serde_json::from_str("\"wpa2-psk-sha256\"").expect("parse security");
-    assert_eq!(decoded, SecurityType::Wpa2PskSha256);
+    assert_eq!(decoded, WifiSecurityType::Wpa2PskSha256);
 }
 
 #[test]
 #[cfg(feature = "enterprise")]
 fn eap_config_defaults_to_none_and_can_be_set() {
-    let mut network = NetworkConfig::new("Enterprise-WIFI");
+    let mut network = WifiNetworkConfig::new("Enterprise-WIFI");
     assert!(network.eap.is_none(), "EAP credentials must be opt-in");
     let mut eap = EapConfig::default();
     eap.identity = "user@example.org".to_string();
@@ -280,7 +282,7 @@ fn eap_config_defaults_to_none_and_can_be_set() {
 
 #[test]
 fn sae_password_id_defaults_to_none_and_can_be_set() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(
         network.sae_password_id.is_none(),
         "SAE password identifier must be opt-in"
@@ -293,7 +295,7 @@ fn sae_password_id_defaults_to_none_and_can_be_set() {
 
 #[test]
 fn ocv_defaults_to_disabled_and_can_be_enabled() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(!network.ocv, "OCV must be opt-in");
     network.set_ocv(true);
     assert!(network.ocv);
@@ -303,7 +305,7 @@ fn ocv_defaults_to_disabled_and_can_be_enabled() {
 
 #[test]
 fn ext_key_id_defaults_to_disabled_and_can_be_enabled() {
-    let mut network = NetworkConfig::new("Home-WIFI");
+    let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(!network.ext_key_id, "Extended Key ID must be opt-in");
     network.set_ext_key_id(true);
     assert!(network.ext_key_id);
@@ -313,57 +315,57 @@ fn ext_key_id_defaults_to_disabled_and_can_be_enabled() {
 
 #[test]
 fn network_accepts_only_matching_security() {
-    use crate::scan::SecurityType;
+    use crate::scan::WifiSecurityType;
 
-    let psk = NetworkConfig::new("PSK").set_password("secret").clone();
+    let psk = WifiNetworkConfig::new("PSK").set_password("secret").clone();
     for security in [
-        SecurityType::Wpa2Psk,
-        SecurityType::Wpa2PskSha256,
-        SecurityType::Sae,
-        SecurityType::SaeExtKey,
-        SecurityType::FtPsk,
-        SecurityType::FtSae,
-        SecurityType::FtSaeExtKey,
+        WifiSecurityType::Wpa2Psk,
+        WifiSecurityType::Wpa2PskSha256,
+        WifiSecurityType::Sae,
+        WifiSecurityType::SaeExtKey,
+        WifiSecurityType::FtPsk,
+        WifiSecurityType::FtSae,
+        WifiSecurityType::FtSaeExtKey,
     ] {
         assert!(psk.accepts_security(security), "{security:?}");
     }
     for security in [
-        SecurityType::Open,
-        SecurityType::Owe,
-        SecurityType::Wpa2Ent,
-        SecurityType::Wpa2EntSha256,
-        SecurityType::Unsupported,
+        WifiSecurityType::Open,
+        WifiSecurityType::Owe,
+        WifiSecurityType::Wpa2Ent,
+        WifiSecurityType::Wpa2EntSha256,
+        WifiSecurityType::Unsupported,
     ] {
         assert!(!psk.accepts_security(security), "{security:?}");
     }
 
     #[cfg(feature = "enterprise")]
     {
-        let mut ent = NetworkConfig::new("ENT");
+        let mut ent = WifiNetworkConfig::new("ENT");
         ent.set_eap(crate::EapConfig::default());
-        assert!(ent.accepts_security(SecurityType::Wpa2Ent));
-        assert!(ent.accepts_security(SecurityType::Wpa2EntSha256));
-        assert!(!ent.accepts_security(SecurityType::Wpa2Psk));
-        assert!(!ent.accepts_security(SecurityType::Open));
+        assert!(ent.accepts_security(WifiSecurityType::Wpa2Ent));
+        assert!(ent.accepts_security(WifiSecurityType::Wpa2EntSha256));
+        assert!(!ent.accepts_security(WifiSecurityType::Wpa2Psk));
+        assert!(!ent.accepts_security(WifiSecurityType::Open));
     }
 
     #[cfg(not(feature = "enterprise"))]
     {
-        let ent = NetworkConfig::new("ENT");
-        assert!(!ent.accepts_security(SecurityType::Wpa2Ent));
-        assert!(!ent.accepts_security(SecurityType::Wpa2EntSha256));
+        let ent = WifiNetworkConfig::new("ENT");
+        assert!(!ent.accepts_security(WifiSecurityType::Wpa2Ent));
+        assert!(!ent.accepts_security(WifiSecurityType::Wpa2EntSha256));
     }
 
-    let open = NetworkConfig::new("OPEN");
-    assert!(open.accepts_security(SecurityType::Open));
-    assert!(open.accepts_security(SecurityType::Owe));
-    assert!(!open.accepts_security(SecurityType::Wpa2Psk));
-    assert!(!open.accepts_security(SecurityType::Wpa2Ent));
+    let open = WifiNetworkConfig::new("OPEN");
+    assert!(open.accepts_security(WifiSecurityType::Open));
+    assert!(open.accepts_security(WifiSecurityType::Owe));
+    assert!(!open.accepts_security(WifiSecurityType::Wpa2Psk));
+    assert!(!open.accepts_security(WifiSecurityType::Wpa2Ent));
 }
 
 #[test]
 fn sae_group_defaults_to_p256_and_can_be_changed() {
-    let mut network = NetworkConfig::new("SAE");
+    let mut network = WifiNetworkConfig::new("SAE");
     assert_eq!(network.sae_group, 19);
     network.set_sae_group(20);
     assert_eq!(network.sae_group, 20);

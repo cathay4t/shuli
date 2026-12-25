@@ -57,8 +57,8 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ErrorKind, KnownBss, LinkStatus, SecurityType, WifiClient as WifiManager,
-    WifiConfig, WifiInterface,
+    ErrorKind, WifiClient as WifiManager, WifiConfig, WifiInterface,
+    WifiKnownBss, WifiLinkStatus, WifiSecurityType,
     client::{
         ASSOC_COMEBACK_FALLBACK_MS, ControlPortMode, CqmState, FastReconnect,
         MlmeMode, RETRY_BACKOFF_INIT_SEC, WifiDriver as WifiClient, WifiEvent,
@@ -1198,12 +1198,12 @@ async fn run_until_connected(
 async fn wait_manager_connected(
     iface: &WifiInterface,
     timeout: std::time::Duration,
-) -> Arc<crate::InterfaceState> {
+) -> Arc<crate::WifiInterfaceState> {
     let mut state = iface.state();
     tokio::time::timeout(timeout, async {
         loop {
             let current = state.borrow_and_update().clone();
-            if current.link == LinkStatus::Connected {
+            if current.link == WifiLinkStatus::Connected {
                 return current;
             }
             state.changed().await.expect("manager state channel closed");
@@ -1989,7 +1989,7 @@ async fn wifi_client_ap_base_compatibility() {
     let _env = WifiTestEnv::setup_ap(base_compat_ap_config());
 
     let mut config = WifiConfig::new(TEST_NIC);
-    let mut network = crate::NetworkConfig::new("Test-WIFI-Base-Compat");
+    let mut network = crate::WifiNetworkConfig::new("Test-WIFI-Base-Compat");
     network.hidden = true;
     config.networks.push(network);
     _env.hint_scan_frequencies(&mut config);
@@ -2237,8 +2237,9 @@ async fn wifi_manager_reports_listen_interval_rejection() {
     let manager = WifiManager::start(vec![config]).await.expect("manager");
     let mut subscription = manager.subscribe();
 
-    let published_error = |state: &crate::InterfaceState| {
-        (state.name.as_ref() == TEST_NIC && state.link == LinkStatus::Retrying)
+    let published_error = |state: &crate::WifiInterfaceState| {
+        (state.name.as_ref() == TEST_NIC
+            && state.link == WifiLinkStatus::Retrying)
             .then(|| state.last_error.clone())
             .flatten()
     };
@@ -2599,7 +2600,7 @@ async fn wifi_client_sae_h2e_connect() {
     let _env = WifiTestEnv::setup_ap(sae_h2e_ap_config());
 
     let mut config = _env.client_config("Test-WIFI-SAE-H2E", Some("12345678"));
-    config.networks[0].sae_pwe = crate::SaePwe::H2E;
+    config.networks[0].sae_pwe = crate::WifiSaePwe::H2E;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
@@ -2724,7 +2725,7 @@ async fn wifi_client_sae_hnp_anti_clogging() {
 /// hunting-and-pecking fallback. `sae_pwe=0` makes shuli-apd both
 /// omit SAE H2E support from its RSNXE and accept only HnP commits
 /// (`sae_status_success()` rejects the H2E status 126 with
-/// UNSPECIFIED_FAILURE). With the default `ApSaePwe::Auto` the client
+/// UNSPECIFIED_FAILURE). With the default `WifiSaePwe::Auto` the client
 /// reads that from the scan's RSNXE up front and connects directly
 /// with HnP - no H2E commit is sent, so the reactive
 /// rejection-triggered restart (`sae_hnp_attempted`) never fires for a
@@ -2764,7 +2765,7 @@ async fn wifi_client_sae_hnp_fallback() {
 
     // H2E-only: the same AP must defeat an H2E-only network.
     let mut config = _env.client_config("Test-WIFI", Some("12345678"));
-    config.networks[0].sae_pwe = crate::SaePwe::H2E;
+    config.networks[0].sae_pwe = crate::WifiSaePwe::H2E;
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await;
     assert!(
@@ -3445,7 +3446,7 @@ async fn wifi_manager_shutdown_does_not_publish_stale_connected_state() {
                 match event.expect("subscription lag").as_ref() {
                     crate::WifiSubscriptionEvent::StateChanged { state }
                         if state.id == iface_id
-                            && state.link == LinkStatus::Connected =>
+                            && state.link == WifiLinkStatus::Connected =>
                     {
                         stale_connected = true;
                     }
@@ -3463,7 +3464,7 @@ async fn wifi_manager_shutdown_does_not_publish_stale_connected_state() {
         "shutdown published a stale Connected state after the link was torn \
          down"
     );
-    assert_eq!(iface.current_state().link, LinkStatus::Unavailable);
+    assert_eq!(iface.current_state().link, WifiLinkStatus::Unavailable);
 }
 
 #[rstest]
@@ -3493,8 +3494,8 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
         .await
         .expect("remove second interface");
     assert!(manager.interface(TEST_NIC2).is_none());
-    assert_eq!(second.current_state().link, LinkStatus::Unavailable);
-    assert_eq!(first.current_state().link, LinkStatus::Connected);
+    assert_eq!(second.current_state().link, WifiLinkStatus::Unavailable);
+    assert_eq!(first.current_state().link, WifiLinkStatus::Connected);
 
     let replacement = manager
         .add_interface(config2)
@@ -3503,7 +3504,7 @@ async fn wifi_manager_remove_and_readd_interface_uses_new_identity() {
     assert_ne!(replacement.id(), second_id);
     wait_manager_connected(&replacement, std::time::Duration::from_secs(30))
         .await;
-    assert_eq!(first.current_state().link, LinkStatus::Connected);
+    assert_eq!(first.current_state().link, WifiLinkStatus::Connected);
 
     shutdown_manager(&manager).await;
 }
@@ -3539,7 +3540,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
         loop {
             let current = state.borrow_and_update().clone();
             if current.config_revision == 1
-                && current.link == LinkStatus::Disconnected
+                && current.link == WifiLinkStatus::Disconnected
             {
                 break;
             }
@@ -3613,7 +3614,7 @@ async fn wifi_client_wpa2_psk_sha256_connect() {
             .link
             .bss_info
             .security,
-        crate::SecurityType::Wpa2PskSha256,
+        crate::WifiSecurityType::Wpa2PskSha256,
         "scan must classify the AP as WPA2-PSK-SHA256"
     );
 
@@ -3662,7 +3663,7 @@ async fn wifi_client_wpa2_eap_connect() {
             .link
             .bss_info
             .security,
-        crate::SecurityType::Wpa2Ent,
+        crate::WifiSecurityType::Wpa2Ent,
         "scan must classify the AP as WPA2-Enterprise"
     );
     assert!(
@@ -3719,7 +3720,7 @@ async fn wifi_client_wpa3_eap_connect() {
             .link
             .bss_info
             .security,
-        crate::SecurityType::Wpa2EntSha256,
+        crate::WifiSecurityType::Wpa2EntSha256,
         "scan must classify the AP as 802.1X-SHA256 / WPA3-Enterprise"
     );
 
@@ -3828,7 +3829,7 @@ async fn wifi_client_wpa2_okc_roam() {
 
     let mut config = _env.client_config("Test-WIFI-OKC", Some("12345678"));
     config.networks[0].hints.known_bss =
-        vec![KnownBss::new(OKC_PRIMARY_BSSID, 2412)];
+        vec![WifiKnownBss::new(OKC_PRIMARY_BSSID, 2412)];
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     run_until_connected(&mut client, 20).await.expect("connect");
     let start_bssid =
@@ -4720,7 +4721,7 @@ async fn wifi_client_transient_assoc_reject_keeps_the_pmksa() {
     ));
 
     let iface = client.ifaces.values_mut().next().unwrap();
-    assert_eq!(iface.link.bss_info.security, SecurityType::Sae);
+    assert_eq!(iface.link.bss_info.security, WifiSecurityType::Sae);
     iface.state = WifiState::Authenticating;
     iface.link.assoc_done = false;
     iface.link.pmksa_in_use = Some(PmksaEntry::new(
@@ -4920,7 +4921,7 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
     shutdown_client(&mut client).await;
 }
 
-/// `NetworkConfig::set_bssid` pins the network to one AP: with two
+/// `WifiNetworkConfig::set_bssid` pins the network to one AP: with two
 /// BSSes of the same SSID on air, the client must connect to the pinned
 /// one even though the strongest-signal / BSSID ordering would pick the
 /// other.

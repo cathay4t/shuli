@@ -21,8 +21,8 @@ use super::{
     AuthMethod, ControlPortMode, ErrorKind, FastReconnect, FourWayCompletion,
     Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MlmeMode,
     Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
-    Nl80211RekeyOffload, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, SecurityType,
-    WifiError, WifiEvent, WifiIface, WifiMicAlg, WifiOweAuth, WifiState,
+    Nl80211RekeyOffload, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, WifiError,
+    WifiEvent, WifiIface, WifiMicAlg, WifiOweAuth, WifiSecurityType, WifiState,
     association_result_applies,
     control_port::{
         ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
@@ -295,7 +295,7 @@ fn key_already_installed(e: &WifiError) -> bool {
 /// handling.
 fn pmksa_rejected_by_deauth(
     state: WifiState,
-    security: SecurityType,
+    security: WifiSecurityType,
     pmksa_in_use: bool,
     fourway_started: bool,
     reason: Option<Ieee80211ReasonCode>,
@@ -304,10 +304,10 @@ fn pmksa_rejected_by_deauth(
     state == WifiState::Authenticating
         && matches!(
             security,
-            SecurityType::Sae
-                | SecurityType::SaeExtKey
-                | SecurityType::FtSae
-                | SecurityType::FtSaeExtKey
+            WifiSecurityType::Sae
+                | WifiSecurityType::SaeExtKey
+                | WifiSecurityType::FtSae
+                | WifiSecurityType::FtSaeExtKey
         )
         && pmksa_in_use
         && !fourway_started
@@ -649,12 +649,13 @@ impl WifiIface {
                     }
                 } else if !matches!(
                     self.link.bss_info.security,
-                    SecurityType::Sae | SecurityType::FtSae
+                    WifiSecurityType::Sae | WifiSecurityType::FtSae
                 ) {
                     // Open-system auth (open + OWE): no frame, just
                     // a status.
                     if status == Ieee80211StatusCode::Success {
-                        if self.link.bss_info.security == SecurityType::Owe {
+                        if self.link.bss_info.security == WifiSecurityType::Owe
+                        {
                             // OWE: associate with DH element.
                             let owe_auth = WifiOweAuth::new();
                             let dh_elem = owe_auth.build_dh_element();
@@ -679,7 +680,7 @@ impl WifiIface {
                                 self.state = WifiState::Failed;
                             }
                         } else if self.link.bss_info.security
-                            == SecurityType::Wpa2Psk
+                            == WifiSecurityType::Wpa2Psk
                         {
                             // WPA2-PSK: associate with PSK RSNE. PMF is
                             // negotiated as optional (MFPC in the RSNE);
@@ -708,7 +709,7 @@ impl WifiIface {
                                 self.state = WifiState::Failed;
                             }
                         } else if self.link.bss_info.security
-                            == SecurityType::Wpa2PskSha256
+                            == WifiSecurityType::Wpa2PskSha256
                         {
                             // WPA2-PSK-SHA256 (AKM 6): same association
                             // shape as WPA2-PSK, different RSNE.
@@ -734,7 +735,7 @@ impl WifiIface {
                                 self.state = WifiState::Failed;
                             }
                         } else if self.link.bss_info.security
-                            == SecurityType::Wpa2Ent
+                            == WifiSecurityType::Wpa2Ent
                         {
                             // WPA2-Enterprise (AKM 1): open-system
                             // auth, associate, then run EAP over the
@@ -761,7 +762,7 @@ impl WifiIface {
                                 self.state = WifiState::Failed;
                             }
                         } else if self.link.bss_info.security
-                            == SecurityType::Wpa2EntSha256
+                            == WifiSecurityType::Wpa2EntSha256
                         {
                             log::info!(
                                 "open-system AUTHENTICATE ok - sending \
@@ -783,7 +784,7 @@ impl WifiIface {
                                 self.state = WifiState::Failed;
                             }
                         } else if self.link.bss_info.security
-                            == SecurityType::FtPsk
+                            == WifiSecurityType::FtPsk
                         {
                             // FT-PSK: open-system auth, then associate
                             // with the FT-PSK RSNE and the MDIE.
@@ -1253,13 +1254,13 @@ impl WifiIface {
         // From here on the attempt is committed to this association: a
         // disconnect now means the 4-way handshake can never complete.
         self.link.assoc_done = true;
-        if self.link.bss_info.security == SecurityType::Open {
+        if self.link.bss_info.security == WifiSecurityType::Open {
             log::info!("ASSOCIATED - open network, connection established");
             self.fast_reconnect = None;
             self.scan.scan_retry_interval = RETRY_BACKOFF_INIT_SEC;
             self.state = WifiState::ConnectedWithoutOffloadRekey;
             self.arm_wowlan_if_enabled().await;
-        } else if self.link.bss_info.security == SecurityType::Owe {
+        } else if self.link.bss_info.security == WifiSecurityType::Owe {
             if self.process_owe_assoc_response(ies) {
                 log::info!(
                     "ASSOCIATED - OWE PMK derived, waiting for 4-way handshake"
@@ -1500,9 +1501,9 @@ impl WifiIface {
             && self.link.pmksa_in_use.is_none()
             && matches!(
                 self.link.bss_info.security,
-                SecurityType::Wpa2Psk
-                    | SecurityType::Wpa2PskSha256
-                    | SecurityType::FtPsk
+                WifiSecurityType::Wpa2Psk
+                    | WifiSecurityType::Wpa2PskSha256
+                    | WifiSecurityType::FtPsk
             )
     }
 
@@ -1552,7 +1553,7 @@ impl WifiIface {
     }
 
     /// arm WoWLAN when the connected network opted in
-    /// (`NetworkConfig::wowlan`). WoWLAN is off by default; this keeps
+    /// (`WifiNetworkConfig::wowlan`). WoWLAN is off by default; this keeps
     /// the feature opt-in per network.
     pub(crate) async fn arm_wowlan_if_enabled(&mut self) {
         if self.link.network.wowlan {
@@ -1676,15 +1677,15 @@ impl WifiIface {
                 self.auth.sae_confirm_sent = false;
                 self.auth.sae_confirm_auth_data.clear();
                 let rsne = match self.link.bss_info.security {
-                    SecurityType::FtSae => ft_sae_ie_cipher(
+                    WifiSecurityType::FtSae => ft_sae_ie_cipher(
                         None,
                         self.link.bss_info.group_mgmt_cipher,
                     ),
-                    SecurityType::FtSaeExtKey => ft_sae_ext_key_ie_cipher(
+                    WifiSecurityType::FtSaeExtKey => ft_sae_ext_key_ie_cipher(
                         None,
                         self.link.bss_info.group_mgmt_cipher,
                     ),
-                    SecurityType::SaeExtKey => sae_ext_key_ie_cipher(
+                    WifiSecurityType::SaeExtKey => sae_ext_key_ie_cipher(
                         self.link.bss_info.group_mgmt_cipher,
                     ),
                     _ => sae_ie_cipher(self.link.bss_info.group_mgmt_cipher),
@@ -1695,7 +1696,7 @@ impl WifiIface {
                 // MDIE + FTIE (R0KH-ID / R1KH-ID).
                 if matches!(
                     self.link.bss_info.security,
-                    SecurityType::FtSae | SecurityType::FtSaeExtKey
+                    WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey
                 ) && let Err(e) = self.append_ft_mdie(&mut ies)
                 {
                     log::warn!("FT ASSOCIATE failed: {e}");
@@ -2179,14 +2180,16 @@ impl WifiIface {
                         return;
                     };
                     let mut rsne = match self.link.bss_info.security {
-                        SecurityType::FtSae => ft_sae_ie_cipher(
+                        WifiSecurityType::FtSae => ft_sae_ie_cipher(
                             Some(ft.pmk_r1.name),
                             self.link.bss_info.group_mgmt_cipher,
                         ),
-                        SecurityType::FtSaeExtKey => ft_sae_ext_key_ie_cipher(
-                            Some(ft.pmk_r1.name),
-                            self.link.bss_info.group_mgmt_cipher,
-                        ),
+                        WifiSecurityType::FtSaeExtKey => {
+                            ft_sae_ext_key_ie_cipher(
+                                Some(ft.pmk_r1.name),
+                                self.link.bss_info.group_mgmt_cipher,
+                            )
+                        }
                         _ => ft_psk_ie_cipher(
                             Some(ft.pmk_r1.name),
                             self.link.bss_info.group_mgmt_cipher,
@@ -2202,7 +2205,7 @@ impl WifiIface {
                         rsne_set_ext_key_id(&mut rsne, true);
                     }
                     let ft_mic_alg = match self.link.bss_info.security {
-                        SecurityType::FtSaeExtKey => WifiMicAlg::HmacSha256,
+                        WifiSecurityType::FtSaeExtKey => WifiMicAlg::HmacSha256,
                         _ => WifiMicAlg::AesCmac,
                     };
                     let mut fw = WifiFourWayState::new_ft(
@@ -2243,7 +2246,7 @@ impl WifiIface {
                         (entry.pmk, rsne, entry.mic_alg)
                     } else {
                         match self.link.bss_info.security {
-                            SecurityType::Owe => {
+                            WifiSecurityType::Owe => {
                                 let Some(ref owe_auth) = self.auth.owe else {
                                     log::warn!(
                                         "no OWE state for 4-way handshake"
@@ -2268,7 +2271,7 @@ impl WifiIface {
                                     WifiMicAlg::HmacSha256,
                                 )
                             }
-                            SecurityType::Wpa2Psk => {
+                            WifiSecurityType::Wpa2Psk => {
                                 let Some(pmk) = self.auth.psk_pmk else {
                                     log::warn!(
                                         "no PSK PMK for 4-way handshake"
@@ -2288,7 +2291,7 @@ impl WifiIface {
                                     WifiMicAlg::HmacSha1,
                                 )
                             }
-                            SecurityType::Wpa2PskSha256 => {
+                            WifiSecurityType::Wpa2PskSha256 => {
                                 let Some(pmk) = self.auth.psk_pmk else {
                                     log::warn!(
                                         "no PSK PMK for 4-way handshake"
@@ -2308,7 +2311,7 @@ impl WifiIface {
                                     WifiMicAlg::AesCmac,
                                 )
                             }
-                            SecurityType::Wpa2Ent => {
+                            WifiSecurityType::Wpa2Ent => {
                                 let Some(pmk) = self.auth.eap_pmk else {
                                     log::warn!(
                                         "no EAP PMK for 4-way handshake"
@@ -2328,7 +2331,7 @@ impl WifiIface {
                                     WifiMicAlg::HmacSha1,
                                 )
                             }
-                            SecurityType::Wpa2EntSha256 => {
+                            WifiSecurityType::Wpa2EntSha256 => {
                                 let Some(pmk) = self.auth.eap_pmk else {
                                     log::warn!(
                                         "no EAP PMK for 4-way handshake"
@@ -2348,7 +2351,7 @@ impl WifiIface {
                                     WifiMicAlg::AesCmac,
                                 )
                             }
-                            SecurityType::SaeExtKey => {
+                            WifiSecurityType::SaeExtKey => {
                                 let Some(pmk) = self
                                     .auth
                                     .method
@@ -2486,9 +2489,9 @@ impl WifiIface {
                             self.pmksa_fallback().await;
                         } else if matches!(
                             self.link.bss_info.security,
-                            SecurityType::Wpa2Psk
-                                | SecurityType::Wpa2PskSha256
-                                | SecurityType::FtPsk
+                            WifiSecurityType::Wpa2Psk
+                                | WifiSecurityType::Wpa2PskSha256
+                                | WifiSecurityType::FtPsk
                         ) && e.msg == "MIC mismatch"
                         {
                             // WPA2-PSK/FT-PSK verifies the passphrase
@@ -2772,20 +2775,22 @@ impl WifiIface {
 /// `NL80211_CMD_SET_REKEY_OFFLOAD`. The driver/firmware uses it to select
 /// the correct group-key-handshake MIC algorithm while the host is
 /// suspended.
-fn rekey_akm(security: SecurityType) -> Ieee80211AkmSuite {
+fn rekey_akm(security: WifiSecurityType) -> Ieee80211AkmSuite {
     match security {
-        SecurityType::Wpa2Psk => Ieee80211AkmSuite::Psk,
-        SecurityType::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
-        SecurityType::Wpa2Ent => Ieee80211AkmSuite::Ieee8021x,
-        SecurityType::Wpa2EntSha256 => Ieee80211AkmSuite::Ieee8021xSha256,
-        SecurityType::Owe => Ieee80211AkmSuite::Owe,
-        SecurityType::Sae => Ieee80211AkmSuite::Sae,
-        SecurityType::SaeExtKey => Ieee80211AkmSuite::SaeGroupDependentHash,
-        SecurityType::FtPsk => Ieee80211AkmSuite::FtPsk,
-        SecurityType::FtSae => Ieee80211AkmSuite::FtSae,
-        SecurityType::FtSaeExtKey => Ieee80211AkmSuite::FtSaeGroupDependentHash,
+        WifiSecurityType::Wpa2Psk => Ieee80211AkmSuite::Psk,
+        WifiSecurityType::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
+        WifiSecurityType::Wpa2Ent => Ieee80211AkmSuite::Ieee8021x,
+        WifiSecurityType::Wpa2EntSha256 => Ieee80211AkmSuite::Ieee8021xSha256,
+        WifiSecurityType::Owe => Ieee80211AkmSuite::Owe,
+        WifiSecurityType::Sae => Ieee80211AkmSuite::Sae,
+        WifiSecurityType::SaeExtKey => Ieee80211AkmSuite::SaeGroupDependentHash,
+        WifiSecurityType::FtPsk => Ieee80211AkmSuite::FtPsk,
+        WifiSecurityType::FtSae => Ieee80211AkmSuite::FtSae,
+        WifiSecurityType::FtSaeExtKey => {
+            Ieee80211AkmSuite::FtSaeGroupDependentHash
+        }
         // Never reached: open/unsupported BSSes have no 4-way handshake.
-        SecurityType::Open | SecurityType::Unsupported => {
+        WifiSecurityType::Open | WifiSecurityType::Unsupported => {
             Ieee80211AkmSuite::Sae
         }
     }
@@ -2805,7 +2810,7 @@ fn port_authorized_applies(state: WifiState) -> bool {
 
 fn could_be_psk_mismatch(
     state: WifiState,
-    security: SecurityType,
+    security: WifiSecurityType,
     pmksa_in_use: bool,
     fourway_started: bool,
     from_ap: Option<bool>,
@@ -2816,9 +2821,9 @@ fn could_be_psk_mismatch(
         && fourway_started
         && matches!(
             security,
-            SecurityType::Wpa2Psk
-                | SecurityType::Wpa2PskSha256
-                | SecurityType::FtPsk
+            WifiSecurityType::Wpa2Psk
+                | WifiSecurityType::Wpa2PskSha256
+                | WifiSecurityType::FtPsk
         )
 }
 

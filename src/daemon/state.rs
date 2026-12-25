@@ -2,7 +2,7 @@
 
 //! Pure WiFi state reconciliation.
 //!
-//! The daemon loop converts kernel-backed [`shuli_wifi::InterfaceState`]
+//! The daemon loop converts kernel-backed [`shuli_wifi::WifiInterfaceState`]
 //! snapshots into [`WifiSnapshot`] values and feeds them to
 //! [`WifiReconciler`].  The reconciler only decides which networks need
 //! IP configuration and when a failed apply should be retried; applying
@@ -37,17 +37,17 @@ pub(crate) enum WifiLinkState {
     Unavailable,
 }
 
-impl From<shuli_wifi::LinkStatus> for WifiLinkState {
-    fn from(status: shuli_wifi::LinkStatus) -> Self {
+impl From<shuli_wifi::WifiLinkStatus> for WifiLinkState {
+    fn from(status: shuli_wifi::WifiLinkStatus) -> Self {
         match status {
-            shuli_wifi::LinkStatus::Disconnected => Self::Disconnected,
-            shuli_wifi::LinkStatus::Connecting => Self::Connecting,
-            shuli_wifi::LinkStatus::Connected => Self::Connected,
-            shuli_wifi::LinkStatus::Roaming => Self::Roaming,
-            shuli_wifi::LinkStatus::Disconnecting => Self::Disconnecting,
-            shuli_wifi::LinkStatus::Retrying => Self::Retrying,
-            shuli_wifi::LinkStatus::Unavailable => Self::Unavailable,
-            // `LinkStatus` is non-exhaustive. Treat a future state as
+            shuli_wifi::WifiLinkStatus::Disconnected => Self::Disconnected,
+            shuli_wifi::WifiLinkStatus::Connecting => Self::Connecting,
+            shuli_wifi::WifiLinkStatus::Connected => Self::Connected,
+            shuli_wifi::WifiLinkStatus::Roaming => Self::Roaming,
+            shuli_wifi::WifiLinkStatus::Disconnecting => Self::Disconnecting,
+            shuli_wifi::WifiLinkStatus::Retrying => Self::Retrying,
+            shuli_wifi::WifiLinkStatus::Unavailable => Self::Unavailable,
+            // `WifiLinkStatus` is non-exhaustive. Treat a future state as
             // unavailable rather than assuming that IP configuration is
             // still valid.
             _ => Self::Unavailable,
@@ -55,7 +55,7 @@ impl From<shuli_wifi::LinkStatus> for WifiLinkState {
     }
 }
 
-/// The daemon-owned subset of one `InterfaceState` snapshot.
+/// The daemon-owned subset of one `WifiInterfaceState` snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WifiSnapshot {
     pub id: u64,
@@ -65,8 +65,8 @@ pub(crate) struct WifiSnapshot {
     pub last_error: Option<ErrorKind>,
 }
 
-impl From<&shuli_wifi::InterfaceState> for WifiSnapshot {
-    fn from(state: &shuli_wifi::InterfaceState) -> Self {
+impl From<&shuli_wifi::WifiInterfaceState> for WifiSnapshot {
+    fn from(state: &shuli_wifi::WifiInterfaceState) -> Self {
         Self {
             id: state.id.as_u64(),
             interface: state.name.to_string(),

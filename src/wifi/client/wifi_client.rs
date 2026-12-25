@@ -26,8 +26,8 @@ use super::{Nl80211EventMsg, WifiEventSender};
 use super::{WifiIface, WifiState};
 #[cfg(test)]
 use crate::{
-    BssInfo, ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
-    ShuliNl80211Connection, WifiConfig, WifiError,
+    ETH_ALEN, ErrorKind, ShuliNl80211Connection, WifiBssInfo, WifiConfig,
+    WifiError, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
 };
 
 #[derive(Debug)]
@@ -41,7 +41,7 @@ pub struct WifiIfaceState {
 /// Beacon timing parameters reported by the kernel for the current BSS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct StationBssParameters {
+pub struct WifiStationBssParameters {
     pub beacon_interval: u16,
     pub dtim_period: u8,
 }
@@ -305,7 +305,7 @@ impl WifiDriver {
     }
 
     /// Metadata for the BSS currently selected by `iface_name`.
-    pub fn current_bss_info(&self, iface_name: &str) -> Option<&BssInfo> {
+    pub fn current_bss_info(&self, iface_name: &str) -> Option<&WifiBssInfo> {
         self.ifaces
             .get(iface_name)
             .map(|iface| &iface.link.bss_info)
@@ -316,7 +316,7 @@ impl WifiDriver {
     pub async fn station_bss_parameters(
         &self,
         iface_name: &str,
-    ) -> Result<Option<StationBssParameters>, WifiError> {
+    ) -> Result<Option<WifiStationBssParameters>, WifiError> {
         let iface = self.ifaces.get(iface_name).ok_or_else(|| {
             WifiError::new(
                 ErrorKind::InterfaceNotFound,
@@ -341,7 +341,7 @@ impl WifiDriver {
 
     /// Export hints for the BSS the interface is currently working
     /// toward (or connected to), so the caller can feed them back into
-    /// a future [`NetworkConfig`] to enable the scan-free path.
+    /// a future [`WifiNetworkConfig`] to enable the scan-free path.
     ///
     /// The current BSS is also emitted as the single `known_bss` entry,
     /// so the caller can accumulate a known-BSS list across connections
@@ -349,15 +349,18 @@ impl WifiDriver {
     /// the same SSID.
     ///
     /// Returns `None` when no BSS has been selected yet.
-    pub fn export_hints(&self, iface_name: &str) -> Option<NetworkConfigHints> {
+    pub fn export_hints(
+        &self,
+        iface_name: &str,
+    ) -> Option<WifiNetworkConfigHints> {
         let iface = self.ifaces.get(iface_name)?;
         let bss = &iface.link.bss_info;
         if bss.bssid == [0; ETH_ALEN] || bss.freq_mhz == 0 {
             return None;
         }
-        Some(NetworkConfigHints {
+        Some(WifiNetworkConfigHints {
             frequencies_mhz: vec![bss.freq_mhz],
-            known_bss: vec![KnownBss::new(bss.bssid, bss.freq_mhz)],
+            known_bss: vec![WifiKnownBss::new(bss.bssid, bss.freq_mhz)],
             bssid: Some(bss.bssid),
             frequency_mhz: Some(bss.freq_mhz),
             security: Some(bss.security),
@@ -374,7 +377,7 @@ impl WifiDriver {
     pub async fn update_networks(
         &mut self,
         iface_name: &str,
-        networks: Vec<NetworkConfig>,
+        networks: Vec<WifiNetworkConfig>,
     ) -> Result<(), WifiError> {
         let iface = self.ifaces.get_mut(iface_name).ok_or_else(|| {
             WifiError::new(
@@ -487,7 +490,7 @@ fn event_if_index(msg: &Nl80211EventMsg) -> Option<u32> {
 
 pub(crate) fn station_bss_parameters_from_message(
     message: &Nl80211Message,
-) -> Option<StationBssParameters> {
+) -> Option<WifiStationBssParameters> {
     if message.cmd != Nl80211Command::NewStation {
         return None;
     }
@@ -516,7 +519,7 @@ pub(crate) fn station_bss_parameters_from_message(
     }
     beacon_interval
         .zip(dtim_period)
-        .map(|(beacon_interval, dtim_period)| StationBssParameters {
+        .map(|(beacon_interval, dtim_period)| WifiStationBssParameters {
             beacon_interval,
             dtim_period,
         })

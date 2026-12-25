@@ -21,7 +21,7 @@ use crate::{
             sae_auth_attrs,
         },
     },
-    scan::SecurityType,
+    scan::WifiSecurityType,
 };
 
 /// What the client should do after processing an authentication frame.
@@ -403,7 +403,7 @@ impl WifiIface {
             // EAP-Request/Identity finds it ready.
             if matches!(
                 self.link.bss_info.security,
-                SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256
+                WifiSecurityType::Wpa2Ent | WifiSecurityType::Wpa2EntSha256
             ) {
                 let eap_cfg =
                     self.link.network.eap.clone().ok_or_else(|| {
@@ -427,13 +427,13 @@ impl WifiIface {
         // RSNE at association time.
         if matches!(
             self.link.bss_info.security,
-            SecurityType::Sae
-                | SecurityType::SaeExtKey
-                | SecurityType::Wpa2Psk
-                | SecurityType::Wpa2PskSha256
-                | SecurityType::FtSae
-                | SecurityType::FtSaeExtKey
-                | SecurityType::FtPsk
+            WifiSecurityType::Sae
+                | WifiSecurityType::SaeExtKey
+                | WifiSecurityType::Wpa2Psk
+                | WifiSecurityType::Wpa2PskSha256
+                | WifiSecurityType::FtSae
+                | WifiSecurityType::FtSaeExtKey
+                | WifiSecurityType::FtPsk
         ) && let Some(entry) = self.pmksa_cache.lookup(
             &self.link.network.ssid,
             self.link.bss_info.bssid,
@@ -470,9 +470,9 @@ impl WifiIface {
         if self.link.pmksa_in_use.is_none()
             && matches!(
                 self.link.bss_info.security,
-                SecurityType::Wpa2Psk
-                    | SecurityType::Wpa2PskSha256
-                    | SecurityType::FtPsk
+                WifiSecurityType::Wpa2Psk
+                    | WifiSecurityType::Wpa2PskSha256
+                    | WifiSecurityType::FtPsk
             )
         {
             let password =
@@ -486,7 +486,7 @@ impl WifiIface {
                 Some(shuli_core::pbkdf2_pmk(password, &self.link.network.ssid));
         }
 
-        if self.link.bss_info.security != SecurityType::Open
+        if self.link.bss_info.security != WifiSecurityType::Open
             && self.caps.control_port == ControlPortMode::RawEapol
         {
             // A SoftMAC wiphy without CONTROL_PORT_OVER_NL80211 also
@@ -547,7 +547,7 @@ impl WifiIface {
         );
         let ext_key = matches!(
             self.link.bss_info.security,
-            SecurityType::SaeExtKey | SecurityType::FtSaeExtKey
+            WifiSecurityType::SaeExtKey | WifiSecurityType::FtSaeExtKey
         );
         let mut method = AuthMethod::new_sae_group(
             self.link.network.sae_group,
@@ -567,7 +567,7 @@ impl WifiIface {
             // AKM 24/25 require hash-to-element and an AKM Suite
             // Selector in every commit (802.11-2024 §12.4.5.1).
             method.set_akm_selector(Some(match self.link.bss_info.security {
-                SecurityType::SaeExtKey => [0x00, 0x0f, 0xac, 0x18],
+                WifiSecurityType::SaeExtKey => [0x00, 0x0f, 0xac, 0x18],
                 _ => [0x00, 0x0f, 0xac, 0x19],
             }));
         }

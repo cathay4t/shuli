@@ -3,13 +3,13 @@
 use futures_util::future::{BoxFuture, ready};
 
 use super::{
-    BssInfo, MAX_SCAN_SSIDS, SecurityType, best_hinted_candidate_filtered,
-    best_preferred_candidate_filtered, best_retry_candidate,
-    best_scan_candidate, configured_hint_frequencies, extract_phy_metadata,
-    extract_rates, next_scan_ssids, retry_scan_request,
+    MAX_SCAN_SSIDS, WifiBssInfo, WifiSecurityType,
+    best_hinted_candidate_filtered, best_preferred_candidate_filtered,
+    best_retry_candidate, best_scan_candidate, configured_hint_frequencies,
+    extract_phy_metadata, extract_rates, next_scan_ssids, retry_scan_request,
     scan_trigger_is_retryable,
 };
-use crate::{ErrorKind, KnownBss, NetworkConfig, WifiError};
+use crate::{ErrorKind, WifiError, WifiKnownBss, WifiNetworkConfig};
 
 fn ssids(names: &[&str]) -> Vec<String> {
     names.iter().map(|s| s.to_string()).collect()
@@ -141,16 +141,18 @@ fn caps_at_wpa_supplicant_max() {
 
 #[test]
 fn hint_frequencies_are_union_sorted_deduped_and_drop_zero() {
-    let mut a = NetworkConfig::new("A");
+    let mut a = WifiNetworkConfig::new("A");
     a.hints.frequencies_mhz = vec![5765, 5180, 0, 5765];
-    let mut b = NetworkConfig::new("B");
+    let mut b = WifiNetworkConfig::new("B");
     b.hints.frequencies_mhz = vec![2412];
     // Known-BSS frequencies participate in the union even when no
     // explicit frequency hint is set.
-    let mut c = NetworkConfig::new("C");
-    c.hints.known_bss =
-        vec![KnownBss::new([0x02, 0x00, 0x00, 0x00, 0x00, 0x0c], 5745)];
-    let d = NetworkConfig::new("D");
+    let mut c = WifiNetworkConfig::new("C");
+    c.hints.known_bss = vec![WifiKnownBss::new(
+        [0x02, 0x00, 0x00, 0x00, 0x00, 0x0c],
+        5745,
+    )];
+    let d = WifiNetworkConfig::new("D");
 
     assert_eq!(
         configured_hint_frequencies(&[a, b, c, d]),
@@ -163,11 +165,11 @@ fn candidate(
     signal_dbm: i32,
     bssid_last: u8,
     preferred: bool,
-) -> (BssInfo, NetworkConfig) {
-    let mut network = NetworkConfig::new(ssid);
+) -> (WifiBssInfo, WifiNetworkConfig) {
+    let mut network = WifiNetworkConfig::new(ssid);
     network.preferred = preferred;
     (
-        BssInfo {
+        WifiBssInfo {
             bssid: [0x02, 0x00, 0x00, 0x00, 0x01, bssid_last],
             signal_dbm,
             ..Default::default()
@@ -195,9 +197,9 @@ fn known_candidate(
     signal_dbm: i32,
     bssid_last: u8,
     preferred: bool,
-) -> (BssInfo, NetworkConfig) {
+) -> (WifiBssInfo, WifiNetworkConfig) {
     let (bss, mut network) = candidate(ssid, signal_dbm, bssid_last, preferred);
-    network.hints.known_bss = vec![KnownBss::new(bss.bssid, 2412)];
+    network.hints.known_bss = vec![WifiKnownBss::new(bss.bssid, 2412)];
     (bss, network)
 }
 
@@ -383,7 +385,7 @@ fn pinned_network_selects_only_the_pinned_bss() {
     // Pinned to a BSS missing from the scan: the network
     // contributes no candidate at all, however strong the visible
     // BSS of the same SSID is.
-    let mut missing = NetworkConfig::new("Home-SSID");
+    let mut missing = WifiNetworkConfig::new("Home-SSID");
     missing.set_bssid(Some([0x02, 0x00, 0x00, 0x00, 0x01, 9]));
     let candidates = vec![(strong, missing)];
     assert!(best_scan_candidate(&candidates).is_none());
@@ -402,7 +404,7 @@ fn pinned_network_never_fails_over_to_another_bss() {
             &candidates,
             failed_bssid,
             "Home-SSID",
-            SecurityType::Open,
+            WifiSecurityType::Open,
             |_| false,
         )
         .is_none(),
@@ -422,7 +424,7 @@ fn retry_candidate_skips_failed_bssid() {
         &candidates,
         failed,
         "Same",
-        SecurityType::Open,
+        WifiSecurityType::Open,
         |_| false,
     )
     .expect("alternative selected");
@@ -443,7 +445,7 @@ fn retry_candidate_skips_other_ignored_bsses() {
         &candidates,
         failed,
         "Same",
-        SecurityType::Open,
+        WifiSecurityType::Open,
         |bssid| *bssid == ignored_second,
     )
     .expect("alternative selected");
@@ -458,7 +460,7 @@ fn retry_candidate_requires_same_ssid_and_security() {
         candidate("Same", -55, 3, true),
     ];
     let mut strong_wpa2 = candidate("Same", -45, 4, false);
-    strong_wpa2.0.security = SecurityType::Wpa2Psk;
+    strong_wpa2.0.security = WifiSecurityType::Wpa2Psk;
     candidates.push(strong_wpa2);
 
     let failed = candidates[0].0.bssid;
@@ -466,34 +468,34 @@ fn retry_candidate_requires_same_ssid_and_security() {
         &candidates,
         failed,
         "Same",
-        SecurityType::Open,
+        WifiSecurityType::Open,
         |_| false,
     )
     .expect("open alternative selected");
     assert_eq!(network.ssid, "Same");
     assert_eq!(bss.signal_dbm, -55);
-    assert_eq!(bss.security, SecurityType::Open);
+    assert_eq!(bss.security, WifiSecurityType::Open);
 }
 
 #[test]
 fn retry_candidate_matches_ft_bsses_of_the_same_ess() {
     let mut first = candidate("FT", -40, 1, false);
-    first.0.security = SecurityType::FtPsk;
+    first.0.security = WifiSecurityType::FtPsk;
     let failed = first.0.bssid;
     let mut second = candidate("FT", -55, 2, false);
-    second.0.security = SecurityType::FtPsk;
+    second.0.security = WifiSecurityType::FtPsk;
     let candidates = vec![first, second];
 
     let (bss, _) = best_retry_candidate(
         &candidates,
         failed,
         "FT",
-        SecurityType::FtPsk,
+        WifiSecurityType::FtPsk,
         |_| false,
     )
     .expect("FT alternative selected");
     assert_eq!(bss.signal_dbm, -55);
-    assert_eq!(bss.security, SecurityType::FtPsk);
+    assert_eq!(bss.security, WifiSecurityType::FtPsk);
 }
 
 #[test]
@@ -505,7 +507,7 @@ fn retry_candidate_returns_none_when_all_bsses_tried() {
             &candidates,
             failed,
             "Same",
-            SecurityType::Open,
+            WifiSecurityType::Open,
             |_| false,
         )
         .is_none()

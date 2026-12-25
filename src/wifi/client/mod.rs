@@ -28,11 +28,11 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ErrorKind, NetworkConfig, ShuliNl80211Connection, WifiError,
+    ErrorKind, ShuliNl80211Connection, WifiError, WifiNetworkConfig,
     auth::{AuthAction, AuthMethod},
     config::WifiConfig,
     pmksa::{PmksaCache, PmksaEntry},
-    scan::{SecurityType, best_retry_candidate, format_ssids},
+    scan::{WifiSecurityType, best_retry_candidate, format_ssids},
 };
 
 type Nl80211EventMsg = NetlinkMessage<genetlink::RawGenlMessage>;
@@ -220,9 +220,9 @@ mod wiphy;
 
 pub(crate) use control_port::ControlPort;
 pub use manager::{
-    InterfaceState, LinkInfo, LinkStatus, ScanOperation, WifiClient,
-    WifiEventLag, WifiInterface, WifiInterfaceId, WifiSubscription,
-    WifiSubscriptionEvent,
+    WifiClient, WifiEventLag, WifiInterface, WifiInterfaceId,
+    WifiInterfaceState, WifiLinkInfo, WifiLinkStatus, WifiScanOperation,
+    WifiSubscription, WifiSubscriptionEvent,
 };
 pub(crate) use state::{
     AuthSession, BssidIgnoreList, ControlPortMode, CqmState, FastReconnect,
@@ -232,7 +232,7 @@ pub(crate) use state::{
     failure_retry_delay, network_update_action, next_scan_retry_interval,
     pmksa_stale_ssids, resume_action,
 };
-pub use wifi_client::StationBssParameters;
+pub use wifi_client::WifiStationBssParameters;
 #[cfg(test)]
 pub(crate) use wifi_client::{WifiDriver, WifiIfaceState};
 pub(crate) use wifi_client::{
@@ -256,7 +256,7 @@ pub(crate) use wiphy::{
 #[derive(Debug)]
 pub(crate) enum IfaceControl {
     UpdateNetworks {
-        networks: Vec<NetworkConfig>,
+        networks: Vec<WifiNetworkConfig>,
         revision: u64,
         reply: tokio::sync::oneshot::Sender<Result<(), WifiError>>,
     },

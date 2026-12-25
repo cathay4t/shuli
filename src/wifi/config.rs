@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use shuli_core::EapConfig;
 use wl_nl80211::{ETH_ALEN, Ieee80211CipherSuite};
 
-use crate::scan::{BssInfo, MdieInfo, SecurityType};
+use crate::scan::{WifiBssInfo, WifiMdieInfo, WifiSecurityType};
 
 /// Default roam threshold: matches iwd's `RoamThreshold` (-70 dBm).
 pub const DEFAULT_ROAM_THRESHOLD_DBM: i32 = -70;
@@ -26,7 +26,7 @@ pub const DEFAULT_SWITCH_SSID_LOWER_THAN_DBM: i32 = -80;
 /// a missing/misleading RSNXE cannot strand the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
-pub enum SaePwe {
+pub enum WifiSaePwe {
     /// Hash-to-element only.
     H2E,
     /// Hunting-and-pecking only (RFC 7664), for HnP-only APs.
@@ -37,42 +37,42 @@ pub enum SaePwe {
     Auto,
 }
 
-impl SaePwe {
+impl WifiSaePwe {
     /// Whether the initial commit should use hash-to-element. Explicit
     /// `H2E`/`HnP` override the AP; `Auto` follows `ap_supports_h2e`,
     /// which the caller derives from the selected BSS's RSNXE.
     pub(crate) fn starts_h2e(self, ap_supports_h2e: bool) -> bool {
         match self {
-            SaePwe::H2E => true,
-            SaePwe::HnP => false,
-            SaePwe::Auto => ap_supports_h2e,
+            WifiSaePwe::H2E => true,
+            WifiSaePwe::HnP => false,
+            WifiSaePwe::Auto => ap_supports_h2e,
         }
     }
 
     /// Whether a rejected/timed-out commit may fall back to the other
     /// PWE derivation method.
     pub(crate) fn allows_hnp_fallback(self) -> bool {
-        matches!(self, SaePwe::Auto)
+        matches!(self, WifiSaePwe::Auto)
     }
 }
 
 /// A BSS a network has successfully connected to before.
 ///
-/// Part of [`NetworkConfigHints`]: a non-empty known-BSS list makes the
+/// Part of [`WifiNetworkConfigHints`]: a non-empty known-BSS list makes the
 /// hinted quick scan prefer the strongest visible entry over a
 /// non-hinted BSS of the same SSID. It carries no security/credential
 /// data and does not enable the scan-free path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub struct KnownBss {
+pub struct WifiKnownBss {
     /// BSSID (MAC address) of the BSS.
     pub bssid: [u8; 6],
     /// Frequency (MHz) the BSS was last seen on.
     pub frequency_mhz: u32,
 }
 
-impl KnownBss {
+impl WifiKnownBss {
     /// Create one known-BSS entry.
     pub fn new(bssid: [u8; 6], frequency_mhz: u32) -> Self {
         Self {
@@ -103,14 +103,14 @@ impl KnownBss {
 /// `security`, `ap_rsne`, `ap_rsnxe` and `group_mgmt_cipher`), shuli
 /// skips the scan and authenticates directly. When any of them is
 /// `None`, the scan is restricted to `frequencies_mhz` (plus every
-/// [`KnownBss::frequency_mhz`]) and the normal scan flow is the
+/// [`WifiKnownBss::frequency_mhz`]) and the normal scan flow is the
 /// fallback. A non-empty `known_bss` list additionally makes the
 /// selection prefer the strongest visible BSS the client already knows
 /// over a non-hinted BSS of the same SSID.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 #[non_exhaustive]
-pub struct NetworkConfigHints {
+pub struct WifiNetworkConfigHints {
     /// Frequencies (MHz) where the API user expects this network's APs.
     /// The first host scan is restricted to these channels; if no
     /// configured SSID is found, shuli falls back to a full scan.
@@ -120,7 +120,7 @@ pub struct NetworkConfigHints {
     /// restricts the first scan to the known frequencies and connects
     /// to the strongest visible BSS from this list. Does not enable the
     /// scan-free path.
-    pub known_bss: Vec<KnownBss>,
+    pub known_bss: Vec<WifiKnownBss>,
     /// BSSID of the AP this hint refers to. Required for the scan-free
     /// path.
     pub bssid: Option<[u8; 6]>,
@@ -128,7 +128,7 @@ pub struct NetworkConfigHints {
     pub frequency_mhz: Option<u32>,
     /// Security mode detected on the AP. Required for the scan-free
     /// path.
-    pub security: Option<SecurityType>,
+    pub security: Option<WifiSecurityType>,
     /// The AP's RSNE as a full element (ID 48 + length + body), empty
     /// for open networks. Required for the scan-free path.
     pub ap_rsne: Option<Vec<u8>>,
@@ -154,7 +154,7 @@ pub struct NetworkConfigHints {
     pub rm_neighbor_report: Option<bool>,
 }
 
-impl NetworkConfigHints {
+impl WifiNetworkConfigHints {
     /// Create an empty hint set.
     pub fn new() -> Self {
         Self::default()
@@ -178,7 +178,7 @@ impl NetworkConfigHints {
     /// Replace the detected security type.
     pub fn with_security(
         mut self,
-        security: impl Into<Option<SecurityType>>,
+        security: impl Into<Option<WifiSecurityType>>,
     ) -> Self {
         self.security = security.into();
         self
@@ -239,7 +239,7 @@ impl NetworkConfigHints {
     }
 
     /// Replace the known-BSS hint list.
-    pub fn with_known_bss(mut self, known_bss: Vec<KnownBss>) -> Self {
+    pub fn with_known_bss(mut self, known_bss: Vec<WifiKnownBss>) -> Self {
         self.known_bss = known_bss;
         self
     }
@@ -254,7 +254,7 @@ impl NetworkConfigHints {
     /// Returns `None` when any scan-free property is missing or the
     /// security type is unsupported; the caller should then fall back
     /// to a normal scan.
-    pub(crate) fn bss_info(&self) -> Option<BssInfo> {
+    pub(crate) fn bss_info(&self) -> Option<WifiBssInfo> {
         let bssid = self.bssid?;
         if bssid == [0; 6] {
             return None;
@@ -264,10 +264,10 @@ impl NetworkConfigHints {
             return None;
         }
         let security = self.security?;
-        if security == SecurityType::Unsupported {
+        if security == WifiSecurityType::Unsupported {
             return None;
         }
-        Some(BssInfo {
+        Some(WifiBssInfo {
             bssid,
             freq_mhz,
             // The scan-free path has no signal measurement, and the
@@ -279,7 +279,7 @@ impl NetworkConfigHints {
             group_mgmt_cipher: self.group_mgmt_cipher?,
             mdie: match (self.mdid, self.ft_capab) {
                 (Some(mdid), Some(ft_capab)) => {
-                    Some(MdieInfo { mdid, ft_capab })
+                    Some(WifiMdieInfo { mdid, ft_capab })
                 }
                 _ => None,
             },
@@ -349,8 +349,8 @@ pub struct WifiConfig {
     /// probes for all of them; when no network is marked `preferred`, the
     /// strongest matching BSS wins and its network's passphrase is used
     /// for authentication. Roaming is configured per network (see
-    /// [`NetworkConfig::roaming`]).
-    pub networks: Vec<NetworkConfig>,
+    /// [`WifiNetworkConfig::roaming`]).
+    pub networks: Vec<WifiNetworkConfig>,
     /// Test-only override of the wiphy-probed connection mode.  Lets the
     /// hwsim integration tests exercise the FullMAC CONNECT path and the
     /// raw EAPOL transport on mac80211 hardware.
@@ -384,21 +384,21 @@ pub(crate) struct TestModeOverride {
 /// regardless of `roaming`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct NetworkConfig {
+pub struct WifiNetworkConfig {
     pub ssid: String,
     pub password: Option<String>,
     /// When set, the network is pinned to this BSSID: only that BSS
     /// may be selected, the failed-BSS retry path never fails over to
     /// another BSS of the SSID, and roaming (802.11v BTM, scan based)
     /// never targets one. `None` (the default) accepts any BSS of
-    /// `ssid`. Unlike [`NetworkConfigHints::bssid`], which is only a
+    /// `ssid`. Unlike [`WifiNetworkConfigHints::bssid`], which is only a
     /// speed-up hint, this is a hard constraint.
     pub bssid: Option<[u8; ETH_ALEN]>,
     /// Optional hints that speed up the initial connection attempt.
     /// Complete hints enable a scan-free connect; partial hints (e.g.
     /// frequencies) enable a best-effort quick scan with the normal
     /// scan flow as fallback.
-    pub hints: NetworkConfigHints,
+    pub hints: WifiNetworkConfigHints,
     /// When `true`, this SSID is selected ahead of raw signal strength:
     /// as long as any BSS advertising it appears in the scan results,
     /// the strongest BSS of this SSID wins over a stronger BSS of a
@@ -439,9 +439,9 @@ pub struct NetworkConfig {
     #[cfg(feature = "enterprise")]
     pub eap: Option<EapConfig>,
     /// SAE PWE derivation mode (WPA3-Personal only). Defaults to
-    /// [`SaePwe::Auto`]: hash-to-element first, hunting-and-pecking
+    /// [`WifiSaePwe::Auto`]: hash-to-element first, hunting-and-pecking
     /// fallback for HnP-only APs.
-    pub sae_pwe: SaePwe,
+    pub sae_pwe: WifiSaePwe,
     /// Optional SAE password identifier.  When set, the
     /// client derives the H2E PWE with the identifier, includes it in
     /// the SAE commit, and never falls back to hunting-and-pecking
@@ -461,13 +461,13 @@ pub struct NetworkConfig {
     pub ext_key_id: bool,
 }
 
-impl NetworkConfig {
+impl WifiNetworkConfig {
     pub fn new(ssid: &str) -> Self {
         Self {
             ssid: ssid.to_string(),
             password: None,
             bssid: None,
-            hints: NetworkConfigHints::default(),
+            hints: WifiNetworkConfigHints::default(),
             preferred: false,
             roaming: true,
             roaming_threshold: DEFAULT_ROAM_THRESHOLD_DBM,
@@ -476,7 +476,7 @@ impl NetworkConfig {
             hidden: false,
             #[cfg(feature = "enterprise")]
             eap: None,
-            sae_pwe: SaePwe::Auto,
+            sae_pwe: WifiSaePwe::Auto,
             sae_password_id: None,
             sae_group: 19,
             ocv: false,
@@ -503,7 +503,7 @@ impl NetworkConfig {
     /// just frequencies) used to speed up the first connection attempt.
     /// Complete hints enable the scan-free path; partial hints enable a
     /// best-effort quick scan with the normal scan flow as fallback.
-    pub fn set_hints(&mut self, hints: NetworkConfigHints) -> &mut Self {
+    pub fn set_hints(&mut self, hints: WifiNetworkConfigHints) -> &mut Self {
         self.hints = hints;
         self
     }
@@ -576,7 +576,7 @@ impl NetworkConfig {
     /// `None` when any scan-free property is missing, unsupported, or
     /// conflicts with the pin; the caller then falls back to a normal
     /// scan.
-    pub(crate) fn scan_free_bss_info(&self) -> Option<BssInfo> {
+    pub(crate) fn scan_free_bss_info(&self) -> Option<WifiBssInfo> {
         let bss = self.hints.bss_info()?;
         (self.matches_bssid(&bss.bssid) && self.accepts_security(bss.security))
             .then_some(bss)
@@ -585,10 +585,10 @@ impl NetworkConfig {
     /// Whether this network has the credentials required by `security`.
     /// Open and OWE networks need no credentials, PSK/SAE/FT networks
     /// need a password, and enterprise networks need EAP.
-    pub(crate) fn accepts_security(&self, security: SecurityType) -> bool {
+    pub(crate) fn accepts_security(&self, security: WifiSecurityType) -> bool {
         match security {
-            SecurityType::Unsupported => false,
-            SecurityType::Open | SecurityType::Owe => {
+            WifiSecurityType::Unsupported => false,
+            WifiSecurityType::Open | WifiSecurityType::Owe => {
                 #[cfg(feature = "enterprise")]
                 {
                     self.password.is_none() && self.eap.is_none()
@@ -598,13 +598,13 @@ impl NetworkConfig {
                     self.password.is_none()
                 }
             }
-            SecurityType::Wpa2Psk
-            | SecurityType::Wpa2PskSha256
-            | SecurityType::Sae
-            | SecurityType::SaeExtKey
-            | SecurityType::FtPsk
-            | SecurityType::FtSae
-            | SecurityType::FtSaeExtKey => {
+            WifiSecurityType::Wpa2Psk
+            | WifiSecurityType::Wpa2PskSha256
+            | WifiSecurityType::Sae
+            | WifiSecurityType::SaeExtKey
+            | WifiSecurityType::FtPsk
+            | WifiSecurityType::FtSae
+            | WifiSecurityType::FtSaeExtKey => {
                 #[cfg(feature = "enterprise")]
                 {
                     self.password.is_some() && self.eap.is_none()
@@ -615,17 +615,22 @@ impl NetworkConfig {
                 }
             }
             #[cfg(feature = "enterprise")]
-            SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256 => {
+            WifiSecurityType::Wpa2Ent | WifiSecurityType::Wpa2EntSha256 => {
                 self.eap.is_some() && self.password.is_none()
             }
             #[cfg(not(feature = "enterprise"))]
-            SecurityType::Wpa2Ent | SecurityType::Wpa2EntSha256 => false,
+            WifiSecurityType::Wpa2Ent | WifiSecurityType::Wpa2EntSha256 => {
+                false
+            }
         }
     }
 
     /// Whether a cross-SSID roam may land on a BSS advertising
     /// `security`.
-    pub(crate) fn can_roam_to_security(&self, security: SecurityType) -> bool {
+    pub(crate) fn can_roam_to_security(
+        &self,
+        security: WifiSecurityType,
+    ) -> bool {
         self.accepts_security(security)
     }
 }
@@ -664,7 +669,7 @@ impl WifiConfig {
         ssid: &str,
         password: Option<&str>,
     ) -> &mut Self {
-        let mut network = NetworkConfig::new(ssid);
+        let mut network = WifiNetworkConfig::new(ssid);
         if let Some(password) = password {
             network.set_password(password);
         }
@@ -679,7 +684,7 @@ impl WifiConfig {
     }
 
     /// Replace the configured network list.
-    pub fn with_networks(mut self, networks: Vec<NetworkConfig>) -> Self {
+    pub fn with_networks(mut self, networks: Vec<WifiNetworkConfig>) -> Self {
         self.networks = networks;
         self
     }

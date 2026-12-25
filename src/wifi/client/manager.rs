@@ -29,9 +29,9 @@ use super::{
     run_event_dispatcher, station_bss_parameters_from_message,
 };
 use crate::{
-    BssInfo, ETH_ALEN, ErrorKind, KnownBss, NetworkConfig, NetworkConfigHints,
-    SecurityType, ShuliNl80211Connection, StationBssParameters, WifiConfig,
-    WifiError, WifiScanResult,
+    ETH_ALEN, ErrorKind, ShuliNl80211Connection, WifiBssInfo, WifiConfig,
+    WifiError, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
+    WifiScanResult, WifiSecurityType, WifiStationBssParameters,
     scan::{get_scan_result, scan_standalone},
 };
 
@@ -63,7 +63,7 @@ impl fmt::Display for WifiInterfaceId {
 /// private so they can evolve without breaking API consumers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum LinkStatus {
+pub enum WifiLinkStatus {
     Disconnected,
     Connecting,
     Connected,
@@ -76,27 +76,27 @@ pub enum LinkStatus {
 /// The currently selected network/BSS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct LinkInfo {
+pub struct WifiLinkInfo {
     pub ssid: String,
     pub bssid: [u8; ETH_ALEN],
     pub frequency_mhz: u32,
     pub signal_dbm: i32,
-    pub security: SecurityType,
+    pub security: WifiSecurityType,
 }
 
 /// An immutable snapshot of one interface.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct InterfaceState {
+pub struct WifiInterfaceState {
     pub id: WifiInterfaceId,
     pub name: Arc<str>,
     pub if_index: u32,
-    pub link: LinkStatus,
+    pub link: WifiLinkStatus,
     pub scanning: bool,
-    pub current_link: Option<LinkInfo>,
+    pub current_link: Option<WifiLinkInfo>,
     /// Full metadata for the selected BSS, used by hint exporters and
     /// diagnostic callers.
-    pub current_bss: Option<BssInfo>,
+    pub current_bss: Option<WifiBssInfo>,
     pub last_error: Option<WifiError>,
     pub wowlan_supported: bool,
     pub config_revision: u64,
@@ -106,17 +106,17 @@ pub struct InterfaceState {
 
 /// One edge-triggered notification delivered by [`WifiSubscription`].
 ///
-/// State notifications are advisory. The `InterfaceState` carried by an
+/// State notifications are advisory. The `WifiInterfaceState` carried by an
 /// event is the same snapshot published to the interface's `watch`
 /// channel, so observers that lag can always recover from current state.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum WifiSubscriptionEvent {
     InterfaceAdded {
-        state: Arc<InterfaceState>,
+        state: Arc<WifiInterfaceState>,
     },
     StateChanged {
-        state: Arc<InterfaceState>,
+        state: Arc<WifiInterfaceState>,
     },
     InterfaceError {
         interface: WifiInterfaceId,
@@ -153,13 +153,13 @@ impl std::error::Error for WifiEventLag {}
 /// the baseline. Duplicate snapshots are possible and are identified by
 /// each state's `revision`.
 pub struct WifiSubscription {
-    initial: Vec<Arc<InterfaceState>>,
+    initial: Vec<Arc<WifiInterfaceState>>,
     events: broadcast::Receiver<Arc<WifiSubscriptionEvent>>,
     closed: bool,
 }
 
 impl WifiSubscription {
-    pub fn initial(&self) -> &[Arc<InterfaceState>] {
+    pub fn initial(&self) -> &[Arc<WifiInterfaceState>] {
         &self.initial
     }
 
@@ -195,11 +195,11 @@ impl WifiSubscription {
 ///
 /// Dropping this handle stops waiting for the result but does not cancel
 /// the scan work already spawned by the manager.
-pub struct ScanOperation {
+pub struct WifiScanOperation {
     result: oneshot::Receiver<Result<Vec<WifiScanResult>, WifiError>>,
 }
 
-impl ScanOperation {
+impl WifiScanOperation {
     pub async fn wait(self) -> Result<Vec<WifiScanResult>, WifiError> {
         self.result.await.map_err(|_| {
             WifiError::new(
@@ -225,7 +225,7 @@ pub struct WifiInterface {
     name: Arc<str>,
     if_index: u32,
     event_tx: WifiEventSender,
-    state_rx: watch::Receiver<Arc<InterfaceState>>,
+    state_rx: watch::Receiver<Arc<WifiInterfaceState>>,
     active: Arc<AtomicBool>,
     next_config_revision: Arc<AtomicU64>,
     config_lock: Arc<tokio::sync::Mutex<()>>,
@@ -254,8 +254,8 @@ struct WorkerRecord {
     name: Arc<str>,
     if_index: u32,
     event_tx: WifiEventSender,
-    state_rx: watch::Receiver<Arc<InterfaceState>>,
-    state_tx: watch::Sender<Arc<InterfaceState>>,
+    state_rx: watch::Receiver<Arc<WifiInterfaceState>>,
+    state_tx: watch::Sender<Arc<WifiInterfaceState>>,
     active: Arc<AtomicBool>,
     next_config_revision: Arc<AtomicU64>,
     config_lock: Arc<tokio::sync::Mutex<()>>,
@@ -813,15 +813,15 @@ impl WifiInterface {
     ///
     /// The receiver starts with the current snapshot. In an update loop,
     /// read it with `borrow_and_update()` before awaiting `changed()`.
-    pub fn state(&self) -> watch::Receiver<Arc<InterfaceState>> {
+    pub fn state(&self) -> watch::Receiver<Arc<WifiInterfaceState>> {
         self.state_rx.clone()
     }
 
-    pub fn current_state(&self) -> Arc<InterfaceState> {
+    pub fn current_state(&self) -> Arc<WifiInterfaceState> {
         self.state_rx.borrow().clone()
     }
 
-    pub fn current_link(&self) -> Option<LinkInfo> {
+    pub fn current_link(&self) -> Option<WifiLinkInfo> {
         self.current_state().current_link.clone()
     }
 
@@ -833,7 +833,7 @@ impl WifiInterface {
         self.current_link().map(|link| link.bssid)
     }
 
-    pub fn current_bss_info(&self) -> Option<BssInfo> {
+    pub fn current_bss_info(&self) -> Option<WifiBssInfo> {
         self.current_state().current_bss.clone()
     }
 
@@ -848,7 +848,7 @@ impl WifiInterface {
     /// represented by the next published state snapshot.
     pub async fn set_networks(
         &self,
-        networks: Vec<NetworkConfig>,
+        networks: Vec<WifiNetworkConfig>,
     ) -> Result<u64, WifiError> {
         self.ensure_active()?;
         let _guard = self.config_lock.lock().await;
@@ -897,7 +897,7 @@ impl WifiInterface {
     /// Query the kernel station entry for beacon timing parameters.
     pub async fn station_bss_parameters(
         &self,
-    ) -> Result<Option<StationBssParameters>, WifiError> {
+    ) -> Result<Option<WifiStationBssParameters>, WifiError> {
         self.ensure_active()?;
         let mut dump = self
             .service
@@ -916,14 +916,14 @@ impl WifiInterface {
         Ok(None)
     }
 
-    pub fn export_hints(&self) -> Option<NetworkConfigHints> {
+    pub fn export_hints(&self) -> Option<WifiNetworkConfigHints> {
         let bss = self.current_bss_info()?;
         if bss.bssid == [0; ETH_ALEN] || bss.freq_mhz == 0 {
             return None;
         }
-        Some(NetworkConfigHints {
+        Some(WifiNetworkConfigHints {
             frequencies_mhz: vec![bss.freq_mhz],
-            known_bss: vec![KnownBss::new(bss.bssid, bss.freq_mhz)],
+            known_bss: vec![WifiKnownBss::new(bss.bssid, bss.freq_mhz)],
             bssid: Some(bss.bssid),
             frequency_mhz: Some(bss.freq_mhz),
             security: Some(bss.security),
@@ -942,7 +942,7 @@ impl WifiInterface {
     pub fn scan(
         &self,
         hidden_ssids: Vec<String>,
-    ) -> Result<ScanOperation, WifiError> {
+    ) -> Result<WifiScanOperation, WifiError> {
         self.ensure_active()?;
         let iface_name = self.name.to_string();
         let (sender, result) = oneshot::channel();
@@ -950,7 +950,7 @@ impl WifiInterface {
             let _ =
                 sender.send(scan_standalone(&iface_name, hidden_ssids).await);
         });
-        Ok(ScanOperation { result })
+        Ok(WifiScanOperation { result })
     }
 
     fn ensure_active(&self) -> Result<(), WifiError> {
@@ -968,7 +968,7 @@ async fn run_interface_worker(
     id: WifiInterfaceId,
     name: Arc<str>,
     wowlan_supported: bool,
-    state_tx: watch::Sender<Arc<InterfaceState>>,
+    state_tx: watch::Sender<Arc<WifiInterfaceState>>,
     events_tx: broadcast::Sender<Arc<WifiSubscriptionEvent>>,
 ) {
     let mut revision = 0u64;
@@ -1045,30 +1045,30 @@ fn build_state(
     revision: u64,
     last_error: Option<WifiError>,
     wowlan_supported: bool,
-) -> InterfaceState {
+) -> WifiInterfaceState {
     let scanning =
         matches!(iface.state, WifiState::Scanning | WifiState::SchedScanWait);
     let link = match iface.state {
-        WifiState::Init => LinkStatus::Disconnected,
+        WifiState::Init => WifiLinkStatus::Disconnected,
         WifiState::Scanning
         | WifiState::SchedScanWait
-        | WifiState::Authenticating => LinkStatus::Connecting,
+        | WifiState::Authenticating => WifiLinkStatus::Connecting,
         WifiState::ConnectedWithoutOffloadRekey
-        | WifiState::ConnectedWithOffloadRekey => LinkStatus::Connected,
+        | WifiState::ConnectedWithOffloadRekey => WifiLinkStatus::Connected,
         WifiState::Failed | WifiState::FailedAuthentication => {
-            LinkStatus::Retrying
+            WifiLinkStatus::Retrying
         }
     };
     let bss = &iface.link.bss_info;
     let has_bss = bss.bssid != [0; ETH_ALEN] && bss.freq_mhz != 0;
-    let current_link = has_bss.then(|| LinkInfo {
+    let current_link = has_bss.then(|| WifiLinkInfo {
         ssid: iface.link.network.ssid.clone(),
         bssid: bss.bssid,
         frequency_mhz: bss.freq_mhz,
         signal_dbm: bss.signal_dbm,
         security: bss.security,
     });
-    InterfaceState {
+    WifiInterfaceState {
         id,
         name,
         if_index: iface.core.nl.if_index,
@@ -1110,7 +1110,7 @@ async fn shutdown_worker(mut worker: WorkerRecord) {
 fn mark_interface_unavailable(worker: &WorkerRecord) {
     let current = worker.state_rx.borrow().clone();
     let mut unavailable = (*current).clone();
-    unavailable.link = LinkStatus::Unavailable;
+    unavailable.link = WifiLinkStatus::Unavailable;
     unavailable.scanning = false;
     unavailable.current_link = None;
     unavailable.current_bss = None;

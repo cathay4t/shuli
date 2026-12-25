@@ -9,8 +9,8 @@ use std::{
 
 use serde_json::{Map, Value, json};
 use shuli_wifi::{
-    EapConfig, LinkStatus, NetworkConfig, SaePwe as StaSaePwe, WifiClient,
-    WifiConfig, WifiInterface,
+    EapConfig, WifiClient, WifiConfig, WifiInterface, WifiLinkStatus,
+    WifiNetworkConfig, WifiSaePwe as StaSaePwe,
 };
 use tokio::net::TcpStream;
 
@@ -223,7 +223,7 @@ async fn run_case(
                     continue;
                 };
                 match state.link {
-                    LinkStatus::Connected => {
+                    WifiLinkStatus::Connected => {
                         was_connected = true;
                         if !data_ready {
                             platform::set_address(interface, sta_ip, 24)?;
@@ -248,9 +248,9 @@ async fn run_case(
                             );
                         }
                     }
-                    LinkStatus::Retrying
-                    | LinkStatus::Disconnected
-                    | LinkStatus::Unavailable => {
+                    WifiLinkStatus::Retrying
+                    | WifiLinkStatus::Disconnected
+                    | WifiLinkStatus::Unavailable => {
                         if expect_rejection && state.last_error.is_some() {
                             let mut extra = Map::new();
                             if let Some(error) = &state.last_error {
@@ -325,9 +325,9 @@ async fn run_case(
                                 )
                             })?;
                     }
-                    LinkStatus::Connecting
-                    | LinkStatus::Roaming
-                    | LinkStatus::Disconnecting => {
+                    WifiLinkStatus::Connecting
+                    | WifiLinkStatus::Roaming
+                    | WifiLinkStatus::Disconnecting => {
                         if expect_inactivity && was_connected {
                             let extra = [(
                                 "wifi_state".to_string(),
@@ -567,7 +567,7 @@ fn json_u16_vec(value: &Value) -> Vec<u16> {
 fn station_config(interface: &str, station: &Value) -> WifiConfig {
     let ssid = protocol::field_str(station, "ssid").expect("validated SSID");
     let mut config = WifiConfig::new(interface);
-    let mut network = NetworkConfig::new(ssid);
+    let mut network = WifiNetworkConfig::new(ssid);
     if let Some(password) = protocol::field_str(station, "password") {
         network.set_password(password);
     }

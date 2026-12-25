@@ -11,7 +11,7 @@ use wl_nl80211::{Ieee80211CipherSuite, Nl80211BssInfo};
 use crate::{
     nl80211::extract_signal_dbm,
     scan::{
-        SecurityType, WifiScanResult, best_scan_candidate_filtered,
+        WifiScanResult, WifiSecurityType, best_scan_candidate_filtered,
         detect_security, detect_security_with_privacy,
         negotiate_group_mgmt_cipher, scan_results_from_bss_list,
     },
@@ -53,7 +53,7 @@ fn test_scan_dump_bss_list_parsing() {
     assert_eq!(bss.freq_mhz, 2412);
     assert_eq!(bss.signal_dbm, -55);
     assert!(!bss.hidden);
-    assert_eq!(bss.security, SecurityType::Open);
+    assert_eq!(bss.security, WifiSecurityType::Open);
     assert_eq!(ies, &ssid_ie("Home"));
 }
 
@@ -210,14 +210,14 @@ fn wpa1_ie() -> Vec<u8> {
 fn test_open_bss_without_security_ies() {
     // No RSNE, no WPA IE: open.
     let sec = detect_security(&[]);
-    assert_eq!(sec.security, SecurityType::Open);
+    assert_eq!(sec.security, WifiSecurityType::Open);
     assert!(sec.ap_rsne.is_empty());
 }
 
 #[test]
 fn test_extract_signal_dbm_converts_mbm_to_dbm() {
     // NL80211_BSS_SIGNAL_MBM is mBm (100 * dBm); the extracted value
-    // must be dBm so BssInfo::signal_dbm and its log lines match the
+    // must be dBm so WifiBssInfo::signal_dbm and its log lines match the
     // unit.
     let bss = vec![Nl80211BssInfo::SignalMbm(-5500)];
     assert_eq!(extract_signal_dbm(&bss), Some(-55));
@@ -228,16 +228,16 @@ fn test_extract_signal_dbm_converts_mbm_to_dbm() {
 fn test_supported_akms_are_recognized() {
     // Regression: every supported AKM keeps its type.
     for (akm, expected) in [
-        (1, SecurityType::Wpa2Ent),
-        (2, SecurityType::Wpa2Psk),
-        (6, SecurityType::Wpa2PskSha256),
-        (5, SecurityType::Wpa2EntSha256),
-        (4, SecurityType::FtPsk),
-        (8, SecurityType::Sae),
-        (9, SecurityType::FtSae),
-        (24, SecurityType::SaeExtKey),
-        (25, SecurityType::FtSaeExtKey),
-        (18, SecurityType::Owe),
+        (1, WifiSecurityType::Wpa2Ent),
+        (2, WifiSecurityType::Wpa2Psk),
+        (6, WifiSecurityType::Wpa2PskSha256),
+        (5, WifiSecurityType::Wpa2EntSha256),
+        (4, WifiSecurityType::FtPsk),
+        (8, WifiSecurityType::Sae),
+        (9, WifiSecurityType::FtSae),
+        (24, WifiSecurityType::SaeExtKey),
+        (25, WifiSecurityType::FtSaeExtKey),
+        (18, WifiSecurityType::Owe),
     ] {
         let sec = detect_security(&rsne_ie(akm));
         assert_eq!(sec.security, expected, "AKM 00-0F-AC:{akm}");
@@ -256,7 +256,7 @@ fn test_unsupported_akm_is_not_open() {
     let sec = detect_security(&rsne_ie(12));
     assert_eq!(
         sec.security,
-        SecurityType::Unsupported,
+        WifiSecurityType::Unsupported,
         "AKM 00-0F-AC:12 must classify as Unsupported"
     );
 }
@@ -277,7 +277,7 @@ fn test_mixed_psk_and_psk_sha256_prefers_sha256() {
     let mut ies = vec![48, body.len() as u8];
     ies.extend_from_slice(&body);
     let sec = detect_security(&ies);
-    assert_eq!(sec.security, SecurityType::Wpa2PskSha256);
+    assert_eq!(sec.security, WifiSecurityType::Wpa2PskSha256);
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn test_unsupported_akm_alongside_supported_one_wins_supported() {
     let mut ies = vec![48, body.len() as u8];
     ies.extend_from_slice(&body);
     let sec = detect_security(&ies);
-    assert_eq!(sec.security, SecurityType::Wpa2Psk);
+    assert_eq!(sec.security, WifiSecurityType::Wpa2Psk);
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn test_tkip_group_cipher_is_unsupported() {
     let sec = detect_security(&rsne_ie_tkip_group(2));
     assert_eq!(
         sec.security,
-        SecurityType::Unsupported,
+        WifiSecurityType::Unsupported,
         "TKIP group cipher must be rejected even with AKM PSK"
     );
     assert_eq!(
@@ -319,7 +319,7 @@ fn test_wpa1_ie_without_rsne_is_unsupported() {
     // A WPA1/TKIP AP has no RSNE; without this check it would be
     // classified open and shuli would associate without encryption.
     let sec = detect_security(&wpa1_ie());
-    assert_eq!(sec.security, SecurityType::Unsupported);
+    assert_eq!(sec.security, WifiSecurityType::Unsupported);
     assert_eq!(
         sec.unsupported_reason.as_deref(),
         Some("WPA1 is not supported")
@@ -330,7 +330,7 @@ fn test_wpa1_ie_without_rsne_is_unsupported() {
 #[test]
 fn test_privacy_bit_without_rsne_is_not_open() {
     let sec = detect_security_with_privacy(&[], true);
-    assert_eq!(sec.security, SecurityType::Unsupported);
+    assert_eq!(sec.security, WifiSecurityType::Unsupported);
     assert!(
         sec.unsupported_reason
             .as_deref()
@@ -338,7 +338,7 @@ fn test_privacy_bit_without_rsne_is_not_open() {
     );
     assert_eq!(
         detect_security_with_privacy(&[], false).security,
-        SecurityType::Open
+        WifiSecurityType::Open
     );
 
     let mut bss = bss_entry(
@@ -352,7 +352,7 @@ fn test_privacy_bit_without_rsne_is_not_open() {
             | wl_nl80211::Ieee80211CapabilityInfo::Privacy,
     ));
     let results = scan_results_from_bss_list(&[bss]);
-    assert_eq!(results[0].bss.security, SecurityType::Unsupported);
+    assert_eq!(results[0].bss.security, WifiSecurityType::Unsupported);
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn test_rsne_with_bogus_akm_suite_oid_is_unsupported() {
     let mut ies = vec![48, body.len() as u8];
     ies.extend_from_slice(&body);
     let sec = detect_security(&ies);
-    assert_eq!(sec.security, SecurityType::Unsupported);
+    assert_eq!(sec.security, WifiSecurityType::Unsupported);
 }
 
 /// The negotiated BIP cipher is parsed back from built RSNEs (with and
@@ -415,16 +415,16 @@ fn group_mgmt_cipher_negotiation_roundtrip() {
 
 #[test]
 fn scan_selection_rejects_bss_with_mismatched_credentials() {
-    use crate::{BssInfo, NetworkConfig};
+    use crate::{WifiBssInfo, WifiNetworkConfig};
 
-    let open = BssInfo {
+    let open = WifiBssInfo {
         bssid: [0x02, 0x00, 0x00, 0x00, 0x00, 0x10],
         freq_mhz: 2412,
         signal_dbm: -40,
-        security: SecurityType::Open,
-        ..BssInfo::default()
+        security: WifiSecurityType::Open,
+        ..WifiBssInfo::default()
     };
-    let mut secured = NetworkConfig::new("Home");
+    let mut secured = WifiNetworkConfig::new("Home");
     secured.set_password("secret");
     assert!(
         best_scan_candidate_filtered(
@@ -435,8 +435,8 @@ fn scan_selection_rejects_bss_with_mismatched_credentials() {
         "a password network must not join an open BSS"
     );
 
-    let psk = BssInfo {
-        security: SecurityType::Wpa2Psk,
+    let psk = WifiBssInfo {
+        security: WifiSecurityType::Wpa2Psk,
         ..open.clone()
     };
     assert!(
@@ -445,11 +445,11 @@ fn scan_selection_rejects_bss_with_mismatched_credentials() {
 
     #[cfg(feature = "enterprise")]
     {
-        let eap = BssInfo {
-            security: SecurityType::Wpa2Ent,
+        let eap = WifiBssInfo {
+            security: WifiSecurityType::Wpa2Ent,
             ..open.clone()
         };
-        let mut enterprise = NetworkConfig::new("Corp");
+        let mut enterprise = WifiNetworkConfig::new("Corp");
         enterprise.set_eap(crate::EapConfig::default());
         assert!(
             best_scan_candidate_filtered(&[(eap, enterprise)], |_| true)

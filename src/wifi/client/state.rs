@@ -16,8 +16,8 @@ use super::{
 #[cfg(feature = "enterprise")]
 use crate::EapConfig;
 use crate::{
-    BssInfo, ETH_ALEN, NetworkConfig, ShuliNl80211Connection, WifiConfig,
-    WifiError,
+    ETH_ALEN, ShuliNl80211Connection, WifiBssInfo, WifiConfig, WifiError,
+    WifiNetworkConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,8 +109,8 @@ pub(crate) enum NetworkUpdate {
 /// re-apply (e.g. the boot hand-off re-sending the same profiles) would
 /// tear down an in-flight association.
 fn same_network_contents(
-    current: &[NetworkConfig],
-    new: &[NetworkConfig],
+    current: &[WifiNetworkConfig],
+    new: &[WifiNetworkConfig],
 ) -> bool {
     if current.len() != new.len() {
         return false;
@@ -135,10 +135,10 @@ fn same_network_contents(
 /// `state` with `current_target` being the network the client is working
 /// toward (or is connected to).
 pub(crate) fn network_update_action(
-    current: &[NetworkConfig],
-    new: &[NetworkConfig],
+    current: &[WifiNetworkConfig],
+    new: &[WifiNetworkConfig],
     state: WifiState,
-    current_target: &NetworkConfig,
+    current_target: &WifiNetworkConfig,
 ) -> NetworkUpdate {
     if same_network_contents(current, new) {
         return NetworkUpdate::SameSet;
@@ -166,8 +166,8 @@ pub(crate) fn network_update_action(
 /// old credentials (wpa_supplicant flushes its PMKSA cache on network
 /// removal and on almost every network setting change too).
 pub(crate) fn pmksa_stale_ssids(
-    current: &[NetworkConfig],
-    new: &[NetworkConfig],
+    current: &[WifiNetworkConfig],
+    new: &[WifiNetworkConfig],
 ) -> Vec<String> {
     let mut stale = Vec::new();
     for network in current {
@@ -408,9 +408,9 @@ pub(crate) struct ScanEngine {
 pub(crate) struct Link {
     /// The configured network whose BSS the scan phase selected; carries
     /// the passphrase used for authentication.
-    pub(crate) network: NetworkConfig,
+    pub(crate) network: WifiNetworkConfig,
     /// Best BSS found by the scan phase.
-    pub(crate) bss_info: BssInfo,
+    pub(crate) bss_info: WifiBssInfo,
     /// WPA/RSN information elements actually sent in the association or
     /// connect request.  The 4-way Message 2 must echo them (SAE also
     /// sends an RSNXE); FullMAC drivers are allowed to rewrite the
@@ -612,7 +612,7 @@ pub(crate) struct RoamEngine {
     pub(crate) roam_target: Option<[u8; ETH_ALEN]>,
     /// Every BSS matching a configured network from the last scan (with
     /// the matched network) - the roam decision picks among these.
-    pub(crate) last_scan_candidates: Vec<(BssInfo, NetworkConfig)>,
+    pub(crate) last_scan_candidates: Vec<(WifiBssInfo, WifiNetworkConfig)>,
     /// Frequencies where the connected ESS (or its BTM neighbor-report
     /// entries) has been seen. The first roam scan of a signal-triggered
     /// episode is restricted to these; only the fallback sweeps all
@@ -697,9 +697,9 @@ impl ScanEngine {
 impl Link {
     /// Reset every per-association field, keeping the interface core and
     /// PMKSA cache intact.
-    pub(crate) fn reset_for_update(&mut self, network: NetworkConfig) {
+    pub(crate) fn reset_for_update(&mut self, network: WifiNetworkConfig) {
         self.network = network;
-        self.bss_info = BssInfo::default();
+        self.bss_info = WifiBssInfo::default();
         self.assoc_wpa_ie.clear();
         self.assoc_done = false;
         self.fourway = None;

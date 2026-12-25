@@ -343,7 +343,7 @@ so callers do not poll `run()`.
 Single interface:
 
 ```rust
-use shuli_wifi::{LinkStatus, WifiClient, WifiConfig};
+use shuli_wifi::{WifiLinkStatus, WifiClient, WifiConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), shuli_wifi::WifiError> {
@@ -358,7 +358,7 @@ async fn main() -> Result<(), shuli_wifi::WifiError> {
     loop {
         let current = state.borrow_and_update().clone();
         println!("{}: {:?}", current.name, current.link);
-        if current.link == LinkStatus::Connected {
+        if current.link == WifiLinkStatus::Connected {
             break;
         }
         state.changed().await.expect("interface state channel closed");
@@ -373,7 +373,7 @@ Multiple interfaces with one client:
 ```rust
 use std::collections::HashSet;
 
-use shuli_wifi::{LinkStatus, WifiClient, WifiConfig};
+use shuli_wifi::{WifiLinkStatus, WifiClient, WifiConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), shuli_wifi::WifiError> {
@@ -388,7 +388,7 @@ async fn main() -> Result<(), shuli_wifi::WifiError> {
 
     for state in subscription.initial() {
         println!("{}: {:?}", state.name, state.link);
-        if state.link == LinkStatus::Connected {
+        if state.link == WifiLinkStatus::Connected {
             connected.insert(state.id);
         }
     }
@@ -399,7 +399,7 @@ async fn main() -> Result<(), shuli_wifi::WifiError> {
         let event = event.expect("subscriber should not lag");
         match event.as_ref() {
             shuli_wifi::WifiSubscriptionEvent::StateChanged { state } => {
-                if state.link == LinkStatus::Connected {
+                if state.link == WifiLinkStatus::Connected {
                     connected.insert(state.id);
                     if let Some(link) = &state.current_link {
                         println!("{}: {}", state.name, link.ssid);

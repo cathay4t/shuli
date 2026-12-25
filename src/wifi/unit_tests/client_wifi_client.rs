@@ -6,7 +6,7 @@ use wl_nl80211::{
 };
 
 use super::station_bss_parameters_from_message;
-use crate::client::StationBssParameters;
+use crate::client::WifiStationBssParameters;
 
 #[test]
 fn station_dump_exposes_negotiated_beacon_timing() {
@@ -19,7 +19,7 @@ fn station_dump_exposes_negotiated_beacon_timing() {
     );
     assert_eq!(
         station_bss_parameters_from_message(&message),
-        Some(StationBssParameters {
+        Some(WifiStationBssParameters {
             beacon_interval: 200,
             dtim_period: 3,
         })

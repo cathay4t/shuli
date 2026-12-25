@@ -42,13 +42,13 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ETH_ALEN, ErrorKind, NetworkConfig, WifiError, WifiIface,
+    ETH_ALEN, ErrorKind, WifiError, WifiIface, WifiNetworkConfig,
     client::{
         CqmState, MlmeMode, ROAM_RETRY_SEC, ROAM_SIGNAL_NEAR_EDGE_DB,
         SignalPollInterval, WifiEvent, WifiState, is_enoent,
     },
-    config::SaePwe,
-    scan::{BssInfo, SecurityType},
+    config::WifiSaePwe,
+    scan::{WifiBssInfo, WifiSecurityType},
 };
 
 /// Pause signal-triggered roaming for this long after a completed roam.
@@ -108,7 +108,7 @@ pub(crate) struct FtContext {
 /// State of an FT roam in flight.
 #[derive(Debug)]
 pub(crate) struct FtRoam {
-    pub target: BssInfo,
+    pub target: WifiBssInfo,
     pub snonce: [u8; 32],
     pub pmk_r1: Option<WifiPmkR1>,
     pub r1kh_id: Option<[u8; 6]>,
@@ -123,13 +123,15 @@ pub(crate) struct FtRoam {
 /// strict APs reject the FT reassociation; wpa_supplicant omits it when
 /// the AP has no RSNXE (`wpa_ft_gen_req_ies(..., !sm->ap_rsnxe)`).
 fn ft_reassoc_uses_rsnxe(
-    security: SecurityType,
-    sae_pwe: SaePwe,
+    security: WifiSecurityType,
+    sae_pwe: WifiSaePwe,
     ap_supports_h2e: bool,
     sae_password_id: Option<&str>,
 ) -> bool {
-    matches!(security, SecurityType::FtSae | SecurityType::FtSaeExtKey)
-        && (sae_password_id.is_some() || sae_pwe.starts_h2e(ap_supports_h2e))
+    matches!(
+        security,
+        WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey
+    ) && (sae_password_id.is_some() || sae_pwe.starts_h2e(ap_supports_h2e))
 }
 
 /// Duration to wait in the connected state before the next housekeeping
@@ -272,12 +274,12 @@ impl WifiIface {
         })?;
 
         let xxkey = match self.link.bss_info.security {
-            SecurityType::FtSae | SecurityType::FtSaeExtKey => {
+            WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey => {
                 self.auth.method.as_ref().and_then(|a| a.pmk()).ok_or_else(
                     || WifiError::new(ErrorKind::Roaming, "no SAE PMK for FT"),
                 )?
             }
-            SecurityType::FtPsk => self.auth.psk_pmk.ok_or_else(|| {
+            WifiSecurityType::FtPsk => self.auth.psk_pmk.ok_or_else(|| {
                 WifiError::new(ErrorKind::Roaming, "no PSK PMK for FT")
             })?,
             other => {
@@ -953,7 +955,7 @@ impl WifiIface {
     fn pick_btm_target(
         &mut self,
         btm: &Ieee80211BtmRequest,
-    ) -> Option<BssInfo> {
+    ) -> Option<WifiBssInfo> {
         for candidate in btm.candidates() {
             if candidate.bssid == self.link.bss_info.bssid {
                 continue;
@@ -1027,8 +1029,8 @@ impl WifiIface {
     /// client switches SSID, terminating the current session.
     pub(crate) async fn start_roam(
         &mut self,
-        target: BssInfo,
-        target_network: NetworkConfig,
+        target: WifiBssInfo,
+        target_network: WifiNetworkConfig,
     ) {
         // A roam already selects the best known BSS; no further
         // post-connect scan is needed for this client run.
@@ -1108,7 +1110,7 @@ impl WifiIface {
     /// Only meaningful for PSK-family PMKIDs (WPA2-PSK / PSK-SHA256);
     /// SAE PMKIDs come from the SAE exchange itself and cannot be
     /// cloned.
-    fn synthesize_okc_entry(&mut self, target: &BssInfo) {
+    fn synthesize_okc_entry(&mut self, target: &WifiBssInfo) {
         let Some(pmk) = self.auth.psk_pmk else {
             return;
         };
@@ -1116,11 +1118,11 @@ impl WifiIface {
         // PMKR0/PMKR1Name in the PMKID field and the FT protocol, so a
         // plain PMKID here would just be rejected by the target AP.
         let (pmkid, mic_alg) = match target.security {
-            SecurityType::Wpa2Psk => (
+            WifiSecurityType::Wpa2Psk => (
                 shuli_core::pmkid_sha1(&pmk, &target.bssid, &self.core.nl.mac),
                 shuli_core::WifiMicAlg::HmacSha1,
             ),
-            SecurityType::Wpa2PskSha256 => (
+            WifiSecurityType::Wpa2PskSha256 => (
                 shuli_core::pmkid_sha256(
                     &pmk,
                     &target.bssid,
@@ -1147,7 +1149,7 @@ impl WifiIface {
     /// FT roam step 1: FT Authentication request to the target AP.
     async fn start_ft_roam(
         &mut self,
-        target: BssInfo,
+        target: WifiBssInfo,
     ) -> Result<(), WifiError> {
         let attempt = self.attempt_generation.bump();
         log::debug!("starting FT roam generation {attempt}");
@@ -1169,11 +1171,11 @@ impl WifiIface {
         // request with INVALID_PMKID when the RSNE / PMKR0Name is
         // missing.
         let rsne = match self.link.bss_info.security {
-            SecurityType::FtSae => ft_sae_rsne_cipher(
+            WifiSecurityType::FtSae => ft_sae_rsne_cipher(
                 Some(ft.pmk_r0.name),
                 self.link.bss_info.group_mgmt_cipher,
             ),
-            SecurityType::FtSaeExtKey => ft_sae_ext_key_rsne_cipher(
+            WifiSecurityType::FtSaeExtKey => ft_sae_ext_key_rsne_cipher(
                 Some(ft.pmk_r0.name),
                 self.link.bss_info.group_mgmt_cipher,
             ),
@@ -1368,7 +1370,7 @@ impl WifiIface {
     /// MDIE + FTIE(MIC), with `PREV_BSSID` pointing at the current AP.
     async fn send_ft_reassoc(
         &mut self,
-        target: &BssInfo,
+        target: &WifiBssInfo,
         ptk: &[u8; FT_PTK_LEN],
         pmk_r1: &WifiPmkR1,
         r1kh_id: [u8; 6],
@@ -1383,11 +1385,11 @@ impl WifiIface {
         })?;
 
         let rsne = match target.security {
-            SecurityType::FtSae => ft_sae_rsne_cipher(
+            WifiSecurityType::FtSae => ft_sae_rsne_cipher(
                 Some(pmk_r1.name),
                 self.link.bss_info.group_mgmt_cipher,
             ),
-            SecurityType::FtSaeExtKey => ft_sae_ext_key_rsne_cipher(
+            WifiSecurityType::FtSaeExtKey => ft_sae_ext_key_rsne_cipher(
                 Some(pmk_r1.name),
                 self.link.bss_info.group_mgmt_cipher,
             ),
@@ -1432,7 +1434,7 @@ impl WifiIface {
         }
 
         let mfp = match target.security {
-            SecurityType::FtSae | SecurityType::FtSaeExtKey => {
+            WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey => {
                 Some(Nl80211UseMfp::Required)
             }
             _ => target.ap_mfp_capable().then_some(Nl80211UseMfp::Required),
@@ -1650,10 +1652,10 @@ impl WifiIface {
         // KCK/KEK and a replay counter (wpa_supplicant clears its replay
         // counter on every association, including FT reassociation).
         let mut rsne = match target.security {
-            SecurityType::FtSae => {
+            WifiSecurityType::FtSae => {
                 ft_sae_ie_cipher(Some(pmk_r1.name), target.group_mgmt_cipher)
             }
-            SecurityType::FtSaeExtKey => ft_sae_ext_key_ie_cipher(
+            WifiSecurityType::FtSaeExtKey => ft_sae_ext_key_ie_cipher(
                 Some(pmk_r1.name),
                 target.group_mgmt_cipher,
             ),
@@ -1667,7 +1669,7 @@ impl WifiIface {
             rsne_set_ext_key_id(&mut rsne, true);
         }
         let ft_mic_alg = match target.security {
-            SecurityType::FtSaeExtKey => shuli_core::WifiMicAlg::HmacSha256,
+            WifiSecurityType::FtSaeExtKey => shuli_core::WifiMicAlg::HmacSha256,
             _ => shuli_core::WifiMicAlg::AesCmac,
         };
         let mut fw = WifiFourWayState::new_ft(
@@ -1718,7 +1720,7 @@ impl WifiIface {
 
     async fn install_ft_ptk(
         &mut self,
-        target: &BssInfo,
+        target: &WifiBssInfo,
         ptk: &[u8; FT_PTK_LEN],
     ) -> Result<(), WifiError> {
         use shuli_core::{FT_KCK_LEN, FT_KEK_LEN, FT_TK_LEN};

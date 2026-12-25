@@ -6,7 +6,7 @@ use shuli_core::{WifiMicAlg, pmkid_sha1, pmkid_sha256};
 
 use crate::{
     pmksa::{PMK_LIFETIME_SECS, PmksaCache, PmksaEntry},
-    scan::SecurityType,
+    scan::WifiSecurityType,
 };
 
 const SSID: &str = "Test-WIFI";
@@ -16,7 +16,7 @@ fn entry_with_security(
     ssid: &str,
     bssid: [u8; 6],
     pmkid: [u8; 16],
-    security: SecurityType,
+    security: WifiSecurityType,
 ) -> PmksaEntry {
     PmksaEntry::new(
         ssid.to_string(),
@@ -29,7 +29,7 @@ fn entry_with_security(
 }
 
 fn entry(ssid: &str, bssid: [u8; 6], pmkid: [u8; 16]) -> PmksaEntry {
-    entry_with_security(ssid, bssid, pmkid, SecurityType::Sae)
+    entry_with_security(ssid, bssid, pmkid, WifiSecurityType::Sae)
 }
 
 #[test]
@@ -61,17 +61,27 @@ fn test_pmksa_insert_lookup() {
     cache.insert(entry(SSID, BSSID, [0x11; 16]));
 
     let hit = cache
-        .lookup(SSID, BSSID, SecurityType::Sae)
+        .lookup(SSID, BSSID, WifiSecurityType::Sae)
         .expect("cache hit");
     assert_eq!(hit.pmkid, [0x11; 16]);
     assert_eq!(hit.pmk, [0x42; 32]);
     assert_eq!(hit.mic_alg, WifiMicAlg::AesCmac);
 
     // Different BSSID / SSID / AKM must not match.
-    assert!(cache.lookup(SSID, [0xff; 6], SecurityType::Sae).is_none());
-    assert!(cache.lookup("Other", BSSID, SecurityType::Sae).is_none());
     assert!(
-        cache.lookup(SSID, BSSID, SecurityType::Wpa2Psk).is_none(),
+        cache
+            .lookup(SSID, [0xff; 6], WifiSecurityType::Sae)
+            .is_none()
+    );
+    assert!(
+        cache
+            .lookup("Other", BSSID, WifiSecurityType::Sae)
+            .is_none()
+    );
+    assert!(
+        cache
+            .lookup(SSID, BSSID, WifiSecurityType::Wpa2Psk)
+            .is_none(),
         "a SAE PMK must never satisfy a PSK lookup"
     );
 }
@@ -83,17 +93,17 @@ fn test_pmksa_akm_families() {
         SSID,
         BSSID,
         [0x11; 16],
-        SecurityType::Wpa2Psk,
+        WifiSecurityType::Wpa2Psk,
     ));
     // FT uses PMKR0/PMKR1Name in the PMKID field and the FT protocol,
     // so a non-FT PMKSA must not satisfy an FT association.
     assert!(
-        cache.lookup(SSID, BSSID, SecurityType::FtPsk).is_none(),
+        cache.lookup(SSID, BSSID, WifiSecurityType::FtPsk).is_none(),
         "FT-PSK must not reuse a WPA2-PSK PMKSA"
     );
     assert!(
         cache
-            .lookup(SSID, BSSID, SecurityType::Wpa2PskSha256)
+            .lookup(SSID, BSSID, WifiSecurityType::Wpa2PskSha256)
             .is_none(),
         "PSK-SHA256 uses a different PMKID derivation"
     );
@@ -105,7 +115,10 @@ fn test_pmksa_refresh_replaces() {
     cache.insert(entry(SSID, BSSID, [0x11; 16]));
     cache.insert(entry(SSID, BSSID, [0x22; 16]));
     assert_eq!(
-        cache.lookup(SSID, BSSID, SecurityType::Sae).unwrap().pmkid,
+        cache
+            .lookup(SSID, BSSID, WifiSecurityType::Sae)
+            .unwrap()
+            .pmkid,
         [0x22; 16]
     );
 }
@@ -118,7 +131,7 @@ fn test_pmksa_expiry() {
     expired.expires = Instant::now() - Duration::from_secs(1);
     cache.insert(expired);
     assert!(
-        cache.lookup(SSID, BSSID, SecurityType::Sae).is_none(),
+        cache.lookup(SSID, BSSID, WifiSecurityType::Sae).is_none(),
         "expired entry must miss"
     );
 }
@@ -131,17 +144,17 @@ fn test_pmksa_reauth_threshold() {
     cache.insert(due);
 
     assert!(
-        cache.lookup(SSID, BSSID, SecurityType::Sae).is_none(),
+        cache.lookup(SSID, BSSID, WifiSecurityType::Sae).is_none(),
         "an entry past the reauth threshold must not be offered"
     );
     assert!(
         cache
-            .lookup_past_reauth(SSID, BSSID, SecurityType::Sae)
+            .lookup_past_reauth(SSID, BSSID, WifiSecurityType::Sae)
             .is_some(),
         "the entry is kept until it expires"
     );
     assert!(
-        cache.contains(SSID, BSSID, SecurityType::Sae),
+        cache.contains(SSID, BSSID, WifiSecurityType::Sae),
         "OKC must not resurrect a threshold-expired entry"
     );
 }
@@ -167,11 +180,15 @@ fn test_pmksa_invalidate() {
     let mut cache = PmksaCache::default();
     cache.insert(entry(SSID, BSSID, [0x11; 16]));
     let removed = cache
-        .invalidate(SSID, BSSID, SecurityType::Sae)
+        .invalidate(SSID, BSSID, WifiSecurityType::Sae)
         .expect("entry removed");
     assert_eq!(removed.pmkid, [0x11; 16]);
-    assert!(cache.lookup(SSID, BSSID, SecurityType::Sae).is_none());
-    assert!(cache.invalidate(SSID, BSSID, SecurityType::Sae).is_none());
+    assert!(cache.lookup(SSID, BSSID, WifiSecurityType::Sae).is_none());
+    assert!(
+        cache
+            .invalidate(SSID, BSSID, WifiSecurityType::Sae)
+            .is_none()
+    );
 }
 
 #[test]
@@ -187,8 +204,8 @@ fn test_pmksa_remove_ssid() {
 
     let removed = cache.remove_ssid(SSID);
     assert_eq!(removed.len(), 2);
-    assert!(!cache.contains(SSID, BSSID, SecurityType::Sae));
-    assert!(cache.contains("Other", BSSID, SecurityType::Sae));
+    assert!(!cache.contains(SSID, BSSID, WifiSecurityType::Sae));
+    assert!(cache.contains("Other", BSSID, WifiSecurityType::Sae));
 }
 
 #[test]
@@ -205,7 +222,7 @@ fn test_pmksa_capacity() {
             .lookup(
                 SSID,
                 [0x02, 0x00, 0x00, 0x00, 0x01, 39],
-                SecurityType::Sae,
+                WifiSecurityType::Sae,
             )
             .is_some()
     );
@@ -215,7 +232,7 @@ fn test_pmksa_capacity() {
                 .lookup(
                     SSID,
                     [0x02, 0x00, 0x00, 0x00, 0x01, *i],
-                    SecurityType::Sae,
+                    WifiSecurityType::Sae,
                 )
                 .is_some()
         })

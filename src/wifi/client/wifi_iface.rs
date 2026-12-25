@@ -6,7 +6,7 @@ use wl_nl80211::{Ieee80211ReasonCode, Nl80211Command, Nl80211WowlanTrigger};
 use super::{
     AUTH_EVENT_TIMEOUT_SECS, AuthMethod, AuthSession, BssidIgnoreList,
     ControlPort, ControlPortMode, ErrorKind, FastReconnect, IfaceCore, Link,
-    MAX_SCHED_SCAN_SSIDS, MlmeMode, NetworkConfig, NetworkUpdate, Nl80211Attr,
+    MAX_SCHED_SCAN_SSIDS, MlmeMode, NetworkUpdate, Nl80211Attr,
     Nl80211Disconnect, Nl80211Event, Nl80211SchedScanMatch,
     Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr,
     Nl80211Wowlan, Nl80211WowlanTriggerSupport, PmksaCache,
@@ -14,14 +14,14 @@ use super::{
     SAE_COMMIT_RETRANSMIT_TIMEOUT_SECS, SAE_SYNC_MAX, SCHED_SCAN_INTERVAL_SEC,
     SCHED_SCAN_STOP_ECHO_TIMEOUT_SECS, SCHED_SCAN_WATCHDOG_SECS, ScanEngine,
     ShuliNl80211Connection, WifiConfig, WifiError, WifiEvent,
-    WifiEventReceiver, WifiEventSender, WifiIface, WifiState, WiphyCaps,
-    WowlanState, best_retry_candidate, connection_is_live, drain_request,
-    failure_retry_delay, format_ssids, is_eopnotsupp, network_update_action,
-    next_scan_retry_interval, next_sched_scan_ssids, pmksa_stale_ssids,
-    resume_action, wiphy_mlme_caps, wiphy_sched_scan_caps,
-    wiphy_wowlan_support,
+    WifiEventReceiver, WifiEventSender, WifiIface, WifiNetworkConfig,
+    WifiState, WiphyCaps, WowlanState, best_retry_candidate,
+    connection_is_live, drain_request, failure_retry_delay, format_ssids,
+    is_eopnotsupp, network_update_action, next_scan_retry_interval,
+    next_sched_scan_ssids, pmksa_stale_ssids, resume_action, wiphy_mlme_caps,
+    wiphy_sched_scan_caps, wiphy_wowlan_support,
 };
-use crate::{BssInfo, ETH_ALEN};
+use crate::{ETH_ALEN, WifiBssInfo};
 
 impl WifiIface {
     /// Remaining time until the current state's wait expires, arming it
@@ -48,7 +48,7 @@ impl WifiIface {
     /// Pick the first configured network whose hints are complete
     /// enough for a scan-free connection attempt (and, when the network
     /// is pinned to a BSSID, describe that pinned BSS).
-    fn scan_free_target(&self) -> Option<(NetworkConfig, BssInfo)> {
+    fn scan_free_target(&self) -> Option<(WifiNetworkConfig, WifiBssInfo)> {
         self.core.config.networks.iter().find_map(|network| {
             let bss_info = network.scan_free_bss_info()?;
             if self.mlme_security_unsupported(bss_info.security).is_some() {
@@ -254,7 +254,7 @@ impl WifiIface {
         };
         let link = Link {
             network,
-            bss_info: BssInfo::default(),
+            bss_info: WifiBssInfo::default(),
             assoc_wpa_ie: Vec::new(),
             assoc_done: false,
             fourway: None,
@@ -1713,7 +1713,7 @@ impl WifiIface {
     ///   client disconnects and reselects.
     pub async fn update_networks(
         &mut self,
-        networks: Vec<NetworkConfig>,
+        networks: Vec<WifiNetworkConfig>,
     ) -> Result<(), WifiError> {
         let current_target = self.link.network.clone();
         // A PMKSA is bound to the credentials that derived it. Drop the
@@ -1832,7 +1832,7 @@ impl WifiIface {
                 .networks
                 .first()
                 .cloned()
-                .unwrap_or_else(|| NetworkConfig::new("")),
+                .unwrap_or_else(|| WifiNetworkConfig::new("")),
         );
         self.auth.reset();
         self.roam.reset();

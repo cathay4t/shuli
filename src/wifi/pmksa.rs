@@ -31,7 +31,7 @@ use std::{
 
 use shuli_core::WifiMicAlg;
 
-use crate::{ETH_ALEN, scan::SecurityType};
+use crate::{ETH_ALEN, scan::WifiSecurityType};
 
 /// PMK lifetime (seconds): 802.11-2020 §12.7.1.6 recommends 43200
 /// (12 hours); wpa_supplicant uses the same default.
@@ -50,7 +50,7 @@ pub(crate) struct PmksaEntry {
     pub bssid: [u8; ETH_ALEN],
     /// AKM the PMKSA was created with. A PMK from one AKM family must
     /// never be used for another (e.g. a PSK PMK for SAE).
-    pub security: SecurityType,
+    pub security: WifiSecurityType,
     pub pmkid: [u8; 16],
     pub pmk: [u8; 32],
     /// MIC / KDF algorithm of the AKM the entry was created with; the
@@ -67,7 +67,7 @@ impl PmksaEntry {
     pub(crate) fn new(
         ssid: String,
         bssid: [u8; ETH_ALEN],
-        security: SecurityType,
+        security: WifiSecurityType,
         pmkid: [u8; 16],
         pmk: [u8; 32],
         mic_alg: WifiMicAlg,
@@ -93,7 +93,7 @@ impl PmksaEntry {
         &self,
         ssid: &str,
         bssid: [u8; ETH_ALEN],
-        security: SecurityType,
+        security: WifiSecurityType,
     ) -> bool {
         // FT AKMs put PMKR0/PMKR1Name in the PMKID field, not the
         // non-FT PMKID, so an entry from a non-FT AKM must never match an
@@ -189,7 +189,7 @@ impl PmksaCache {
         &mut self,
         ssid: &str,
         bssid: [u8; ETH_ALEN],
-        security: SecurityType,
+        security: WifiSecurityType,
     ) -> Option<PmksaEntry> {
         self.remove_expired();
         let now = Instant::now();
@@ -210,7 +210,7 @@ impl PmksaCache {
         &mut self,
         ssid: &str,
         bssid: [u8; ETH_ALEN],
-        security: SecurityType,
+        security: WifiSecurityType,
     ) -> Option<PmksaEntry> {
         self.remove_expired();
         let now = Instant::now();
@@ -228,7 +228,7 @@ impl PmksaCache {
         &mut self,
         ssid: &str,
         bssid: [u8; ETH_ALEN],
-        security: SecurityType,
+        security: WifiSecurityType,
     ) -> bool {
         self.remove_expired();
         self.entries
@@ -242,7 +242,7 @@ impl PmksaCache {
         &mut self,
         ssid: &str,
         bssid: [u8; ETH_ALEN],
-        security: SecurityType,
+        security: WifiSecurityType,
     ) -> Option<PmksaEntry> {
         let pos = self
             .entries

@@ -21,7 +21,8 @@ use wl_nl80211::{
 
 use super::{ControlPortMode, MlmeMode};
 use crate::{
-    ETH_ALEN, ErrorKind, SecurityType, WifiError, nl80211::extract_rsn_from_ies,
+    ETH_ALEN, ErrorKind, WifiError, WifiSecurityType,
+    nl80211::extract_rsn_from_ies,
 };
 
 /// How a configured security mode enters the connection state machine.
@@ -39,35 +40,37 @@ pub(crate) enum ConnectionEntry {
 
 /// Why `security` cannot be joined on a FullMAC wiphy.
 pub(crate) fn fullmac_security_rejection(
-    security: SecurityType,
+    security: WifiSecurityType,
 ) -> Option<&'static str> {
     match security {
-        SecurityType::Sae
-        | SecurityType::SaeExtKey
-        | SecurityType::FtSae
-        | SecurityType::FtSaeExtKey => Some(
+        WifiSecurityType::Sae
+        | WifiSecurityType::SaeExtKey
+        | WifiSecurityType::FtSae
+        | WifiSecurityType::FtSaeExtKey => Some(
             "WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)",
         ),
-        SecurityType::FtPsk => Some("802.11r FT-PSK requires a SoftMAC driver"),
-        SecurityType::Owe => {
+        WifiSecurityType::FtPsk => {
+            Some("802.11r FT-PSK requires a SoftMAC driver")
+        }
+        WifiSecurityType::Owe => {
             Some("OWE is not supported on FullMAC drivers yet")
         }
-        SecurityType::Unsupported => Some("unsupported security mode"),
-        SecurityType::Open
-        | SecurityType::Wpa2Psk
-        | SecurityType::Wpa2PskSha256
-        | SecurityType::Wpa2Ent
-        | SecurityType::Wpa2EntSha256 => None,
+        WifiSecurityType::Unsupported => Some("unsupported security mode"),
+        WifiSecurityType::Open
+        | WifiSecurityType::Wpa2Psk
+        | WifiSecurityType::Wpa2PskSha256
+        | WifiSecurityType::Wpa2Ent
+        | WifiSecurityType::Wpa2EntSha256 => None,
     }
 }
 
 /// Pick the pre-association path for one connection attempt.
 pub(crate) fn connection_entry(
-    security: SecurityType,
+    security: WifiSecurityType,
     mlme: MlmeMode,
     pmksa_in_use: bool,
 ) -> Result<ConnectionEntry, &'static str> {
-    if security == SecurityType::Unsupported {
+    if security == WifiSecurityType::Unsupported {
         return Err("unsupported security mode");
     }
     if mlme == MlmeMode::FullMac {
@@ -79,10 +82,10 @@ pub(crate) fn connection_entry(
     if pmksa_in_use
         || !matches!(
             security,
-            SecurityType::Sae
-                | SecurityType::SaeExtKey
-                | SecurityType::FtSae
-                | SecurityType::FtSaeExtKey
+            WifiSecurityType::Sae
+                | WifiSecurityType::SaeExtKey
+                | WifiSecurityType::FtSae
+                | WifiSecurityType::FtSaeExtKey
         )
     {
         Ok(ConnectionEntry::OpenSystemAuthenticate)
@@ -93,54 +96,56 @@ pub(crate) fn connection_entry(
 
 /// The RSNE sent in an association request and in 4-way Message 2.
 pub(crate) fn rsne_for_security(
-    security: SecurityType,
+    security: WifiSecurityType,
     group_mgmt_cipher: Ieee80211CipherSuite,
     pmkid: Option<[u8; 16]>,
 ) -> Vec<u8> {
     match security {
-        SecurityType::Sae => sae_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher),
-        SecurityType::SaeExtKey => {
+        WifiSecurityType::Sae => {
+            sae_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
+        }
+        WifiSecurityType::SaeExtKey => {
             sae_ext_key_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
         }
-        SecurityType::FtSae => ft_sae_ie_cipher(pmkid, group_mgmt_cipher),
-        SecurityType::FtSaeExtKey => {
+        WifiSecurityType::FtSae => ft_sae_ie_cipher(pmkid, group_mgmt_cipher),
+        WifiSecurityType::FtSaeExtKey => {
             ft_sae_ext_key_ie_cipher(pmkid, group_mgmt_cipher)
         }
-        SecurityType::Wpa2Psk => {
+        WifiSecurityType::Wpa2Psk => {
             wpa2_psk_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
         }
-        SecurityType::Wpa2PskSha256 => {
+        WifiSecurityType::Wpa2PskSha256 => {
             wpa2_psk_sha256_ie_with_pmkid_cipher(pmkid, group_mgmt_cipher)
         }
-        SecurityType::Wpa2Ent => wpa2_ent_ie_cipher(group_mgmt_cipher),
-        SecurityType::Wpa2EntSha256 => {
+        WifiSecurityType::Wpa2Ent => wpa2_ent_ie_cipher(group_mgmt_cipher),
+        WifiSecurityType::Wpa2EntSha256 => {
             wpa2_ent_sha256_ie_cipher(group_mgmt_cipher)
         }
-        SecurityType::FtPsk => ft_psk_ie_cipher(pmkid, group_mgmt_cipher),
-        SecurityType::Owe => owe_ie_cipher(group_mgmt_cipher),
-        SecurityType::Open | SecurityType::Unsupported => Vec::new(),
+        WifiSecurityType::FtPsk => ft_psk_ie_cipher(pmkid, group_mgmt_cipher),
+        WifiSecurityType::Owe => owe_ie_cipher(group_mgmt_cipher),
+        WifiSecurityType::Open | WifiSecurityType::Unsupported => Vec::new(),
     }
 }
 
-fn connect_akm(security: SecurityType) -> Ieee80211AkmSuite {
+fn connect_akm(security: WifiSecurityType) -> Ieee80211AkmSuite {
     match security {
-        SecurityType::Wpa2Psk => Ieee80211AkmSuite::Psk,
-        SecurityType::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
-        SecurityType::Wpa2Ent => Ieee80211AkmSuite::Ieee8021x,
-        SecurityType::Wpa2EntSha256 => Ieee80211AkmSuite::Ieee8021xSha256,
+        WifiSecurityType::Wpa2Psk => Ieee80211AkmSuite::Psk,
+        WifiSecurityType::Wpa2PskSha256 => Ieee80211AkmSuite::PskSha256,
+        WifiSecurityType::Wpa2Ent => Ieee80211AkmSuite::Ieee8021x,
+        WifiSecurityType::Wpa2EntSha256 => Ieee80211AkmSuite::Ieee8021xSha256,
         _ => unreachable!("validated by fullmac_security_rejection"),
     }
 }
 
 fn connect_mfp(
-    security: SecurityType,
+    security: WifiSecurityType,
     ap_mfp_capable: bool,
 ) -> Option<Nl80211UseMfp> {
     match security {
-        SecurityType::Wpa2EntSha256 => Some(Nl80211UseMfp::Required),
-        SecurityType::Wpa2Ent
-        | SecurityType::Wpa2Psk
-        | SecurityType::Wpa2PskSha256 => {
+        WifiSecurityType::Wpa2EntSha256 => Some(Nl80211UseMfp::Required),
+        WifiSecurityType::Wpa2Ent
+        | WifiSecurityType::Wpa2Psk
+        | WifiSecurityType::Wpa2PskSha256 => {
             ap_mfp_capable.then_some(Nl80211UseMfp::Required)
         }
         _ => None,
@@ -164,7 +169,7 @@ pub(crate) fn connect_request_plan(
     ssid: &str,
     bssid: [u8; ETH_ALEN],
     freq_mhz: u32,
-    security: SecurityType,
+    security: WifiSecurityType,
     group_mgmt_cipher: Ieee80211CipherSuite,
     pmkid: Option<[u8; 16]>,
     ap_mfp_capable: bool,
@@ -175,7 +180,7 @@ pub(crate) fn connect_request_plan(
             .with_ssid(ssid.to_string()));
     }
 
-    let ie = if security == SecurityType::Open {
+    let ie = if security == WifiSecurityType::Open {
         Vec::new()
     } else {
         rsne_for_security(security, group_mgmt_cipher, pmkid)
@@ -186,10 +191,10 @@ pub(crate) fn connect_request_plan(
         .mac(bssid)
         .frequency(freq_mhz)
         .auth_type(Nl80211AuthType::OpenSystem)
-        .privacy(security != SecurityType::Open)
+        .privacy(security != WifiSecurityType::Open)
         .socket_owner(true);
 
-    if security != SecurityType::Open {
+    if security != WifiSecurityType::Open {
         builder = builder
             .wpa_versions(Nl80211WpaVersions::Wpa2)
             .ciphers_pairwise(vec![Ieee80211CipherSuite::Ccmp128])
@@ -210,7 +215,7 @@ pub(crate) fn connect_request_plan(
     Ok(ConnectRequestPlan {
         attrs: builder.build(),
         assoc_wpa_ie,
-        needs_control_port: security != SecurityType::Open,
+        needs_control_port: security != WifiSecurityType::Open,
     })
 }
 
@@ -227,12 +232,12 @@ pub(crate) fn associate_request_plan(
     ssid: &str,
     bssid: [u8; ETH_ALEN],
     freq_mhz: u32,
-    security: SecurityType,
+    security: WifiSecurityType,
     ie: Vec<u8>,
     mfp: Option<Nl80211UseMfp>,
     control_port: ControlPortMode,
 ) -> AssociateRequestPlan {
-    let assoc_wpa_ie = if security == SecurityType::Owe {
+    let assoc_wpa_ie = if security == WifiSecurityType::Owe {
         extract_rsn_from_ies(&ie).unwrap_or_default()
     } else if security.is_ft() {
         // FT Message 2 is built from the FT key hierarchy.
@@ -251,7 +256,7 @@ pub(crate) fn associate_request_plan(
         builder = builder.use_mfp(mfp);
     }
     builder = builder.socket_owner(true);
-    if security != SecurityType::Open
+    if security != WifiSecurityType::Open
         && control_port == ControlPortMode::Nl80211
     {
         builder = builder.control_port_over_nl80211(true);

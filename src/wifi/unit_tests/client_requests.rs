@@ -14,19 +14,19 @@ const BSSID: [u8; ETH_ALEN] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
 const FREQ: u32 = 5180;
 const PMKID: [u8; 16] = [0x11; 16];
 
-const ALL_SECURITY: [SecurityType; 12] = [
-    SecurityType::Open,
-    SecurityType::Wpa2Psk,
-    SecurityType::Wpa2PskSha256,
-    SecurityType::Wpa2Ent,
-    SecurityType::Wpa2EntSha256,
-    SecurityType::Owe,
-    SecurityType::Sae,
-    SecurityType::FtPsk,
-    SecurityType::FtSae,
-    SecurityType::SaeExtKey,
-    SecurityType::FtSaeExtKey,
-    SecurityType::Unsupported,
+const ALL_SECURITY: [WifiSecurityType; 12] = [
+    WifiSecurityType::Open,
+    WifiSecurityType::Wpa2Psk,
+    WifiSecurityType::Wpa2PskSha256,
+    WifiSecurityType::Wpa2Ent,
+    WifiSecurityType::Wpa2EntSha256,
+    WifiSecurityType::Owe,
+    WifiSecurityType::Sae,
+    WifiSecurityType::FtPsk,
+    WifiSecurityType::FtSae,
+    WifiSecurityType::SaeExtKey,
+    WifiSecurityType::FtSaeExtKey,
+    WifiSecurityType::Unsupported,
 ];
 
 fn attr_count(attrs: &[Nl80211Attr], attr: &Nl80211Attr) -> usize {
@@ -44,7 +44,7 @@ fn connect_request_for_wpa2_psk_has_every_expected_attribute() {
         SSID,
         BSSID,
         FREQ,
-        SecurityType::Wpa2Psk,
+        WifiSecurityType::Wpa2Psk,
         Ieee80211CipherSuite::BipCmac128,
         None,
         false,
@@ -52,7 +52,7 @@ fn connect_request_for_wpa2_psk_has_every_expected_attribute() {
     )
     .expect("WPA2-PSK is supported on FullMAC");
     let rsne = rsne_for_security(
-        SecurityType::Wpa2Psk,
+        WifiSecurityType::Wpa2Psk,
         Ieee80211CipherSuite::BipCmac128,
         None,
     );
@@ -87,7 +87,7 @@ fn connect_request_open_has_no_rsn_or_control_port_state() {
         SSID,
         BSSID,
         FREQ,
-        SecurityType::Open,
+        WifiSecurityType::Open,
         Ieee80211CipherSuite::BipCmac128,
         Some(PMKID),
         true,
@@ -121,11 +121,19 @@ fn connect_request_open_has_no_rsn_or_control_port_state() {
 #[test]
 fn connect_request_mfp_matrix_matches_the_security_mode() {
     for (security, capable, expected) in [
-        (SecurityType::Wpa2Psk, false, None),
-        (SecurityType::Wpa2Psk, true, Some(Nl80211UseMfp::Required)),
-        (SecurityType::Wpa2Ent, true, Some(Nl80211UseMfp::Required)),
+        (WifiSecurityType::Wpa2Psk, false, None),
         (
-            SecurityType::Wpa2EntSha256,
+            WifiSecurityType::Wpa2Psk,
+            true,
+            Some(Nl80211UseMfp::Required),
+        ),
+        (
+            WifiSecurityType::Wpa2Ent,
+            true,
+            Some(Nl80211UseMfp::Required),
+        ),
+        (
+            WifiSecurityType::Wpa2EntSha256,
             false,
             Some(Nl80211UseMfp::Required),
         ),
@@ -156,11 +164,14 @@ fn connect_request_mfp_matrix_matches_the_security_mode() {
 #[test]
 fn fullmac_connect_uses_the_akm_for_each_supported_security_mode() {
     for (security, expected) in [
-        (SecurityType::Wpa2Psk, Ieee80211AkmSuite::Psk),
-        (SecurityType::Wpa2PskSha256, Ieee80211AkmSuite::PskSha256),
-        (SecurityType::Wpa2Ent, Ieee80211AkmSuite::Ieee8021x),
+        (WifiSecurityType::Wpa2Psk, Ieee80211AkmSuite::Psk),
         (
-            SecurityType::Wpa2EntSha256,
+            WifiSecurityType::Wpa2PskSha256,
+            Ieee80211AkmSuite::PskSha256,
+        ),
+        (WifiSecurityType::Wpa2Ent, Ieee80211AkmSuite::Ieee8021x),
+        (
+            WifiSecurityType::Wpa2EntSha256,
             Ieee80211AkmSuite::Ieee8021xSha256,
         ),
     ] {
@@ -197,29 +208,35 @@ fn fullmac_connect_uses_the_akm_for_each_supported_security_mode() {
 }
 
 #[rstest]
-#[case(SecurityType::Open, None)]
-#[case(SecurityType::Wpa2Psk, None)]
-#[case(SecurityType::FtPsk, Some("802.11r FT-PSK requires a SoftMAC driver"))]
+#[case(WifiSecurityType::Open, None)]
+#[case(WifiSecurityType::Wpa2Psk, None)]
 #[case(
-    SecurityType::Sae,
+    WifiSecurityType::FtPsk,
+    Some("802.11r FT-PSK requires a SoftMAC driver")
+)]
+#[case(
+    WifiSecurityType::Sae,
     Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
 )]
 #[case(
-    SecurityType::SaeExtKey,
+    WifiSecurityType::SaeExtKey,
     Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
 )]
 #[case(
-    SecurityType::FtSae,
+    WifiSecurityType::FtSae,
     Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
 )]
 #[case(
-    SecurityType::FtSaeExtKey,
+    WifiSecurityType::FtSaeExtKey,
     Some("WPA3-SAE requires a SoftMAC driver (NL80211_CMD_AUTHENTICATE)")
 )]
-#[case(SecurityType::Owe, Some("OWE is not supported on FullMAC drivers yet"))]
-#[case(SecurityType::Unsupported, Some("unsupported security mode"))]
+#[case(
+    WifiSecurityType::Owe,
+    Some("OWE is not supported on FullMAC drivers yet")
+)]
+#[case(WifiSecurityType::Unsupported, Some("unsupported security mode"))]
 fn fullmac_security_rejection_matches_the_connection_command(
-    #[case] security: SecurityType,
+    #[case] security: WifiSecurityType,
     #[case] expected: Option<&str>,
 ) {
     assert_eq!(fullmac_security_rejection(security), expected);
@@ -231,21 +248,21 @@ fn every_security_type_has_a_direct_connection_entry() {
         let fullmac = connection_entry(security, MlmeMode::FullMac, false);
         let softmac = connection_entry(security, MlmeMode::SoftMac, false);
         match security {
-            SecurityType::Open
-            | SecurityType::Wpa2Psk
-            | SecurityType::Wpa2PskSha256
-            | SecurityType::Wpa2Ent
-            | SecurityType::Wpa2EntSha256 => {
+            WifiSecurityType::Open
+            | WifiSecurityType::Wpa2Psk
+            | WifiSecurityType::Wpa2PskSha256
+            | WifiSecurityType::Wpa2Ent
+            | WifiSecurityType::Wpa2EntSha256 => {
                 assert_eq!(fullmac, Ok(ConnectionEntry::FullMacConnect));
                 assert_eq!(
                     softmac,
                     Ok(ConnectionEntry::OpenSystemAuthenticate)
                 );
             }
-            SecurityType::Sae
-            | SecurityType::SaeExtKey
-            | SecurityType::FtSae
-            | SecurityType::FtSaeExtKey => {
+            WifiSecurityType::Sae
+            | WifiSecurityType::SaeExtKey
+            | WifiSecurityType::FtSae
+            | WifiSecurityType::FtSaeExtKey => {
                 assert!(fullmac.is_err(), "{security:?}");
                 assert_eq!(
                     softmac,
@@ -253,7 +270,7 @@ fn every_security_type_has_a_direct_connection_entry() {
                     "{security:?}"
                 );
             }
-            SecurityType::Owe | SecurityType::FtPsk => {
+            WifiSecurityType::Owe | WifiSecurityType::FtPsk => {
                 assert!(fullmac.is_err(), "{security:?}");
                 assert_eq!(
                     softmac,
@@ -261,7 +278,7 @@ fn every_security_type_has_a_direct_connection_entry() {
                     "{security:?}"
                 );
             }
-            SecurityType::Unsupported => {
+            WifiSecurityType::Unsupported => {
                 assert!(fullmac.is_err());
                 assert!(softmac.is_err());
             }
@@ -271,7 +288,7 @@ fn every_security_type_has_a_direct_connection_entry() {
     // for SAE: the association carries the PMKID and skips the SAE
     // exchange entirely.
     assert_eq!(
-        connection_entry(SecurityType::Sae, MlmeMode::SoftMac, true),
+        connection_entry(WifiSecurityType::Sae, MlmeMode::SoftMac, true),
         Ok(ConnectionEntry::OpenSystemAuthenticate)
     );
 }
@@ -285,12 +302,12 @@ fn every_security_mode_builds_the_expected_rsne() {
             Some(PMKID),
         );
         match security {
-            SecurityType::Open | SecurityType::Unsupported => {
+            WifiSecurityType::Open | WifiSecurityType::Unsupported => {
                 assert!(ie.is_empty(), "{security:?}");
             }
-            SecurityType::Owe
-            | SecurityType::Wpa2Ent
-            | SecurityType::Wpa2EntSha256 => {
+            WifiSecurityType::Owe
+            | WifiSecurityType::Wpa2Ent
+            | WifiSecurityType::Wpa2EntSha256 => {
                 assert!(!ie.is_empty(), "{security:?}");
                 assert!(
                     !ie.windows(PMKID.len()).any(|window| window == PMKID),
@@ -311,7 +328,7 @@ fn every_security_mode_builds_the_expected_rsne() {
 #[test]
 fn associate_request_echoes_only_the_rsn_part_of_the_ies() {
     let rsne = rsne_for_security(
-        SecurityType::Owe,
+        WifiSecurityType::Owe,
         Ieee80211CipherSuite::BipCmac128,
         None,
     );
@@ -322,7 +339,7 @@ fn associate_request_echoes_only_the_rsn_part_of_the_ies() {
         SSID,
         BSSID,
         FREQ,
-        SecurityType::Owe,
+        WifiSecurityType::Owe,
         ie.clone(),
         Some(Nl80211UseMfp::Required),
         ControlPortMode::Nl80211,
@@ -351,7 +368,7 @@ fn associate_request_open_never_requests_a_control_port() {
         SSID,
         BSSID,
         FREQ,
-        SecurityType::Open,
+        WifiSecurityType::Open,
         Vec::new(),
         None,
         ControlPortMode::Nl80211,
@@ -369,7 +386,7 @@ fn associate_request_open_never_requests_a_control_port() {
 #[test]
 fn associate_ft_starts_the_4way_from_the_ft_key_hierarchy() {
     let ie = rsne_for_security(
-        SecurityType::FtPsk,
+        WifiSecurityType::FtPsk,
         Ieee80211CipherSuite::BipCmac128,
         None,
     );
@@ -378,7 +395,7 @@ fn associate_ft_starts_the_4way_from_the_ft_key_hierarchy() {
         SSID,
         BSSID,
         FREQ,
-        SecurityType::FtPsk,
+        WifiSecurityType::FtPsk,
         ie.clone(),
         None,
         ControlPortMode::RawEapol,
@@ -436,7 +453,7 @@ fn rejected_fullmac_connect_preserves_the_ssid_context() {
         SSID,
         BSSID,
         FREQ,
-        SecurityType::FtPsk,
+        WifiSecurityType::FtPsk,
         Ieee80211CipherSuite::BipCmac128,
         None,
         false,

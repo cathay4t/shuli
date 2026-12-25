@@ -187,10 +187,10 @@ fn pmksa_deauth_rejection_requires_association_phase() {
     // The canonical rejection: an AP-generated reason 9 during the
     // SAE PMKID association, before the 4-way handshake.
     for security in [
-        SecurityType::Sae,
-        SecurityType::SaeExtKey,
-        SecurityType::FtSae,
-        SecurityType::FtSaeExtKey,
+        WifiSecurityType::Sae,
+        WifiSecurityType::SaeExtKey,
+        WifiSecurityType::FtSae,
+        WifiSecurityType::FtSaeExtKey,
     ] {
         assert!(
             pmksa(security, false, reason, Some(true)),
@@ -198,14 +198,14 @@ fn pmksa_deauth_rejection_requires_association_phase() {
         );
     }
     // wpa_supplicant gates this fallback on SAE key management.
-    assert!(!pmksa(SecurityType::Wpa2Psk, false, reason, Some(true)));
+    assert!(!pmksa(WifiSecurityType::Wpa2Psk, false, reason, Some(true)));
     // Once the 4-way handshake started, the handshake-failure paths
     // own the stale-PMKSA handling.
-    assert!(!pmksa(SecurityType::Sae, true, reason, Some(true)));
+    assert!(!pmksa(WifiSecurityType::Sae, true, reason, Some(true)));
     // No cached PMKID in the attempt: nothing to reject.
     assert!(!pmksa_rejected_by_deauth(
         WifiState::Authenticating,
-        SecurityType::Sae,
+        WifiSecurityType::Sae,
         false,
         false,
         reason,
@@ -213,8 +213,8 @@ fn pmksa_deauth_rejection_requires_association_phase() {
     ));
     // A locally generated teardown or a missing origin is not the
     // AP refusing the PMKSA.
-    assert!(!pmksa(SecurityType::Sae, false, reason, Some(false)));
-    assert!(!pmksa(SecurityType::Sae, false, reason, None));
+    assert!(!pmksa(WifiSecurityType::Sae, false, reason, Some(false)));
+    assert!(!pmksa(WifiSecurityType::Sae, false, reason, None));
     // Other reasons keep their existing handling.
     for other in [
         Ieee80211ReasonCode::Unspecified,
@@ -223,14 +223,14 @@ fn pmksa_deauth_rejection_requires_association_phase() {
         Ieee80211ReasonCode::FourWayHandshakeTimeout,
     ] {
         assert!(
-            !pmksa(SecurityType::Sae, false, Some(other), Some(true)),
+            !pmksa(WifiSecurityType::Sae, false, Some(other), Some(true)),
             "{other:?} is not a PMKSA rejection"
         );
     }
     // Only an attempt in flight qualifies.
     assert!(!pmksa_rejected_by_deauth(
         WifiState::ConnectedWithoutOffloadRekey,
-        SecurityType::Sae,
+        WifiSecurityType::Sae,
         true,
         false,
         reason,
@@ -240,36 +240,36 @@ fn pmksa_deauth_rejection_requires_association_phase() {
 
 #[test]
 fn rekey_offload_akm_matches_security() {
-    assert_eq!(rekey_akm(SecurityType::Wpa2Psk), Ieee80211AkmSuite::Psk);
+    assert_eq!(rekey_akm(WifiSecurityType::Wpa2Psk), Ieee80211AkmSuite::Psk);
     assert_eq!(
-        rekey_akm(SecurityType::Wpa2PskSha256),
+        rekey_akm(WifiSecurityType::Wpa2PskSha256),
         Ieee80211AkmSuite::PskSha256
     );
     assert_eq!(
-        rekey_akm(SecurityType::Wpa2Ent),
+        rekey_akm(WifiSecurityType::Wpa2Ent),
         Ieee80211AkmSuite::Ieee8021x
     );
     assert_eq!(
-        rekey_akm(SecurityType::Wpa2EntSha256),
+        rekey_akm(WifiSecurityType::Wpa2EntSha256),
         Ieee80211AkmSuite::Ieee8021xSha256
     );
-    assert_eq!(rekey_akm(SecurityType::Owe), Ieee80211AkmSuite::Owe);
-    assert_eq!(rekey_akm(SecurityType::Sae), Ieee80211AkmSuite::Sae);
+    assert_eq!(rekey_akm(WifiSecurityType::Owe), Ieee80211AkmSuite::Owe);
+    assert_eq!(rekey_akm(WifiSecurityType::Sae), Ieee80211AkmSuite::Sae);
     assert_eq!(
-        rekey_akm(SecurityType::SaeExtKey),
+        rekey_akm(WifiSecurityType::SaeExtKey),
         Ieee80211AkmSuite::SaeGroupDependentHash
     );
-    assert_eq!(rekey_akm(SecurityType::FtPsk), Ieee80211AkmSuite::FtPsk);
-    assert_eq!(rekey_akm(SecurityType::FtSae), Ieee80211AkmSuite::FtSae);
+    assert_eq!(rekey_akm(WifiSecurityType::FtPsk), Ieee80211AkmSuite::FtPsk);
+    assert_eq!(rekey_akm(WifiSecurityType::FtSae), Ieee80211AkmSuite::FtSae);
     assert_eq!(
-        rekey_akm(SecurityType::FtSaeExtKey),
+        rekey_akm(WifiSecurityType::FtSaeExtKey),
         Ieee80211AkmSuite::FtSaeGroupDependentHash
     );
 }
 
 #[test]
 fn psk_mismatch_requires_fourway_and_ap_origin() {
-    let psk = SecurityType::Wpa2Psk;
+    let psk = WifiSecurityType::Wpa2Psk;
     assert!(could_be_psk_mismatch(
         WifiState::Authenticating,
         psk,
@@ -307,7 +307,7 @@ fn psk_mismatch_requires_fourway_and_ap_origin() {
     ));
     assert!(!could_be_psk_mismatch(
         WifiState::Authenticating,
-        SecurityType::Sae,
+        WifiSecurityType::Sae,
         false,
         true,
         Some(true)

@@ -8,13 +8,13 @@ use super::{
 };
 #[cfg(feature = "enterprise")]
 use crate::EapConfig;
-use crate::{BssInfo, NetworkConfig};
+use crate::{WifiBssInfo, WifiNetworkConfig};
 
 #[test]
 fn reset_for_update_clears_the_ptk_rekey_marker() {
     let mut link = Link {
         network: network("A"),
-        bss_info: BssInfo::default(),
+        bss_info: WifiBssInfo::default(),
         assoc_wpa_ie: Vec::new(),
         assoc_done: false,
         fourway: None,
@@ -94,8 +94,8 @@ fn wait_deadline_reuses_only_the_same_wait() {
     );
 }
 
-fn network(ssid: &str) -> NetworkConfig {
-    NetworkConfig::new(ssid)
+fn network(ssid: &str) -> WifiNetworkConfig {
+    WifiNetworkConfig::new(ssid)
 }
 
 #[test]
