@@ -4,7 +4,7 @@ use futures_util::future::{BoxFuture, ready};
 
 use super::{
     BssInfo, MAX_SCAN_SSIDS, SecurityType, best_hinted_candidate_filtered,
-    best_prefered_candidate_filtered, best_retry_candidate,
+    best_preferred_candidate_filtered, best_retry_candidate,
     best_scan_candidate, configured_hint_frequencies, extract_phy_metadata,
     extract_rates, next_scan_ssids, retry_scan_request,
     scan_trigger_is_retryable,
@@ -162,10 +162,10 @@ fn candidate(
     ssid: &str,
     signal_dbm: i32,
     bssid_last: u8,
-    prefered: bool,
+    preferred: bool,
 ) -> (BssInfo, NetworkConfig) {
     let mut network = NetworkConfig::new(ssid);
-    network.prefered = prefered;
+    network.preferred = preferred;
     (
         BssInfo {
             bssid: [0x02, 0x00, 0x00, 0x00, 0x01, bssid_last],
@@ -194,9 +194,9 @@ fn known_candidate(
     ssid: &str,
     signal_dbm: i32,
     bssid_last: u8,
-    prefered: bool,
+    preferred: bool,
 ) -> (BssInfo, NetworkConfig) {
-    let (bss, mut network) = candidate(ssid, signal_dbm, bssid_last, prefered);
+    let (bss, mut network) = candidate(ssid, signal_dbm, bssid_last, preferred);
     network.hints.known_bss = vec![KnownBss::new(bss.bssid, 2412)];
     (bss, network)
 }
@@ -227,7 +227,7 @@ fn hinted_selection_picks_the_strongest_known_bss() {
 }
 
 #[test]
-fn hinted_selection_honors_prefered_within_known_bss() {
+fn hinted_selection_honors_preferred_within_known_bss() {
     let candidates = vec![
         known_candidate("Home-SSID", -50, 1, false),
         known_candidate("Office-SSID", -70, 2, true),
@@ -248,36 +248,36 @@ fn hinted_selection_returns_none_without_a_visible_known_bss() {
 }
 
 #[test]
-fn prefered_selection_outranks_a_known_bss_of_another_network() {
+fn preferred_selection_outranks_a_known_bss_of_another_network() {
     let candidates = vec![
         known_candidate("Home-SSID", -40, 1, false),
         candidate("Requested-SSID", -80, 2, true),
     ];
     let (bss, network) =
-        best_prefered_candidate_filtered(&candidates, |_| true)
+        best_preferred_candidate_filtered(&candidates, |_| true)
             .expect("the preferred network must be selected");
     assert_eq!(network.ssid, "Requested-SSID");
     assert_eq!(bss.bssid, [0x02, 0x00, 0x00, 0x00, 0x01, 2]);
 }
 
 #[test]
-fn prefered_selection_prefers_the_requested_networks_known_bss() {
+fn preferred_selection_prefers_the_requested_networks_known_bss() {
     let candidates = vec![
         known_candidate("Requested-SSID", -70, 1, true),
         candidate("Requested-SSID", -40, 2, true),
     ];
     let (bss, network) =
-        best_prefered_candidate_filtered(&candidates, |_| true)
+        best_preferred_candidate_filtered(&candidates, |_| true)
             .expect("the preferred known BSS must be selected");
     assert_eq!(network.ssid, "Requested-SSID");
     assert_eq!(bss.bssid, [0x02, 0x00, 0x00, 0x00, 0x01, 1]);
 }
 
 #[test]
-fn prefered_selection_returns_none_without_a_visible_prefered_bss() {
+fn preferred_selection_returns_none_without_a_visible_preferred_bss() {
     let candidates = vec![known_candidate("Home-SSID", -40, 1, false)];
     assert!(
-        best_prefered_candidate_filtered(&candidates, |_| true).is_none(),
+        best_preferred_candidate_filtered(&candidates, |_| true).is_none(),
         "another network's BSS must not satisfy an explicit request"
     );
 }
@@ -374,7 +374,7 @@ fn pinned_network_selects_only_the_pinned_bss() {
         vec![(strong.clone(), network.clone()), (weak, network.clone())];
 
     // The pinned (weaker) BSS wins over the stronger one of the
-    // same network even when `prefered` would not.
+    // same network even when `preferred` would not.
     let (bss, _) = best_scan_candidate(&candidates)
         .expect("the pinned BSS must be selected");
     assert_eq!(bss.bssid, pinned_bssid);

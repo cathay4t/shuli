@@ -122,12 +122,12 @@ wifis:
 }
 
 #[test]
-fn prefered_defaults_to_false_and_maps_true() {
+fn preferred_defaults_to_false_and_maps_true() {
     let config = parse(MINIMAL_YAML);
-    assert!(!config.wifis[0].prefered);
+    assert!(!config.wifis[0].preferred);
 
     let wifi = ShuliConfig::wifi_config_for_entries("wlan0", &config.wifis);
-    assert!(!wifi.networks[0].prefered);
+    assert!(!wifi.networks[0].preferred);
 
     let config = parse(
         "\
@@ -135,11 +135,11 @@ fn prefered_defaults_to_false_and_maps_true() {
 version: 1
 wifis:
   - ssid: Home
-    prefered: true
+    preferred: true
 ",
     );
     let wifi = ShuliConfig::wifi_config_for_entries("wlan0", &config.wifis);
-    assert!(wifi.networks[0].prefered);
+    assert!(wifi.networks[0].preferred);
 }
 
 #[test]

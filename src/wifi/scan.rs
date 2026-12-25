@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Scan flow: trigger a scan, wait for results, then pick the strongest BSS
-//! matching the configured SSIDs. When a network is marked `prefered`, its
+//! matching the configured SSIDs. When a network is marked `preferred`, its
 //! strongest BSS wins over a stronger BSS of a non-preferred SSID whenever
 //! the preferred SSID is found.
 
@@ -377,7 +377,7 @@ fn configured_hint_frequencies(networks: &[NetworkConfig]) -> Vec<u32> {
 
 /// Pick the BSS to connect to from the latest scan results.
 ///
-/// A `prefered` SSID wins as long as it appears: the strongest BSS of a
+/// A `preferred` SSID wins as long as it appears: the strongest BSS of a
 /// preferred network is selected before any stronger BSS of a
 /// non-preferred network. A preferred SSID whose signal is below
 /// `DEFAULT_SWITCH_SSID_LOWER_THAN_DBM` is ignored, so a weak preferred
@@ -405,7 +405,7 @@ pub(crate) fn best_scan_candidate_filtered(
             include(bss)
                 && network.matches_bssid(&bss.bssid)
                 && network.accepts_security(bss.security)
-                && network.prefered
+                && network.preferred
                 && bss.signal_dbm >= DEFAULT_SWITCH_SSID_LOWER_THAN_DBM
         })
         .max_by(|a, b| a.0.cmp(&b.0))
@@ -440,7 +440,7 @@ fn best_hinted_candidate_filtered(
 }
 
 /// Best candidate among the networks explicitly requested as
-/// `prefered`, with the known-BSS hint preference applied within that
+/// `preferred`, with the known-BSS hint preference applied within that
 /// subset.
 ///
 /// An explicit request (`npt up <SSID>`) must be searched on every
@@ -448,17 +448,18 @@ fn best_hinted_candidate_filtered(
 /// known BSS must not hijack it. Returns `None` when no preferred
 /// network has a visible BSS, which the hinted-scan caller treats as a
 /// miss to trigger a full scan.
-fn best_prefered_candidate_filtered(
+fn best_preferred_candidate_filtered(
     candidates: &[(BssInfo, NetworkConfig)],
     include: impl Fn(&BssInfo) -> bool,
 ) -> Option<(BssInfo, NetworkConfig)> {
-    let prefered: Vec<(BssInfo, NetworkConfig)> = candidates
+    let preferred: Vec<(BssInfo, NetworkConfig)> = candidates
         .iter()
-        .filter(|(_, network)| network.prefered)
+        .filter(|(_, network)| network.preferred)
         .cloned()
         .collect();
-    best_hinted_candidate_filtered(&prefered, |bss| include(bss))
-        .or_else(|| best_scan_candidate_filtered(&prefered, |bss| include(bss)))
+    best_hinted_candidate_filtered(&preferred, |bss| include(bss)).or_else(
+        || best_scan_candidate_filtered(&preferred, |bss| include(bss)),
+    )
 }
 
 /// Best untried BSS of the same ESS after a connection attempt to
@@ -705,21 +706,21 @@ impl WifiIface {
                 })
                 .cloned()
         });
-        let prefered_configured = self
+        let preferred_configured = self
             .core
             .config
             .networks
             .iter()
-            .any(|network| network.prefered);
-        let hinted_prefered = if self.scan.hint_scan && prefered_configured {
-            best_prefered_candidate_filtered(
+            .any(|network| network.preferred);
+        let hinted_preferred = if self.scan.hint_scan && preferred_configured {
+            best_preferred_candidate_filtered(
                 &self.roam.last_scan_candidates,
                 |bss| !self.bssid_ignore.is_ignored(&bss.bssid),
             )
         } else {
             None
         };
-        let hinted_known = if self.scan.hint_scan && !prefered_configured {
+        let hinted_known = if self.scan.hint_scan && !preferred_configured {
             best_hinted_candidate_filtered(
                 &self.roam.last_scan_candidates,
                 |bss| !self.bssid_ignore.is_ignored(&bss.bssid),
@@ -735,8 +736,8 @@ impl WifiIface {
         // seen: only a full scan can tell whether it is on a channel
         // the hints of the other networks do not cover.
         let hinted_missed = self.scan.hint_scan
-            && if prefered_configured {
-                hinted_prefered.is_none()
+            && if preferred_configured {
+                hinted_preferred.is_none()
             } else {
                 self.core
                     .config
@@ -746,7 +747,7 @@ impl WifiIface {
             };
         let best =
             hinted_roam
-                .or(hinted_prefered)
+                .or(hinted_preferred)
                 .or(hinted_known)
                 .or_else(|| {
                     if hinted_missed {

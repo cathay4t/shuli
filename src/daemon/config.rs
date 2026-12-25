@@ -84,7 +84,7 @@ pub(crate) struct WifiEntry {
     /// network is chosen before a stronger BSS of another configured
     /// SSID. Defaults to `false`.
     #[serde(default)]
-    pub prefered: bool,
+    pub preferred: bool,
     /// Signal-triggered roaming while connected to this SSID: `false`
     /// disables it (BTM / 802.11v Requests are still honoured).
     /// Defaults to `true`.
@@ -898,7 +898,7 @@ impl ShuliConfig {
             network.bssid = entry.bssid;
             network.hints = entry.hints.clone();
             network.hidden = entry.hidden;
-            network.prefered = entry.prefered;
+            network.preferred = entry.preferred;
             network.roaming = entry.roaming;
             network.roaming_threshold = entry.roaming_threshold;
             network.switch_ssid_lower_than_dbm =

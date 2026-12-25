@@ -203,7 +203,7 @@ fn wifi_entry(interface: &str, ssid: &str, address: &str) -> WifiEntry {
         bssid: None,
         hints: Default::default(),
         hidden: false,
-        prefered: false,
+        preferred: false,
         roaming: true,
         roaming_threshold: shuli_wifi::DEFAULT_ROAM_THRESHOLD_DBM,
         switch_ssid_lower_than_dbm:

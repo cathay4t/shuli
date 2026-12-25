@@ -102,7 +102,7 @@ pub(crate) enum NetworkUpdate {
 /// order.
 ///
 /// Order is not part of a network's identity: scan-result selection is
-/// signal- and `prefered`-based, not position-based. A re-order therefore
+/// signal- and `preferred`-based, not position-based. A re-order therefore
 /// must not be mistaken for a configuration change, or an idempotent
 /// re-apply (e.g. the boot hand-off re-sending the same profiles) would
 /// tear down an in-flight association.

@@ -85,16 +85,16 @@ fn hidden_defaults_to_false_and_can_be_set() {
 }
 
 #[test]
-fn prefered_defaults_to_false_and_can_be_set() {
+fn preferred_defaults_to_false_and_can_be_set() {
     let mut network = NetworkConfig::new("Home-WIFI");
     assert!(
-        !network.prefered,
+        !network.preferred,
         "all SSIDs are equal until one is marked preferred"
     );
-    network.set_prefered(true);
-    assert!(network.prefered);
-    network.set_prefered(false);
-    assert!(!network.prefered);
+    network.set_preferred(true);
+    assert!(network.preferred);
+    network.set_preferred(false);
+    assert!(!network.preferred);
 }
 
 #[test]

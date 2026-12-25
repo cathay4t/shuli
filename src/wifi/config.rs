@@ -262,7 +262,7 @@ mod group_mgmt_cipher_serde {
 pub struct WifiConfig {
     pub iface_name: String,
     /// Networks to scan for and connect to. A single scan schedule
-    /// probes for all of them; when no network is marked `prefered`, the
+    /// probes for all of them; when no network is marked `preferred`, the
     /// strongest matching BSS wins and its network's passphrase is used
     /// for authentication. Roaming is configured per network (see
     /// [`NetworkConfig::roaming`]).
@@ -324,7 +324,7 @@ pub struct NetworkConfig {
     /// deserve preference over a stronger configured SSID. When no
     /// qualifying preferred SSID is found, the strongest BSS among all
     /// configured networks is chosen. Defaults to `false`.
-    pub prefered: bool,
+    pub preferred: bool,
     /// When `false`, no signal-triggered roam scans are started while
     /// connected to this SSID. Defaults to `true`.
     pub roaming: bool,
@@ -384,7 +384,7 @@ impl NetworkConfig {
             password: None,
             bssid: None,
             hints: NetworkConfigHints::default(),
-            prefered: false,
+            preferred: false,
             roaming: true,
             roaming_threshold: DEFAULT_ROAM_THRESHOLD_DBM,
             switch_ssid_lower_than_dbm: DEFAULT_SWITCH_SSID_LOWER_THAN_DBM,
@@ -428,8 +428,8 @@ impl NetworkConfig {
     /// found with a signal at or above
     /// [`DEFAULT_SWITCH_SSID_LOWER_THAN_DBM`], it is chosen before the
     /// strongest BSS of another configured SSID.
-    pub fn set_prefered(&mut self, prefered: bool) -> &mut Self {
-        self.prefered = prefered;
+    pub fn set_preferred(&mut self, preferred: bool) -> &mut Self {
+        self.preferred = preferred;
         self
     }
 

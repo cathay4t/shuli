@@ -44,4 +44,3 @@ pub use self::{
     eap_tls::{EapTlsConfig, EapTlsMethod},
     eap_tls_server::{EapTlsServer, EapTlsServerConfig},
 };
-

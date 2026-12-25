@@ -4924,7 +4924,7 @@ async fn wifi_client_exhausted_ssid_scans_for_next_ssid_immediately() {
 
     let mut config = _env.client_config("Test-WIFI-PSK", Some("12345678"));
     _env.add_network(&mut config, "Test-WIFI-OTHER", Some("12345678"));
-    config.networks[0].set_prefered(true);
+    config.networks[0].set_preferred(true);
     let mut client = WifiClient::init(vec![config]).await.expect("init");
     let state = run_until_connected(&mut client, 20).await.expect("connect");
     assert!(matches!(
