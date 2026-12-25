@@ -386,7 +386,9 @@ async fn wired_8021x_eap_tls_connect() {
     eap.client_cert = Some(format!("{CERT_DIR}/client.pem").into());
     eap.client_key = Some(format!("{CERT_DIR}/client.key").into());
     eap.server_name = Some("eap-tls.test".to_string());
-    let mut client = WiredClient::init("veth0", &eap).expect("wired client");
+    let mut client =
+        WiredClient::init_with_auth("veth0", WiredAuth::Eap(eap.clone()))
+            .expect("wired client");
 
     let mut connected = false;
     for _ in 0..20 {
@@ -536,7 +538,9 @@ async fn wired_8021x_eap_failure_is_reported() {
     eap.client_cert = Some(format!("{CERT_DIR}/client.pem").into());
     eap.client_key = Some(format!("{CERT_DIR}/client.key").into());
     eap.server_name = Some("eap-tls.test".to_string());
-    let mut client = WiredClient::init("veth0", &eap).expect("wired client");
+    let mut client =
+        WiredClient::init_with_auth("veth0", WiredAuth::Eap(eap.clone()))
+            .expect("wired client");
 
     let mut failed = false;
     for _ in 0..10 {

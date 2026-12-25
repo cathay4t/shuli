@@ -1046,7 +1046,7 @@ fn sae_ap_config() -> ApConfig {
 
 fn sae_h2e_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.sae_pwe = SaePwe::H2e;
+    security.sae_pwe = SaePwe::H2E;
     security_ap_config("Test-WIFI-SAE-H2E", security)
 }
 
@@ -1077,13 +1077,13 @@ fn sae_anti_clogging_ap_config() -> ApConfig {
 
 fn sae_hnp_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.sae_pwe = SaePwe::Hnp;
+    security.sae_pwe = SaePwe::HnP;
     security_ap_config("Test-WIFI", security)
 }
 
 fn sae_hnp_anti_clogging_ap_config() -> ApConfig {
     let mut security = sae_security();
-    security.sae_pwe = SaePwe::Hnp;
+    security.sae_pwe = SaePwe::HnP;
     security.anti_clogging_threshold = Some(0);
     security_ap_config("Test-WIFI", security)
 }
@@ -4000,7 +4000,7 @@ async fn wifi_client_sae_pmksa_reconnect() {
 async fn wifi_client_ft_sae_pmksa_reconnect() {
     init_logger();
     require_root();
-    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2E));
 
     let mut config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     config.networks[0].bssid = Some([0x02, 0, 0, 0, 1, 0]);
@@ -5220,9 +5220,9 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, _test_name: &str) {
     init_logger();
     require_root();
     let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(if sae_pwe == 0 {
-        SaePwe::Hnp
+        SaePwe::HnP
     } else {
-        SaePwe::H2e
+        SaePwe::H2E
     }));
 
     let config = _env.client_config("Test-WIFI-FT", Some("12345678"));
@@ -5382,7 +5382,7 @@ async fn ft_sae_btm_roam_with(sae_pwe: u8, _test_name: &str) {
 async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
     init_logger();
     require_root();
-    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2e));
+    let _env = WifiTestEnv::setup_ap(ft_sae_ap_config(SaePwe::H2E));
 
     let config = _env.client_config("Test-WIFI-FT", Some("12345678"));
     let mut client = WifiClient::init(vec![config]).await.expect("init");

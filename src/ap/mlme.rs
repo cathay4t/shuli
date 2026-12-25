@@ -159,8 +159,8 @@ pub(crate) fn allocate_aid(
 
 pub(crate) fn sae_pwe_allowed(pwe: SaePwe, h2e: bool) -> bool {
     match pwe {
-        SaePwe::H2e => h2e,
-        SaePwe::Hnp => !h2e,
+        SaePwe::H2E => h2e,
+        SaePwe::HnP => !h2e,
         SaePwe::Auto => true,
     }
 }

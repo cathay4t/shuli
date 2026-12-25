@@ -1394,8 +1394,8 @@ fn pmf(value: &str) -> Pmf {
 fn sae_pwe(value: &str) -> ApSaePwe {
     match value {
         "auto" => ApSaePwe::Auto,
-        "h2e" => ApSaePwe::H2e,
-        "hnp" => ApSaePwe::Hnp,
+        "h2e" => ApSaePwe::H2E,
+        "hnp" => ApSaePwe::HnP,
         other => panic!("unsupported SAE PWE mode {other}"),
     }
 }

@@ -506,7 +506,7 @@ pub(crate) fn rsne_with_pmkid(
 /// RSNXE element for the BSS (SAE H2E capability), or empty.
 pub(crate) fn rsnxe(bss: &BssConfig) -> Vec<u8> {
     if matches!(bss.security.mode, SecurityMode::Sae | SecurityMode::FtSae)
-        && bss.security.sae_pwe != crate::config::SaePwe::Hnp
+        && bss.security.sae_pwe != crate::config::SaePwe::HnP
     {
         shuli_core::sae_rsnxe()
     } else {

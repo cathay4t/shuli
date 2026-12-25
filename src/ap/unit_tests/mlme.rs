@@ -161,8 +161,8 @@ fn aid_allocation_wraps_and_skips_used_slots() {
 
 #[test]
 fn sae_commit_checks_pwe_and_group() {
-    assert!(!sae_pwe_allowed(SaePwe::H2e, false));
-    assert!(!sae_pwe_allowed(SaePwe::Hnp, true));
+    assert!(!sae_pwe_allowed(SaePwe::H2E, false));
+    assert!(!sae_pwe_allowed(SaePwe::HnP, true));
     assert!(sae_pwe_allowed(SaePwe::Auto, true));
     assert!(sae_pwe_allowed(SaePwe::Auto, false));
     assert!(!sae_group_allowed(&[19], 20));

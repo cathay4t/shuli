@@ -1107,8 +1107,10 @@ pub enum SecurityMode {
 pub enum SaePwe {
     #[default]
     Auto,
-    H2e,
-    Hnp,
+    #[serde(rename = "h2e")]
+    H2E,
+    #[serde(rename = "hnp")]
+    HnP,
 }
 
 /// Management frame protection policy.
@@ -1437,7 +1439,8 @@ impl ApConfig {
         })
     }
 
-    pub(crate) fn validate(&self) -> Result<(), WifiError> {
+    /// Validate configuration semantics and cross-field constraints.
+    pub fn validate(&self) -> Result<(), WifiError> {
         if self.radios.is_empty() {
             return Err(WifiError::new(
                 ErrorKind::InvalidConfig,

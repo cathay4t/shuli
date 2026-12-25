@@ -324,7 +324,7 @@ fn configured_order_bss() -> BssConfig {
     bss.bss_transition = true;
     bss.rrm_neighbor_report = true;
     bss.security.mode = SecurityMode::FtSae;
-    bss.security.sae_pwe = crate::config::SaePwe::H2e;
+    bss.security.sae_pwe = crate::config::SaePwe::H2E;
     bss.security.ft = Some(crate::config::FtConfig {
         mobility_domain: Some("a1b2".to_string()),
         ..Default::default()

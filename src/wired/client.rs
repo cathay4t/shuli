@@ -134,11 +134,6 @@ pub struct WiredClient {
 }
 
 impl WiredClient {
-    /// Create a wired 802.1X/EAP client (compatibility constructor).
-    pub fn init(iface_name: &str, eap: &EapConfig) -> Result<Self, WifiError> {
-        Self::init_with_auth(iface_name, WiredAuth::Eap(eap.clone()))
-    }
-
     /// Create a wired client for the selected authentication mode.
     pub fn init_with_auth(
         iface_name: &str,

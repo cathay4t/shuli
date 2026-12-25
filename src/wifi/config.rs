@@ -80,6 +80,18 @@ impl KnownBss {
             frequency_mhz,
         }
     }
+
+    /// Replace the BSSID.
+    pub fn with_bssid(mut self, bssid: [u8; 6]) -> Self {
+        self.bssid = bssid;
+        self
+    }
+
+    /// Replace the frequency in MHz.
+    pub fn with_frequency_mhz(mut self, frequency_mhz: u32) -> Self {
+        self.frequency_mhz = frequency_mhz;
+        self
+    }
 }
 
 /// Optional user-provided hints that let shuli find a network faster.
@@ -146,6 +158,78 @@ impl NetworkConfigHints {
     /// Create an empty hint set.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Replace the BSSID used by the scan-free path.
+    pub fn with_bssid(mut self, bssid: impl Into<Option<[u8; 6]>>) -> Self {
+        self.bssid = bssid.into();
+        self
+    }
+
+    /// Replace the frequency (MHz) used by the scan-free path.
+    pub fn with_frequency_mhz(
+        mut self,
+        frequency_mhz: impl Into<Option<u32>>,
+    ) -> Self {
+        self.frequency_mhz = frequency_mhz.into();
+        self
+    }
+
+    /// Replace the detected security type.
+    pub fn with_security(
+        mut self,
+        security: impl Into<Option<SecurityType>>,
+    ) -> Self {
+        self.security = security.into();
+        self
+    }
+
+    /// Replace the AP's RSNE element.
+    pub fn with_ap_rsne(mut self, ap_rsne: impl Into<Option<Vec<u8>>>) -> Self {
+        self.ap_rsne = ap_rsne.into();
+        self
+    }
+
+    /// Replace the AP's RSNXE element.
+    pub fn with_ap_rsnxe(
+        mut self,
+        ap_rsnxe: impl Into<Option<Vec<u8>>>,
+    ) -> Self {
+        self.ap_rsnxe = ap_rsnxe.into();
+        self
+    }
+
+    /// Replace the negotiated group management cipher.
+    pub fn with_group_mgmt_cipher(
+        mut self,
+        cipher: impl Into<Option<Ieee80211CipherSuite>>,
+    ) -> Self {
+        self.group_mgmt_cipher = cipher.into();
+        self
+    }
+
+    /// Replace the Mobility Domain ID of an FT-capable AP.
+    pub fn with_mdid(mut self, mdid: impl Into<Option<[u8; 2]>>) -> Self {
+        self.mdid = mdid.into();
+        self
+    }
+
+    /// Replace the FT capability octet of the AP's MDIE.
+    pub fn with_ft_capab(mut self, ft_capab: impl Into<Option<u8>>) -> Self {
+        self.ft_capab = ft_capab.into();
+        self
+    }
+
+    /// Set whether the AP advertises BSS Transition Management.
+    pub fn with_btm_support(mut self, supported: bool) -> Self {
+        self.btm_support = Some(supported);
+        self
+    }
+
+    /// Set whether the AP advertises Neighbor Report support.
+    pub fn with_rm_neighbor_report(mut self, supported: bool) -> Self {
+        self.rm_neighbor_report = Some(supported);
+        self
     }
 
     /// Replace the frequency hint list.
@@ -585,6 +669,18 @@ impl WifiConfig {
             network.set_password(password);
         }
         self.networks.push(network);
+        self
+    }
+
+    /// Chainable version of [`Self::add_network`].
+    pub fn with_network(mut self, ssid: &str, password: Option<&str>) -> Self {
+        self.add_network(ssid, password);
+        self
+    }
+
+    /// Replace the configured network list.
+    pub fn with_networks(mut self, networks: Vec<NetworkConfig>) -> Self {
+        self.networks = networks;
         self
     }
 
