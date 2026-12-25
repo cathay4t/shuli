@@ -35,6 +35,7 @@ pub const EAPOL_MIC_LEN: usize = 16;
 
 /// MIC / KDF algorithm selection, determined by the AKM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MicAlg {
     /// SAE (00-0F-AC:8): AES-CMAC MIC, KDF-Hash-Length PTK.
     AesCmac,

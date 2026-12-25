@@ -524,6 +524,10 @@ fn compute_mic(
         MicAlg::AesCmac => aes_cmac(kck, pdu),
         MicAlg::HmacSha1 => Ok(kdf::hmac_sha1_mic(kck, pdu)),
         MicAlg::HmacSha256 => Ok(kdf::hmac_sha256_mic(kck, pdu)),
+        _ => Err(WifiError::new(
+            ErrorKind::HandshakeFailed,
+            "unsupported MIC algorithm",
+        )),
     }
 }
 

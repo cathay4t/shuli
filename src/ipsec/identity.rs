@@ -8,6 +8,7 @@ use crate::error::IpsecError;
 
 /// An IKEv2 identification payload value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Identity {
     /// IPv4 or IPv6 address (ID types 1 and 5).
     Ip(IpAddr),

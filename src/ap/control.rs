@@ -16,6 +16,7 @@ use tokio::{
 
 /// Command understood by `shuli-apd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ApControlRequest {
     /// Report the running BSSes.
     Status,

@@ -285,6 +285,7 @@ impl RadioConfig {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(try_from = "u16", into = "u16")]
+#[non_exhaustive]
 pub enum ChannelWidth {
     #[default]
     Mhz20 = 20,
@@ -320,6 +321,7 @@ impl From<ChannelWidth> for u16 {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum RadioBand {
     #[default]
     Auto,
@@ -515,6 +517,7 @@ impl BssConfig {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(try_from = "u8", into = "u8")]
+#[non_exhaustive]
 pub enum MacAddrAcl {
     /// Accept stations unless they are in the deny list.
     #[default]
@@ -549,6 +552,7 @@ impl From<MacAddrAcl> for u8 {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(try_from = "u8", into = "u8")]
+#[non_exhaustive]
 pub enum IgnoreBroadcastSsid {
     /// Advertise the SSID normally (mode 0).
     #[default]
@@ -697,6 +701,7 @@ impl Default for SecurityConfig {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum SecurityMode {
     #[default]
     Open,
@@ -715,6 +720,7 @@ pub enum SecurityMode {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum SaePwe {
     #[default]
     Auto,
@@ -727,6 +733,7 @@ pub enum SaePwe {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Pmf {
     #[default]
     Disabled,
@@ -738,6 +745,7 @@ pub enum Pmf {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
+#[non_exhaustive]
 pub enum Cipher {
     #[default]
     #[serde(rename = "ccmp")]
@@ -841,6 +849,7 @@ pub struct R1khEntry {
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum EapMethod {
     #[default]
     Tls,

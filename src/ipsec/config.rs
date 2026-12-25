@@ -22,6 +22,7 @@ use crate::{error::IpsecError, identity::Identity};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum Topology {
     /// One local endpoint and one remote endpoint.
     #[default]
@@ -46,6 +47,7 @@ impl fmt::Display for Topology {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum ChildMode {
     /// ESP transport mode (host-to-host only).
     Transport,
@@ -58,6 +60,7 @@ pub enum ChildMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum EncryptionAlgorithm {
     AesCbc128,
     AesCbc192,
@@ -119,6 +122,7 @@ impl EncryptionAlgorithm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum PrfAlgorithm {
     HmacSha1,
     HmacSha2_256,
@@ -144,6 +148,7 @@ impl PrfAlgorithm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum IntegrityAlgorithm {
     None,
     HmacSha1_96,
@@ -181,6 +186,7 @@ impl IntegrityAlgorithm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum DhGroup {
     None,
     Modp2048,
@@ -448,6 +454,7 @@ pub struct XfrmConfig {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub enum AuthConfig {
     /// Pre-shared key, used with RFC 7296 PSK authentication.
     Psk(Secret),
