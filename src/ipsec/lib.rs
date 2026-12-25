@@ -30,10 +30,6 @@ mod xfrm_ownership_tests;
 #[path = "unit_tests/strongswan.rs"]
 mod strongswan_interop_tests;
 
-/// Alias for the EAP-TLS client configuration used by
-/// [`IpsecAuthConfig::EapTls`].
-pub type EapConfig = IpsecEapTlsConfig;
-
 pub use self::{
     client::{
         IpsecChildSaHandle, IpsecChildSaRemovalReason, IpsecClient, IpsecEvent,
