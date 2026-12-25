@@ -222,6 +222,7 @@ impl DhGroup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct IkeProposal {
     pub encryption: EncryptionAlgorithm,
     pub prf: PrfAlgorithm,
@@ -230,6 +231,41 @@ pub struct IkeProposal {
 }
 
 impl IkeProposal {
+    /// Create one IKE proposal from its required transforms.
+    pub fn new(
+        encryption: EncryptionAlgorithm,
+        prf: PrfAlgorithm,
+        integrity: IntegrityAlgorithm,
+        dh: DhGroup,
+    ) -> Self {
+        Self {
+            encryption,
+            prf,
+            integrity,
+            dh,
+        }
+    }
+
+    pub fn with_encryption(mut self, encryption: EncryptionAlgorithm) -> Self {
+        self.encryption = encryption;
+        self
+    }
+
+    pub fn with_prf(mut self, prf: PrfAlgorithm) -> Self {
+        self.prf = prf;
+        self
+    }
+
+    pub fn with_integrity(mut self, integrity: IntegrityAlgorithm) -> Self {
+        self.integrity = integrity;
+        self
+    }
+
+    pub fn with_dh(mut self, dh: DhGroup) -> Self {
+        self.dh = dh;
+        self
+    }
+
     /// Whether the transform combination is valid: AEAD ciphers carry
     /// their own integrity protection while other ciphers require an
     /// integrity transform (RFC 7296 section 3.3.3).
@@ -243,6 +279,7 @@ impl IkeProposal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct ChildProposal {
     pub encryption: EncryptionAlgorithm,
     pub integrity: IntegrityAlgorithm,
@@ -253,6 +290,41 @@ pub struct ChildProposal {
 }
 
 impl ChildProposal {
+    /// Create one ESP proposal from its required transforms.
+    pub fn new(
+        encryption: EncryptionAlgorithm,
+        integrity: IntegrityAlgorithm,
+        esn: bool,
+        dh: DhGroup,
+    ) -> Self {
+        Self {
+            encryption,
+            integrity,
+            esn,
+            dh,
+        }
+    }
+
+    pub fn with_encryption(mut self, encryption: EncryptionAlgorithm) -> Self {
+        self.encryption = encryption;
+        self
+    }
+
+    pub fn with_integrity(mut self, integrity: IntegrityAlgorithm) -> Self {
+        self.integrity = integrity;
+        self
+    }
+
+    pub fn with_esn(mut self, esn: bool) -> Self {
+        self.esn = esn;
+        self
+    }
+
+    pub fn with_dh(mut self, dh: DhGroup) -> Self {
+        self.dh = dh;
+        self
+    }
+
     /// Whether the transform combination is valid: AEAD ciphers carry
     /// their own integrity protection while other ciphers require an
     /// integrity transform (RFC 7296 section 3.3.3).
@@ -266,6 +338,7 @@ impl ChildProposal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct ProposalSet<T> {
     pub proposals: Vec<T>,
 }
@@ -273,6 +346,11 @@ pub struct ProposalSet<T> {
 impl<T> ProposalSet<T> {
     pub fn new(proposals: Vec<T>) -> Self {
         Self { proposals }
+    }
+
+    pub fn with_proposals(mut self, proposals: Vec<T>) -> Self {
+        self.proposals = proposals;
+        self
     }
 }
 
@@ -288,9 +366,36 @@ impl<T: Copy> From<&[T]> for ProposalSet<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct IkeConfig {
     pub proposals: ProposalSet<IkeProposal>,
     pub lifetime: Duration,
+}
+
+impl IkeConfig {
+    /// Create an IKE configuration with explicit proposals and lifetime.
+    pub fn new(
+        proposals: ProposalSet<IkeProposal>,
+        lifetime: Duration,
+    ) -> Self {
+        Self {
+            proposals,
+            lifetime,
+        }
+    }
+
+    pub fn with_proposals(
+        mut self,
+        proposals: ProposalSet<IkeProposal>,
+    ) -> Self {
+        self.proposals = proposals;
+        self
+    }
+
+    pub fn with_lifetime(mut self, lifetime: Duration) -> Self {
+        self.lifetime = lifetime;
+        self
+    }
 }
 
 impl Default for IkeConfig {
@@ -331,12 +436,54 @@ impl Default for IkeConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct ChildConfig {
     pub proposals: ProposalSet<ChildProposal>,
     pub mode: ChildMode,
     pub lifetime: Duration,
     /// Replay window size in packets.
     pub replay_window: u32,
+}
+
+impl ChildConfig {
+    /// Create a Child SA configuration with explicit proposals, mode,
+    /// lifetime, and replay window.
+    pub fn new(
+        proposals: ProposalSet<ChildProposal>,
+        mode: ChildMode,
+        lifetime: Duration,
+        replay_window: u32,
+    ) -> Self {
+        Self {
+            proposals,
+            mode,
+            lifetime,
+            replay_window,
+        }
+    }
+
+    pub fn with_proposals(
+        mut self,
+        proposals: ProposalSet<ChildProposal>,
+    ) -> Self {
+        self.proposals = proposals;
+        self
+    }
+
+    pub fn with_mode(mut self, mode: ChildMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    pub fn with_lifetime(mut self, lifetime: Duration) -> Self {
+        self.lifetime = lifetime;
+        self
+    }
+
+    pub fn with_replay_window(mut self, replay_window: u32) -> Self {
+        self.replay_window = replay_window;
+        self
+    }
 }
 
 impl Default for ChildConfig {
@@ -379,6 +526,7 @@ impl Default for ChildConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct RekeyConfig {
     /// Start IKE SA rekey after this fraction of the negotiated
     /// lifetime has elapsed, in percent.
@@ -389,6 +537,36 @@ pub struct RekeyConfig {
     /// Delay between installing a replacement Child SA and removing the
     /// old one.
     pub grace: Duration,
+}
+
+impl RekeyConfig {
+    /// Create rekey timers with explicit margins and grace period.
+    pub fn new(
+        ike_margin_percent: u8,
+        child_margin_percent: u8,
+        grace: Duration,
+    ) -> Self {
+        Self {
+            ike_margin_percent,
+            child_margin_percent,
+            grace,
+        }
+    }
+
+    pub fn with_ike_margin_percent(mut self, percent: u8) -> Self {
+        self.ike_margin_percent = percent;
+        self
+    }
+
+    pub fn with_child_margin_percent(mut self, percent: u8) -> Self {
+        self.child_margin_percent = percent;
+        self
+    }
+
+    pub fn with_grace(mut self, grace: Duration) -> Self {
+        self.grace = grace;
+        self
+    }
 }
 
 impl Default for RekeyConfig {
@@ -405,6 +583,7 @@ impl Default for RekeyConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct DpdConfig {
     /// Idle interval between liveness checks.
     pub interval: Duration,
@@ -414,6 +593,43 @@ pub struct DpdConfig {
     pub retries: u8,
     /// Whether DPD is enabled at all.
     pub enabled: bool,
+}
+
+impl DpdConfig {
+    /// Create DPD settings with explicit timers and retry budget.
+    pub fn new(
+        interval: Duration,
+        timeout: Duration,
+        retries: u8,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            interval,
+            timeout,
+            retries,
+            enabled,
+        }
+    }
+
+    pub fn with_interval(mut self, interval: Duration) -> Self {
+        self.interval = interval;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_retries(mut self, retries: u8) -> Self {
+        self.retries = retries;
+        self
+    }
+
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 impl Default for DpdConfig {
@@ -431,6 +647,7 @@ impl Default for DpdConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct XfrmConfig {
     /// Explicit XFRM interface name.  When absent, a stable name is
     /// derived from the connection name.
@@ -448,6 +665,59 @@ pub struct XfrmConfig {
     pub underlay_interface: Option<String>,
     /// Whether to use ESN on the installed SAs.
     pub esn: bool,
+}
+
+impl XfrmConfig {
+    /// Create an XFRM configuration with default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_interface(
+        mut self,
+        interface: impl Into<Option<String>>,
+    ) -> Self {
+        self.interface = interface.into();
+        self
+    }
+
+    pub fn with_if_id(mut self, if_id: impl Into<Option<u32>>) -> Self {
+        self.if_id = if_id.into();
+        self
+    }
+
+    pub fn with_reqid(mut self, reqid: impl Into<Option<u32>>) -> Self {
+        self.reqid = reqid.into();
+        self
+    }
+
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn with_mark(mut self, mark: impl Into<Option<u32>>) -> Self {
+        self.mark = mark.into();
+        self
+    }
+
+    pub fn with_mark_mask(mut self, mark_mask: u32) -> Self {
+        self.mark_mask = mark_mask;
+        self
+    }
+
+    pub fn with_underlay_interface(
+        mut self,
+        interface: impl Into<Option<String>>,
+    ) -> Self {
+        self.underlay_interface = interface.into();
+        self
+    }
+
+    pub fn with_esn(mut self, esn: bool) -> Self {
+        self.esn = esn;
+        self
+    }
 }
 
 /// Authentication material for one peer.
@@ -482,6 +752,7 @@ impl fmt::Debug for AuthConfig {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct CertificateConfig {
     /// Trust anchors used to validate the peer certificate.
     pub ca_certificates: Vec<Vec<u8>>,
@@ -517,12 +788,33 @@ impl CertificateConfig {
             certificate_requests: Vec::new(),
         }
     }
+
+    pub fn with_ca_certificates(mut self, certs: Vec<Vec<u8>>) -> Self {
+        self.ca_certificates = certs;
+        self
+    }
+
+    pub fn with_certificates(mut self, certs: Vec<Vec<u8>>) -> Self {
+        self.certificates = certs;
+        self
+    }
+
+    pub fn with_private_key(mut self, key: impl Into<Vec<u8>>) -> Self {
+        self.private_key = Secret::new(key);
+        self
+    }
+
+    pub fn with_certificate_requests(mut self, requests: Vec<Vec<u8>>) -> Self {
+        self.certificate_requests = requests;
+        self
+    }
 }
 
 /// EAP-TLS client configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct EapTlsConfig {
     /// Outer EAP identity.
     pub identity: String,
@@ -537,6 +829,37 @@ pub struct EapTlsConfig {
 }
 
 impl EapTlsConfig {
+    /// Create an EAP-TLS configuration with the outer identity.
+    pub fn new(identity: impl Into<String>) -> Self {
+        Self {
+            identity: identity.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_ca_cert(mut self, path: impl Into<Option<PathBuf>>) -> Self {
+        self.ca_cert = path.into();
+        self
+    }
+
+    pub fn with_client_cert(
+        mut self,
+        path: impl Into<Option<PathBuf>>,
+    ) -> Self {
+        self.client_cert = path.into();
+        self
+    }
+
+    pub fn with_client_key(mut self, path: impl Into<Option<PathBuf>>) -> Self {
+        self.client_key = path.into();
+        self
+    }
+
+    pub fn with_server_name(mut self, name: impl Into<Option<String>>) -> Self {
+        self.server_name = name.into();
+        self
+    }
+
     /// Validate required EAP-TLS fields.
     pub fn validate(&self) -> Result<(), IpsecError> {
         if self.identity.is_empty() {
@@ -581,6 +904,7 @@ impl From<&EapTlsConfig> for shuli_core::EapConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct LocalConfig {
     /// Local underlay address.  When absent, the kernel selects the
     /// source address for the outgoing IKE socket.
@@ -598,6 +922,54 @@ pub struct LocalConfig {
     pub request_inner_address: bool,
     /// Request DNS servers through the Configuration Payload.
     pub request_dns: bool,
+}
+
+impl LocalConfig {
+    /// Create a local endpoint configuration with the given IKE identity.
+    pub fn new(identity: Identity) -> Self {
+        Self {
+            identity,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_address(mut self, address: impl Into<Option<IpAddr>>) -> Self {
+        self.address = address.into();
+        self
+    }
+
+    pub fn with_interface(
+        mut self,
+        interface: impl Into<Option<String>>,
+    ) -> Self {
+        self.interface = interface.into();
+        self
+    }
+
+    pub fn with_identity(mut self, identity: Identity) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    pub fn with_nat_t(mut self, enabled: bool) -> Self {
+        self.nat_t = enabled;
+        self
+    }
+
+    pub fn with_request_inner_address(mut self, enabled: bool) -> Self {
+        self.request_inner_address = enabled;
+        self
+    }
+
+    pub fn with_request_dns(mut self, enabled: bool) -> Self {
+        self.request_dns = enabled;
+        self
+    }
 }
 
 impl Default for LocalConfig {
@@ -618,6 +990,7 @@ impl Default for LocalConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct RemoteConfig {
     /// Remote underlay address.  `None` for a responder that learns the
     /// address from the peer identity, or for a peer that only
@@ -627,6 +1000,31 @@ pub struct RemoteConfig {
     pub identity: Identity,
     /// Remote UDP port.  Defaults to 500.
     pub port: u16,
+}
+
+impl RemoteConfig {
+    /// Create a remote endpoint configuration with the given IKE identity.
+    pub fn new(identity: Identity) -> Self {
+        Self {
+            identity,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_address(mut self, address: impl Into<Option<IpAddr>>) -> Self {
+        self.address = address.into();
+        self
+    }
+
+    pub fn with_identity(mut self, identity: Identity) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
 }
 
 impl Default for RemoteConfig {
@@ -643,16 +1041,48 @@ impl Default for RemoteConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct PeerConfig {
     pub remote: RemoteConfig,
     pub selectors: TrafficSelectorPair,
     pub auth: AuthConfig,
 }
 
+impl PeerConfig {
+    /// Create one peer configuration.
+    pub fn new(
+        remote: RemoteConfig,
+        selectors: TrafficSelectorPair,
+        auth: AuthConfig,
+    ) -> Self {
+        Self {
+            remote,
+            selectors,
+            auth,
+        }
+    }
+
+    pub fn with_remote(mut self, remote: RemoteConfig) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    pub fn with_selectors(mut self, selectors: TrafficSelectorPair) -> Self {
+        self.selectors = selectors;
+        self
+    }
+
+    pub fn with_auth(mut self, auth: AuthConfig) -> Self {
+        self.auth = auth;
+        self
+    }
+}
+
 /// A pair of local and remote traffic selectors.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct TrafficSelectorPair {
     pub local: Vec<TrafficSelector>,
     pub remote: Vec<TrafficSelector>,
@@ -664,6 +1094,16 @@ impl TrafficSelectorPair {
         remote: Vec<TrafficSelector>,
     ) -> Self {
         Self { local, remote }
+    }
+
+    pub fn with_local(mut self, local: Vec<TrafficSelector>) -> Self {
+        self.local = local;
+        self
+    }
+
+    pub fn with_remote(mut self, remote: Vec<TrafficSelector>) -> Self {
+        self.remote = remote;
+        self
     }
 
     /// Host-to-host selector pair for `local` and `remote`.
@@ -716,6 +1156,7 @@ fn family(addr: IpAddr) -> u8 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct TrafficSelector {
     pub start: IpAddr,
     pub end: IpAddr,
@@ -725,6 +1166,44 @@ pub struct TrafficSelector {
 }
 
 impl TrafficSelector {
+    /// Create a traffic selector with explicit bounds and protocol.
+    pub fn new(
+        start: IpAddr,
+        end: IpAddr,
+        protocol: u8,
+        start_port: u16,
+        end_port: u16,
+    ) -> Self {
+        Self {
+            start,
+            end,
+            protocol,
+            start_port,
+            end_port,
+        }
+    }
+
+    pub fn with_start(mut self, start: IpAddr) -> Self {
+        self.start = start;
+        self
+    }
+
+    pub fn with_end(mut self, end: IpAddr) -> Self {
+        self.end = end;
+        self
+    }
+
+    pub fn with_protocol(mut self, protocol: u8) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    pub fn with_ports(mut self, start_port: u16, end_port: u16) -> Self {
+        self.start_port = start_port;
+        self.end_port = end_port;
+        self
+    }
+
     /// A single host with any protocol and port.
     pub fn host(address: IpAddr) -> Self {
         Self {
@@ -826,6 +1305,7 @@ impl TrafficSelector {
 
 /// An IP address with a prefix length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct IpNet {
     address: IpAddr,
     prefix_len: u8,
@@ -1016,6 +1496,7 @@ impl<'de> serde::Deserialize<'de> for Secret {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+#[non_exhaustive]
 pub struct IpsecConfig {
     pub name: String,
     pub topology: Topology,
@@ -1029,6 +1510,65 @@ pub struct IpsecConfig {
 }
 
 impl IpsecConfig {
+    /// Create a connection with its name, local endpoint, and peers.
+    pub fn new(
+        name: impl Into<String>,
+        local: LocalConfig,
+        peers: Vec<PeerConfig>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            topology: Topology::default(),
+            local,
+            peers,
+            ike: IkeConfig::default(),
+            child: ChildConfig::default(),
+            xfrm: XfrmConfig::default(),
+            rekey: RekeyConfig::default(),
+            dpd: DpdConfig::default(),
+        }
+    }
+
+    pub fn with_topology(mut self, topology: Topology) -> Self {
+        self.topology = topology;
+        self
+    }
+
+    pub fn with_local(mut self, local: LocalConfig) -> Self {
+        self.local = local;
+        self
+    }
+
+    pub fn with_peers(mut self, peers: Vec<PeerConfig>) -> Self {
+        self.peers = peers;
+        self
+    }
+
+    pub fn with_ike(mut self, ike: IkeConfig) -> Self {
+        self.ike = ike;
+        self
+    }
+
+    pub fn with_child(mut self, child: ChildConfig) -> Self {
+        self.child = child;
+        self
+    }
+
+    pub fn with_xfrm(mut self, xfrm: XfrmConfig) -> Self {
+        self.xfrm = xfrm;
+        self
+    }
+
+    pub fn with_rekey(mut self, rekey: RekeyConfig) -> Self {
+        self.rekey = rekey;
+        self
+    }
+
+    pub fn with_dpd(mut self, dpd: DpdConfig) -> Self {
+        self.dpd = dpd;
+        self
+    }
+
     /// Validate structural configuration.  Kernel-dependent checks
     /// (`if_id` collisions, interface existence) belong to
     /// [`crate::XfrmManager`].

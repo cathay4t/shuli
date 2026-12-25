@@ -282,15 +282,15 @@ impl MacsecEntry {
                 "macsec.ckn is required without 'eap'",
             )
         })?;
-        let mut config = shuli_wired::MacsecConfig::new(
+        let config = shuli_wired::MacsecConfig::new(
             parse_hex("macsec.cak", cak)?,
             parse_hex("macsec.ckn", ckn)?,
-        );
-        config.key_server_priority = self.key_server_priority;
-        config.can_be_key_server = self.can_be_key_server;
-        config.macsec_iface = self.macsec_iface.clone();
-        config.replay_window = self.replay_window;
-        config.encrypt = self.encrypt;
+        )
+        .with_key_server_priority(self.key_server_priority)
+        .with_can_be_key_server(self.can_be_key_server)
+        .with_macsec_iface(self.macsec_iface.clone())
+        .with_replay_window(self.replay_window)
+        .with_encrypt(self.encrypt);
         config.validate()?;
         Ok(config)
     }
@@ -304,14 +304,13 @@ impl MacsecEntry {
                 "macsec.cak and macsec.ckn must be omitted with 'eap'",
             ));
         }
-        let config = shuli_wired::MacsecEapConfig {
-            cak_bits: self.eap_cak_bits,
-            key_server_priority: self.key_server_priority,
-            can_be_key_server: self.can_be_key_server,
-            macsec_iface: self.macsec_iface.clone(),
-            replay_window: self.replay_window,
-            encrypt: self.encrypt,
-        };
+        let config = shuli_wired::MacsecEapConfig::new()
+            .with_cak_bits(self.eap_cak_bits)
+            .with_key_server_priority(self.key_server_priority)
+            .with_can_be_key_server(self.can_be_key_server)
+            .with_macsec_iface(self.macsec_iface.clone())
+            .with_replay_window(self.replay_window)
+            .with_encrypt(self.encrypt);
         config.validate()?;
         Ok(config)
     }
@@ -596,43 +595,44 @@ impl IpsecEntry {
             .iter()
             .map(|peer| peer.to_lib(local_ip))
             .collect::<Result<Vec<_>, _>>()?;
-        let config = shuli_ipsec::IpsecConfig {
-            name: self.name.clone(),
-            topology: parse_topology(&self.topology)?,
-            local: shuli_ipsec::LocalConfig {
-                address: local_ip,
-                interface: self.local.interface.clone(),
-                identity: local_identity,
-                port: self.local.port,
-                nat_t: self.local.nat_t,
-                request_inner_address: self.local.request_inner_address,
-                request_dns: self.local.request_dns,
-            },
-            peers,
-            ike: shuli_ipsec::IkeConfig::default(),
-            child: shuli_ipsec::ChildConfig {
-                mode: self.child_mode()?,
-                lifetime: std::time::Duration::from_secs(self.child_lifetime),
-                ..shuli_ipsec::ChildConfig::default()
-            },
-            xfrm: shuli_ipsec::XfrmConfig {
-                interface: self.xfrm.interface.clone(),
-                if_id: self.xfrm.if_id,
-                reqid: self.xfrm.reqid,
-                priority: self.xfrm.priority,
-                mark: self.xfrm.mark,
-                mark_mask: self.xfrm.mark_mask,
-                underlay_interface: self.xfrm.underlay_interface.clone(),
-                esn: false,
-            },
-            rekey: shuli_ipsec::RekeyConfig::default(),
-            dpd: shuli_ipsec::DpdConfig {
-                interval: std::time::Duration::from_secs(self.dpd.interval),
-                timeout: std::time::Duration::from_secs(self.dpd.timeout),
-                retries: self.dpd.retries,
-                enabled: self.dpd.enabled,
-            },
-        };
+        let local = shuli_ipsec::LocalConfig::new(local_identity)
+            .with_address(local_ip)
+            .with_interface(self.local.interface.clone())
+            .with_port(self.local.port)
+            .with_nat_t(self.local.nat_t)
+            .with_request_inner_address(self.local.request_inner_address)
+            .with_request_dns(self.local.request_dns);
+        let config =
+            shuli_ipsec::IpsecConfig::new(self.name.clone(), local, peers)
+                .with_topology(parse_topology(&self.topology)?)
+                .with_ike(shuli_ipsec::IkeConfig::default())
+                .with_child(
+                    shuli_ipsec::ChildConfig::default()
+                        .with_mode(self.child_mode()?)
+                        .with_lifetime(std::time::Duration::from_secs(
+                            self.child_lifetime,
+                        )),
+                )
+                .with_xfrm(
+                    shuli_ipsec::XfrmConfig::new()
+                        .with_interface(self.xfrm.interface.clone())
+                        .with_if_id(self.xfrm.if_id)
+                        .with_reqid(self.xfrm.reqid)
+                        .with_priority(self.xfrm.priority)
+                        .with_mark(self.xfrm.mark)
+                        .with_mark_mask(self.xfrm.mark_mask)
+                        .with_underlay_interface(
+                            self.xfrm.underlay_interface.clone(),
+                        )
+                        .with_esn(false),
+                )
+                .with_rekey(shuli_ipsec::RekeyConfig::default())
+                .with_dpd(shuli_ipsec::DpdConfig::new(
+                    std::time::Duration::from_secs(self.dpd.interval),
+                    std::time::Duration::from_secs(self.dpd.timeout),
+                    self.dpd.retries,
+                    self.dpd.enabled,
+                ));
         config.validate().map_err(ipsec_error)?;
         Ok(config)
     }
@@ -681,15 +681,13 @@ impl IpsecPeerEntry {
                 None => shuli_ipsec::Identity::Any,
             },
         };
-        Ok(shuli_ipsec::PeerConfig {
-            remote: shuli_ipsec::RemoteConfig {
-                address: remote_ip,
-                identity: remote_identity,
-                port: self.remote.port,
-            },
-            selectors: self.selector_pair()?,
-            auth: self.auth.to_lib()?,
-        })
+        Ok(shuli_ipsec::PeerConfig::new(
+            shuli_ipsec::RemoteConfig::new(remote_identity)
+                .with_address(remote_ip)
+                .with_port(self.remote.port),
+            self.selector_pair()?,
+            self.auth.to_lib()?,
+        ))
     }
 }
 
@@ -728,13 +726,13 @@ impl IpsecAuthEntry {
         }
         if let Some(eap) = &self.eap_tls {
             return Ok(shuli_ipsec::AuthConfig::EapTls(
-                shuli_ipsec::EapTlsConfig {
-                    identity: eap.identity.clone(),
-                    ca_cert: eap.ca_cert.as_ref().map(PathBuf::from),
-                    client_cert: eap.client_cert.as_ref().map(PathBuf::from),
-                    client_key: eap.client_key.as_ref().map(PathBuf::from),
-                    server_name: eap.server_name.clone(),
-                },
+                shuli_ipsec::EapTlsConfig::new(eap.identity.clone())
+                    .with_ca_cert(eap.ca_cert.as_ref().map(PathBuf::from))
+                    .with_client_cert(
+                        eap.client_cert.as_ref().map(PathBuf::from),
+                    )
+                    .with_client_key(eap.client_key.as_ref().map(PathBuf::from))
+                    .with_server_name(eap.server_name.clone()),
             ));
         }
         let certificate = self.certificate.as_ref().unwrap();

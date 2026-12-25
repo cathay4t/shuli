@@ -18,6 +18,7 @@ const HE_PHY_RATE: u8 = 0xfa;
 
 /// Top-level daemon configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ApConfig {
     /// Unix domain socket used by `shuli-apctl`.
     #[serde(default)]
@@ -29,6 +30,7 @@ pub struct ApConfig {
 
 /// One AP radio (wiphy) and its BSSes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RadioConfig {
     /// Wiphy name, e.g. `phy1`.
     #[serde(default)]
@@ -142,6 +144,150 @@ impl Default for RadioConfig {
 }
 
 impl RadioConfig {
+    /// Create a radio configuration for a channel and legacy mode.
+    pub fn new(channel: u32, hw_mode: impl Into<String>) -> Self {
+        Self {
+            channel,
+            hw_mode: hw_mode.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_phy(mut self, phy: impl Into<Option<String>>) -> Self {
+        self.phy = phy.into();
+        self
+    }
+
+    pub fn with_interface(
+        mut self,
+        interface: impl Into<Option<String>>,
+    ) -> Self {
+        self.interface = interface.into();
+        self
+    }
+
+    pub fn with_channel(mut self, channel: u32) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    pub fn with_hw_mode(mut self, hw_mode: impl Into<String>) -> Self {
+        self.hw_mode = hw_mode.into();
+        self
+    }
+
+    pub fn with_band(mut self, band: RadioBand) -> Self {
+        self.band = band;
+        self
+    }
+
+    pub fn with_beacon_int(mut self, beacon_int: u16) -> Self {
+        self.beacon_int = beacon_int;
+        self
+    }
+
+    pub fn with_supported_rates(
+        mut self,
+        rates: impl Into<Option<Vec<u16>>>,
+    ) -> Self {
+        self.supported_rates = rates.into();
+        self
+    }
+
+    pub fn with_basic_rates(
+        mut self,
+        rates: impl Into<Option<Vec<u16>>>,
+    ) -> Self {
+        self.basic_rates = rates.into();
+        self
+    }
+
+    pub fn with_country(mut self, country: impl Into<Option<String>>) -> Self {
+        self.country = country.into();
+        self
+    }
+
+    pub fn with_ieee80211d(mut self, enabled: bool) -> Self {
+        self.ieee80211d = enabled;
+        self
+    }
+
+    pub fn with_ieee80211n(mut self, enabled: bool) -> Self {
+        self.ieee80211n = enabled;
+        self
+    }
+
+    pub fn with_require_ht(mut self, required: bool) -> Self {
+        self.require_ht = required;
+        self
+    }
+
+    pub fn with_channel_width(mut self, width: ChannelWidth) -> Self {
+        self.channel_width = width;
+        self
+    }
+
+    pub fn with_secondary_channel(
+        mut self,
+        channel: impl Into<Option<i8>>,
+    ) -> Self {
+        self.secondary_channel = channel.into();
+        self
+    }
+
+    pub fn with_center_channel(
+        mut self,
+        channel: impl Into<Option<u32>>,
+    ) -> Self {
+        self.center_channel = channel.into();
+        self
+    }
+
+    pub fn with_ieee80211ac(mut self, enabled: bool) -> Self {
+        self.ieee80211ac = enabled;
+        self
+    }
+
+    pub fn with_require_vht(mut self, required: bool) -> Self {
+        self.require_vht = required;
+        self
+    }
+
+    pub fn with_ieee80211ax(mut self, enabled: bool) -> Self {
+        self.ieee80211ax = enabled;
+        self
+    }
+
+    pub fn with_require_he(mut self, required: bool) -> Self {
+        self.require_he = required;
+        self
+    }
+
+    pub fn with_ieee80211be(mut self, enabled: bool) -> Self {
+        self.ieee80211be = enabled;
+        self
+    }
+
+    pub fn with_require_eht(mut self, required: bool) -> Self {
+        self.require_eht = required;
+        self
+    }
+
+    pub fn with_acs(mut self, enabled: bool) -> Self {
+        self.acs = enabled;
+        self
+    }
+
+    pub fn with_ieee80211h(mut self, enabled: bool) -> Self {
+        self.ieee80211h = enabled;
+        self
+    }
+
+    pub fn with_bss(mut self, bss: Vec<BssConfig>) -> Self {
+        self.bss = bss;
+        self
+    }
+
     pub(crate) fn is_6ghz(&self) -> bool {
         self.band == RadioBand::Ghz6
     }
@@ -385,6 +531,7 @@ fn rate_allowed_in_mode(rate: u16, hw_mode: &str) -> bool {
 
 /// One BSS (SSID) on a radio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BssConfig {
     pub ssid: String,
     /// Interface name. The primary BSS uses the radio interface; secondary
@@ -500,6 +647,116 @@ impl BssConfig {
         self
     }
 
+    pub fn with_interface(
+        mut self,
+        interface: impl Into<Option<String>>,
+    ) -> Self {
+        self.interface = interface.into();
+        self
+    }
+
+    pub fn with_bssid(mut self, bssid: impl Into<Option<[u8; 6]>>) -> Self {
+        self.bssid = bssid.into();
+        self
+    }
+
+    pub fn with_dtim_period(mut self, dtim_period: u8) -> Self {
+        self.dtim_period = dtim_period;
+        self
+    }
+
+    pub fn with_ignore_broadcast_ssid(
+        mut self,
+        mode: IgnoreBroadcastSsid,
+    ) -> Self {
+        self.ignore_broadcast_ssid = mode;
+        self
+    }
+
+    pub fn with_hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
+    pub fn with_wmm_enabled(mut self, enabled: bool) -> Self {
+        self.wmm_enabled = enabled;
+        self
+    }
+
+    pub fn with_wmm_uapsd(mut self, enabled: bool) -> Self {
+        self.wmm_uapsd = enabled;
+        self
+    }
+
+    pub fn with_max_num_sta(mut self, limit: u16) -> Self {
+        self.max_num_sta = limit;
+        self
+    }
+
+    pub fn with_ap_max_inactivity(mut self, seconds: u16) -> Self {
+        self.ap_max_inactivity = seconds;
+        self
+    }
+
+    pub fn with_max_listen_interval(mut self, interval: u16) -> Self {
+        self.max_listen_interval = interval;
+        self
+    }
+
+    pub fn with_bridge(mut self, bridge: impl Into<Option<String>>) -> Self {
+        self.bridge = bridge.into();
+        self
+    }
+
+    pub fn with_ap_isolate(mut self, isolate: bool) -> Self {
+        self.ap_isolate = isolate;
+        self
+    }
+
+    pub fn with_macaddr_acl(mut self, acl: MacAddrAcl) -> Self {
+        self.macaddr_acl = acl;
+        self
+    }
+
+    pub fn with_accept_mac_file(
+        mut self,
+        path: impl Into<Option<PathBuf>>,
+    ) -> Self {
+        self.accept_mac_file = path.into();
+        self
+    }
+
+    pub fn with_deny_mac_file(
+        mut self,
+        path: impl Into<Option<PathBuf>>,
+    ) -> Self {
+        self.deny_mac_file = path.into();
+        self
+    }
+
+    pub fn with_wpa_group_rekey(mut self, seconds: u32) -> Self {
+        self.wpa_group_rekey = seconds;
+        self
+    }
+
+    pub fn with_wpa_ptk_rekey(mut self, seconds: u32) -> Self {
+        self.wpa_ptk_rekey = seconds;
+        self
+    }
+
+    pub fn with_nas_identifier(
+        mut self,
+        identifier: impl Into<Option<String>>,
+    ) -> Self {
+        self.nas_identifier = identifier.into();
+        self
+    }
+
+    pub fn with_security(mut self, security: SecurityConfig) -> Self {
+        self.security = security;
+        self
+    }
+
     /// Effective hidden-SSID mode, honoring the legacy `hidden` flag.
     pub(crate) fn hidden_ssid_mode(&self) -> IgnoreBroadcastSsid {
         if self.ignore_broadcast_ssid != IgnoreBroadcastSsid::Visible {
@@ -588,6 +845,132 @@ impl From<IgnoreBroadcastSsid> for u8 {
 }
 
 impl SecurityConfig {
+    /// Create a security configuration with the given mode and defaults.
+    pub fn new(mode: SecurityMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_mode(mut self, mode: SecurityMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    pub fn with_passphrase(
+        mut self,
+        passphrase: impl Into<Option<String>>,
+    ) -> Self {
+        self.passphrase = passphrase.into();
+        self
+    }
+
+    pub fn with_wpa_psk_file(
+        mut self,
+        path: impl Into<Option<PathBuf>>,
+    ) -> Self {
+        self.wpa_psk_file = path.into();
+        self
+    }
+
+    pub fn with_sae_password(
+        mut self,
+        password: impl Into<Option<String>>,
+    ) -> Self {
+        self.sae_password = password.into();
+        self
+    }
+
+    pub fn with_sae_password_id(
+        mut self,
+        identifier: impl Into<Option<String>>,
+    ) -> Self {
+        self.sae_password_id = identifier.into();
+        self
+    }
+
+    pub fn with_sae_pwe(mut self, pwe: SaePwe) -> Self {
+        self.sae_pwe = pwe;
+        self
+    }
+
+    pub fn with_sae_groups(mut self, groups: Vec<u16>) -> Self {
+        self.sae_groups = groups;
+        self
+    }
+
+    pub fn with_pmf(mut self, pmf: Pmf) -> Self {
+        self.pmf = pmf;
+        self
+    }
+
+    pub fn with_ocv(mut self, enabled: bool) -> Self {
+        self.ocv = enabled;
+        self
+    }
+
+    pub fn with_beacon_prot(mut self, enabled: bool) -> Self {
+        self.beacon_prot = enabled;
+        self
+    }
+
+    pub fn with_pairwise_cipher(mut self, cipher: Cipher) -> Self {
+        self.pairwise_cipher = cipher;
+        self
+    }
+
+    pub fn with_group_cipher(mut self, cipher: Cipher) -> Self {
+        self.group_cipher = cipher;
+        self
+    }
+
+    pub fn with_group_mgmt_cipher(mut self, cipher: Cipher) -> Self {
+        self.group_mgmt_cipher = cipher;
+        self
+    }
+
+    pub fn with_transition_disable(
+        mut self,
+        bitmap: impl Into<Option<u8>>,
+    ) -> Self {
+        self.transition_disable = bitmap.into();
+        self
+    }
+
+    pub fn with_extended_key_id(mut self, enabled: bool) -> Self {
+        self.extended_key_id = enabled;
+        self
+    }
+
+    pub fn with_anti_clogging_threshold(
+        mut self,
+        threshold: impl Into<Option<u32>>,
+    ) -> Self {
+        self.anti_clogging_threshold = threshold.into();
+        self
+    }
+
+    pub fn with_pmksa_cache_lifetime(mut self, seconds: u32) -> Self {
+        self.pmksa_cache_lifetime = seconds;
+        self
+    }
+
+    pub fn with_okc(mut self, enabled: bool) -> Self {
+        self.okc = enabled;
+        self
+    }
+
+    pub fn with_ft(mut self, ft: impl Into<Option<FtConfig>>) -> Self {
+        self.ft = ft.into();
+        self
+    }
+
+    pub fn with_eap(mut self, eap: impl Into<Option<EapServerConfig>>) -> Self {
+        self.eap = eap.into();
+        self
+    }
+
     /// WPA2-PSK with a passphrase.
     pub fn wpa2_psk(passphrase: &str) -> Self {
         Self {
@@ -610,6 +993,7 @@ impl SecurityConfig {
 
 /// Security configuration of a BSS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SecurityConfig {
     #[serde(default)]
     pub mode: SecurityMode,
@@ -815,6 +1199,7 @@ impl Cipher {
 
 /// Fast BSS Transition AP configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FtConfig {
     /// Mobility domain, 2 octets hex (e.g. `a1b2`).
     #[serde(default)]
@@ -829,19 +1214,112 @@ pub struct FtConfig {
     pub r1kh: Vec<R1khEntry>,
 }
 
+impl FtConfig {
+    /// Create an FT configuration with a mobility domain.
+    pub fn new(mobility_domain: impl Into<String>) -> Self {
+        Self {
+            mobility_domain: Some(mobility_domain.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_mobility_domain(
+        mut self,
+        domain: impl Into<Option<String>>,
+    ) -> Self {
+        self.mobility_domain = domain.into();
+        self
+    }
+
+    pub fn with_r0_key_lifetime(
+        mut self,
+        lifetime: impl Into<Option<u32>>,
+    ) -> Self {
+        self.r0_key_lifetime = lifetime.into();
+        self
+    }
+
+    pub fn with_pmk_r1_push(mut self, enabled: bool) -> Self {
+        self.pmk_r1_push = enabled;
+        self
+    }
+
+    pub fn with_r0kh(mut self, entries: Vec<R0khEntry>) -> Self {
+        self.r0kh = entries;
+        self
+    }
+
+    pub fn with_r1kh(mut self, entries: Vec<R1khEntry>) -> Self {
+        self.r1kh = entries;
+        self
+    }
+}
+
 /// R0KH key entry (`r0kh=<bssid> <nas-id> <key>`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct R0khEntry {
     pub bssid: String,
     pub nas_id: String,
     pub key: String,
 }
 
+impl R0khEntry {
+    /// Create an R0KH key entry.
+    pub fn new(
+        bssid: impl Into<String>,
+        nas_id: impl Into<String>,
+        key: impl Into<String>,
+    ) -> Self {
+        Self {
+            bssid: bssid.into(),
+            nas_id: nas_id.into(),
+            key: key.into(),
+        }
+    }
+
+    pub fn with_bssid(mut self, bssid: impl Into<String>) -> Self {
+        self.bssid = bssid.into();
+        self
+    }
+
+    pub fn with_nas_id(mut self, nas_id: impl Into<String>) -> Self {
+        self.nas_id = nas_id.into();
+        self
+    }
+
+    pub fn with_key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+}
+
 /// R1KH key entry (`r1kh=<bssid> <key>`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct R1khEntry {
     pub bssid: String,
     pub key: String,
+}
+
+impl R1khEntry {
+    /// Create an R1KH key entry.
+    pub fn new(bssid: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            bssid: bssid.into(),
+            key: key.into(),
+        }
+    }
+
+    pub fn with_bssid(mut self, bssid: impl Into<String>) -> Self {
+        self.bssid = bssid.into();
+        self
+    }
+
+    pub fn with_key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
 }
 
 /// EAP method implemented by the built-in authenticator.
@@ -859,6 +1337,7 @@ pub enum EapMethod {
 
 /// Internal EAP server configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EapServerConfig {
     #[serde(default)]
     pub method: EapMethod,
@@ -873,7 +1352,64 @@ pub struct EapServerConfig {
     pub users: Option<String>,
 }
 
+impl EapServerConfig {
+    /// Create an EAP server configuration with the selected method.
+    pub fn new(method: EapMethod) -> Self {
+        Self {
+            method,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_method(mut self, method: EapMethod) -> Self {
+        self.method = method;
+        self
+    }
+
+    pub fn with_ca_cert(mut self, path: impl Into<String>) -> Self {
+        self.ca_cert = path.into();
+        self
+    }
+
+    pub fn with_server_cert(mut self, path: impl Into<String>) -> Self {
+        self.server_cert = path.into();
+        self
+    }
+
+    pub fn with_private_key(mut self, path: impl Into<String>) -> Self {
+        self.private_key = path.into();
+        self
+    }
+
+    pub fn with_users(mut self, users: impl Into<Option<String>>) -> Self {
+        self.users = users.into();
+        self
+    }
+}
+
 impl ApConfig {
+    /// Create an AP configuration with the given radios.
+    pub fn new(radios: Vec<RadioConfig>) -> Self {
+        Self {
+            control_socket: None,
+            radios,
+        }
+    }
+
+    /// Set the control socket path.
+    pub fn with_control_socket(
+        mut self,
+        socket: impl Into<Option<PathBuf>>,
+    ) -> Self {
+        self.control_socket = socket.into();
+        self
+    }
+
+    pub fn with_radios(mut self, radios: Vec<RadioConfig>) -> Self {
+        self.radios = radios;
+        self
+    }
+
     /// Load and deserialize a YAML configuration file.
     pub fn load(path: &Path) -> Result<Self, WifiError> {
         let content = std::fs::read_to_string(path).map_err(|e| {

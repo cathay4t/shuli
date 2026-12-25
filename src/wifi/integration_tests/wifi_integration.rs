@@ -714,19 +714,15 @@ fn control_request(
     }
 }
 
+fn test_radio(channel: u32, hw_mode: &str, bss: Vec<BssConfig>) -> RadioConfig {
+    RadioConfig::new(channel, hw_mode)
+        .with_interface(Some(AP_NIC.to_string()))
+        .with_bss(bss)
+}
+
 /// Configuration for a plain open AP with `ssid` on `wifi_ap`.
 fn open_ap_config(ssid: &str) -> ApConfig {
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![BssConfig::new(ssid)],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(1, "g", vec![BssConfig::new(ssid)])])
 }
 
 fn bridge_ap_config() -> ApConfig {
@@ -899,30 +895,18 @@ fn psk_ap_config(
     bss_transition: bool,
     rrm: bool,
 ) -> ApConfig {
-    let mut bss = BssConfig::new(ssid);
-    bss.security = SecurityConfig {
-        mode,
-        passphrase: Some(passphrase.to_string()),
-        pmf,
-        ..Default::default()
-    };
+    let mut bss = BssConfig::new(ssid).with_security(
+        SecurityConfig::new(mode)
+            .with_passphrase(passphrase.to_string())
+            .with_pmf(pmf),
+    );
     if bss_transition {
         bss = bss.with_bss_transition();
     }
     if rrm {
         bss = bss.with_rrm_neighbor_report();
     }
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![bss],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(1, "g", vec![bss])])
 }
 
 fn base_psk_ap_config() -> ApConfig {
@@ -954,23 +938,11 @@ fn psk_file_ap_config() -> ApConfig {
     let path = test_path("wpa_psk_file");
     std::fs::write(&path, format!("{HWSIM0_PERM_MAC} 12345678\n"))
         .expect("write per-station PSK file");
-    let mut bss = BssConfig::new("Test-WIFI-PSK-File");
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
-        wpa_psk_file: Some(path),
-        ..Default::default()
-    };
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![bss],
-            ..Default::default()
-        }],
-    }
+    let bss = BssConfig::new("Test-WIFI-PSK-File").with_security(
+        SecurityConfig::new(SecurityMode::Wpa2Psk)
+            .with_wpa_psk_file(Some(path)),
+    );
+    ApConfig::new(vec![test_radio(1, "g", vec![bss])])
 }
 
 fn pmf_psk_ap_config() -> ApConfig {
@@ -1030,25 +1002,20 @@ fn sha256_psk_ap_config() -> ApConfig {
 #[cfg(feature = "enterprise")]
 fn eap_server_config() -> EapServerConfig {
     let cert_dir = test_path("certs").display().to_string();
-    EapServerConfig {
-        method: shuli_ap::EapMethod::Tls,
-        ca_cert: format!("{cert_dir}/ca.pem"),
-        server_cert: format!("{cert_dir}/server.pem"),
-        private_key: format!("{cert_dir}/server.key"),
-        users: Some(test_path("eap_users").display().to_string()),
-    }
+    EapServerConfig::new(shuli_ap::EapMethod::Tls)
+        .with_ca_cert(format!("{cert_dir}/ca.pem"))
+        .with_server_cert(format!("{cert_dir}/server.pem"))
+        .with_private_key(format!("{cert_dir}/server.key"))
+        .with_users(Some(test_path("eap_users").display().to_string()))
 }
 
 #[cfg(feature = "enterprise")]
 fn wpa2_eap_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-EAP",
-        SecurityConfig {
-            mode: SecurityMode::Wpa2Eap,
-            pmf: Pmf::Disabled,
-            eap: Some(eap_server_config()),
-            ..Default::default()
-        },
+        SecurityConfig::new(SecurityMode::Wpa2Eap)
+            .with_pmf(Pmf::Disabled)
+            .with_eap(eap_server_config()),
     )
 }
 
@@ -1056,39 +1023,22 @@ fn wpa2_eap_ap_config() -> ApConfig {
 fn wpa3_eap_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-EAP3",
-        SecurityConfig {
-            mode: SecurityMode::Wpa3Eap,
-            pmf: Pmf::Required,
-            eap: Some(eap_server_config()),
-            ..Default::default()
-        },
+        SecurityConfig::new(SecurityMode::Wpa3Eap)
+            .with_pmf(Pmf::Required)
+            .with_eap(eap_server_config()),
     )
 }
 
 fn security_ap_config(ssid: &str, security: SecurityConfig) -> ApConfig {
-    let mut bss = BssConfig::new(ssid);
-    bss.security = security;
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![bss],
-            ..Default::default()
-        }],
-    }
+    let bss = BssConfig::new(ssid).with_security(security);
+    ApConfig::new(vec![test_radio(1, "g", vec![bss])])
 }
 
 fn sae_security() -> SecurityConfig {
-    SecurityConfig {
-        mode: SecurityMode::Sae,
-        sae_password: Some("12345678".to_string()),
-        sae_pwe: SaePwe::Auto,
-        pmf: Pmf::Required,
-        ..Default::default()
-    }
+    SecurityConfig::new(SecurityMode::Sae)
+        .with_sae_password("12345678".to_string())
+        .with_sae_pwe(SaePwe::Auto)
+        .with_pmf(Pmf::Required)
 }
 
 fn sae_ap_config() -> ApConfig {
@@ -1116,11 +1066,7 @@ fn sae_group_ap_config(group: u16) -> ApConfig {
 fn owe_ap_config() -> ApConfig {
     security_ap_config(
         "Test-WIFI-OWE",
-        SecurityConfig {
-            mode: SecurityMode::Owe,
-            pmf: Pmf::Required,
-            ..Default::default()
-        },
+        SecurityConfig::new(SecurityMode::Owe).with_pmf(Pmf::Required),
     )
 }
 
@@ -1180,48 +1126,32 @@ fn sae_ext_key_id_ap_config() -> ApConfig {
 }
 
 fn psk_bss(ssid: &str, bssid: Option<[u8; 6]>) -> BssConfig {
-    let mut bss = BssConfig::new(ssid);
-    bss.bssid = bssid;
-    bss.security = SecurityConfig {
-        mode: SecurityMode::Wpa2Psk,
-        passphrase: Some("12345678".to_string()),
-        ..Default::default()
-    };
-    bss
+    BssConfig::new(ssid).with_bssid(bssid).with_security(
+        SecurityConfig::new(SecurityMode::Wpa2Psk)
+            .with_passphrase("12345678".to_string()),
+    )
 }
 
 fn two_ssid_ap_config() -> ApConfig {
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![
-                psk_bss("Test-WIFI-PSK", None),
-                psk_bss("Test-WIFI-OTHER", Some([0x02, 0, 0, 0, 3, 0])),
-            ],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(
+        1,
+        "g",
+        vec![
+            psk_bss("Test-WIFI-PSK", None),
+            psk_bss("Test-WIFI-OTHER", Some([0x02, 0, 0, 0, 3, 0])),
+        ],
+    )])
 }
 
 fn same_ssid_two_bss_ap_config() -> ApConfig {
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![
-                psk_bss("Test-WIFI-PSK", None),
-                psk_bss("Test-WIFI-PSK", Some([0x02, 0, 0, 0, 3, 2])),
-            ],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(
+        1,
+        "g",
+        vec![
+            psk_bss("Test-WIFI-PSK", None),
+            psk_bss("Test-WIFI-PSK", Some([0x02, 0, 0, 0, 3, 2])),
+        ],
+    )])
 }
 
 fn okc_ap_config() -> ApConfig {
@@ -1233,17 +1163,7 @@ fn okc_ap_config() -> ApConfig {
         .with_bss_transition()
         .with_rrm_neighbor_report();
     secondary.security.okc = true;
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![primary, secondary],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(1, "g", vec![primary, secondary])])
 }
 
 fn tkip_ap_config() -> ApConfig {
@@ -5170,41 +5090,19 @@ async fn wifi_client_resume_cancels_retry_backoff() {
 
 /// FT key holder configuration shared by both BSSes of the test ESS.
 fn ft_config() -> FtConfig {
-    FtConfig {
-        mobility_domain: Some("a1b2".to_string()),
-        r0_key_lifetime: Some(10000),
-        pmk_r1_push: true,
-        r0kh: vec![
-            R0khEntry {
-                bssid: "02:00:00:00:01:00".to_string(),
-                nas_id: "ap1".to_string(),
-                key: "000102030405060708090a0b0c0d0e0f\
-                      000102030405060708090a0b0c0d0e0f"
-                    .to_string(),
-            },
-            R0khEntry {
-                bssid: "02:00:00:00:03:00".to_string(),
-                nas_id: "ap2".to_string(),
-                key: "000102030405060708090a0b0c0d0e0f\
-                      000102030405060708090a0b0c0d0e0f"
-                    .to_string(),
-            },
-        ],
-        r1kh: vec![
-            R1khEntry {
-                bssid: "02:00:00:00:01:00".to_string(),
-                key: "000102030405060708090a0b0c0d0e0f\
-                      000102030405060708090a0b0c0d0e0f"
-                    .to_string(),
-            },
-            R1khEntry {
-                bssid: "02:00:00:00:03:00".to_string(),
-                key: "000102030405060708090a0b0c0d0e0f\
-                      000102030405060708090a0b0c0d0e0f"
-                    .to_string(),
-            },
-        ],
-    }
+    let key =
+        "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f";
+    FtConfig::new("a1b2")
+        .with_r0_key_lifetime(10000)
+        .with_pmk_r1_push(true)
+        .with_r0kh(vec![
+            R0khEntry::new("02:00:00:00:01:00", "ap1", key),
+            R0khEntry::new("02:00:00:00:03:00", "ap2", key),
+        ])
+        .with_r1kh(vec![
+            R1khEntry::new("02:00:00:00:01:00", key),
+            R1khEntry::new("02:00:00:00:03:00", key),
+        ])
 }
 
 /// Two-BSS FT-SAE topology on a single radio: both BSSes share the
@@ -5222,28 +5120,15 @@ fn ft_sae_ap_config(sae_pwe: SaePwe) -> ApConfig {
     secondary.bssid = Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]);
     secondary.nas_identifier = Some("ap2".to_string());
     secondary.security = security;
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![primary, secondary],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(1, "g", vec![primary, secondary])])
 }
 
 /// Same topology with FT-PSK (WPA2, optional PMF, BTM/11k enabled).
 fn ft_psk_ap_config() -> ApConfig {
-    let mut security = SecurityConfig {
-        mode: SecurityMode::FtPsk,
-        passphrase: Some("12345678".to_string()),
-        pmf: Pmf::Optional,
-        ..Default::default()
-    };
-    security.ft = Some(ft_config());
+    let security = SecurityConfig::new(SecurityMode::FtPsk)
+        .with_passphrase("12345678".to_string())
+        .with_pmf(Pmf::Optional)
+        .with_ft(ft_config());
     let mut primary = BssConfig::new("Test-WIFI-FT")
         .with_bss_transition()
         .with_rrm_neighbor_report();
@@ -5255,17 +5140,7 @@ fn ft_psk_ap_config() -> ApConfig {
     secondary.bssid = Some([0x02, 0x00, 0x00, 0x00, 0x03, 0x00]);
     secondary.nas_identifier = Some("ap2".to_string());
     secondary.security = security;
-    ApConfig {
-        control_socket: None,
-        radios: vec![RadioConfig {
-            interface: Some(AP_NIC.to_string()),
-            channel: 1,
-            hw_mode: "g".to_string(),
-            band: Default::default(),
-            bss: vec![primary, secondary],
-            ..Default::default()
-        }],
-    }
+    ApConfig::new(vec![test_radio(1, "g", vec![primary, secondary])])
 }
 
 fn ft_psk_signal_ap_config() -> ApConfig {
@@ -5277,14 +5152,10 @@ fn ft_psk_signal_ap_config() -> ApConfig {
     let band = primary.band;
     config.radios = vec![
         primary,
-        RadioConfig {
-            interface: Some(AP_NIC2.to_string()),
-            channel,
-            hw_mode,
-            band,
-            bss: vec![secondary],
-            ..Default::default()
-        },
+        RadioConfig::new(channel, hw_mode)
+            .with_interface(Some(AP_NIC2.to_string()))
+            .with_band(band)
+            .with_bss(vec![secondary]),
     ];
     config
 }
@@ -6056,27 +5927,13 @@ impl TwoApEnv {
         let socket = test_path("apd2.sock");
         let config_path = test_path("apd2.yml");
         let _ = std::fs::remove_file(&socket);
-        let config = ApConfig {
-            control_socket: Some(socket.clone()),
-            radios: vec![
-                RadioConfig {
-                    interface: Some(AP_NIC.to_string()),
-                    channel: 1,
-                    hw_mode: "g".to_string(),
-                    band: Default::default(),
-                    bss: vec![ap1],
-                    ..Default::default()
-                },
-                RadioConfig {
-                    interface: Some(AP_NIC2.to_string()),
-                    channel: 1,
-                    hw_mode: "g".to_string(),
-                    band: Default::default(),
-                    bss: vec![ap2],
-                    ..Default::default()
-                },
-            ],
-        };
+        let config = ApConfig::new(vec![
+            test_radio(1, "g", vec![ap1]),
+            RadioConfig::new(1, "g")
+                .with_interface(Some(AP_NIC2.to_string()))
+                .with_bss(vec![ap2]),
+        ])
+        .with_control_socket(socket.clone());
         std::fs::write(&config_path, config.to_yaml().unwrap())
             .expect("write two-AP config");
         let bin = apd_bin();

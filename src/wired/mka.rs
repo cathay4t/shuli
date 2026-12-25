@@ -639,6 +639,7 @@ impl MkaPdu {
 
 /// MACsec/MKA configuration for one wired port.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct MacsecConfig {
     /// Connectivity Association Key: 16 or 32 octets.
     pub cak: Vec<u8>,
@@ -674,6 +675,39 @@ impl MacsecConfig {
     /// [`DEFAULT_MACSEC_IFACE`].
     pub fn macsec_iface_name(&self) -> &str {
         self.macsec_iface.as_deref().unwrap_or(DEFAULT_MACSEC_IFACE)
+    }
+
+    /// Set the Key Server Priority (lower wins).
+    pub fn with_key_server_priority(mut self, priority: u8) -> Self {
+        self.key_server_priority = priority;
+        self
+    }
+
+    /// Allow this participant to be elected Key Server.
+    pub fn with_can_be_key_server(mut self, enabled: bool) -> Self {
+        self.can_be_key_server = enabled;
+        self
+    }
+
+    /// Set the MACsec netdev name.
+    pub fn with_macsec_iface(
+        mut self,
+        iface: impl Into<Option<String>>,
+    ) -> Self {
+        self.macsec_iface = iface.into();
+        self
+    }
+
+    /// Set the replay protection window.
+    pub fn with_replay_window(mut self, window: u32) -> Self {
+        self.replay_window = window;
+        self
+    }
+
+    /// Enable or disable frame encryption.
+    pub fn with_encrypt(mut self, enabled: bool) -> Self {
+        self.encrypt = enabled;
+        self
     }
 
     /// Validate the CAK/CKN sizes.
@@ -724,6 +758,7 @@ impl std::fmt::Debug for MacsecConfig {
 
 /// MACsec/MKA settings for keys derived from a completed EAP exchange.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MacsecEapConfig {
     /// EAP-derived CAK length in bits: 128 (default) or 256.
     pub cak_bits: u16,
@@ -754,6 +789,50 @@ impl Default for MacsecEapConfig {
 }
 
 impl MacsecEapConfig {
+    /// Create a configuration with the default EAP-derived MACsec settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the EAP-derived CAK length in bits (128 or 256).
+    pub fn with_cak_bits(mut self, bits: u16) -> Self {
+        self.cak_bits = bits;
+        self
+    }
+
+    /// Set the Key Server Priority (lower wins).
+    pub fn with_key_server_priority(mut self, priority: u8) -> Self {
+        self.key_server_priority = priority;
+        self
+    }
+
+    /// Allow this participant to be elected Key Server.
+    pub fn with_can_be_key_server(mut self, enabled: bool) -> Self {
+        self.can_be_key_server = enabled;
+        self
+    }
+
+    /// Set the MACsec netdev name.
+    pub fn with_macsec_iface(
+        mut self,
+        iface: impl Into<Option<String>>,
+    ) -> Self {
+        self.macsec_iface = iface.into();
+        self
+    }
+
+    /// Set the replay protection window.
+    pub fn with_replay_window(mut self, window: u32) -> Self {
+        self.replay_window = window;
+        self
+    }
+
+    /// Enable or disable frame encryption.
+    pub fn with_encrypt(mut self, enabled: bool) -> Self {
+        self.encrypt = enabled;
+        self
+    }
+
     /// Name of the MACsec netdev, defaulting to
     /// [`DEFAULT_MACSEC_IFACE`].
     pub fn macsec_iface_name(&self) -> &str {

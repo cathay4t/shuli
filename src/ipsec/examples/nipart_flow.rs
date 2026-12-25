@@ -36,36 +36,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let local_inner = IpAddr::V4(std::net::Ipv4Addr::new(10, 99, 0, 1));
     let remote_inner = IpAddr::V4(std::net::Ipv4Addr::new(10, 99, 0, 2));
-    let config = IpsecConfig {
-        name: "example".to_string(),
-        topology: Topology::PointToPoint,
-        local: LocalConfig {
-            address: Some(local),
-            interface: None,
-            identity: Identity::Fqdn("local.example".to_string()),
-            port: 500,
-            nat_t: true,
-            request_inner_address: false,
-            request_dns: false,
-        },
-        peers: vec![PeerConfig {
-            remote: RemoteConfig {
-                address: Some(remote),
-                identity: Identity::Fqdn("remote.example".to_string()),
-                port: 500,
-            },
-            selectors: TrafficSelectorPair::hosts(local_inner, remote_inner),
-            auth: AuthConfig::Psk(Secret::from(psk.as_str())),
-        }],
-        ike: IkeConfig::default(),
-        child: ChildConfig::default(),
-        xfrm: XfrmConfig {
-            interface: interface_name,
-            ..XfrmConfig::default()
-        },
-        rekey: RekeyConfig::default(),
-        dpd: DpdConfig::default(),
-    };
+    let local = LocalConfig::new(Identity::Fqdn("local.example".to_string()))
+        .with_address(local);
+    let remote =
+        RemoteConfig::new(Identity::Fqdn("remote.example".to_string()))
+            .with_address(remote);
+    let config = IpsecConfig::new(
+        "example",
+        local,
+        vec![PeerConfig::new(
+            remote,
+            TrafficSelectorPair::hosts(local_inner, remote_inner),
+            AuthConfig::Psk(Secret::from(psk.as_str())),
+        )],
+    )
+    .with_topology(Topology::PointToPoint)
+    .with_ike(IkeConfig::default())
+    .with_child(ChildConfig::default())
+    .with_xfrm(XfrmConfig::new().with_interface(interface_name))
+    .with_rekey(RekeyConfig::default())
+    .with_dpd(DpdConfig::default());
 
     let mut client = IpsecClient::init(vec![config.clone()]).await?;
     let mut manager = XfrmManager::new().await?;

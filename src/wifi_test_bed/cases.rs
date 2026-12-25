@@ -231,84 +231,105 @@ impl Case {
             .enumerate()
             .map(|(index, bss)| {
                 let security = bss.security.ap_config(eap_user_file, eap);
-                BssConfig {
-                    ssid: bss.ssid.clone(),
-                    interface: None,
-                    bssid: bss.bssid.as_deref().and_then(parse_mac).or_else(
-                        || (index == 0).then_some(primary_bssid).flatten(),
-                    ),
-                    dtim_period: options.dtim_period.unwrap_or(bss.dtim_period),
-                    ignore_broadcast_ssid: hidden_ssid_mode(
+                let bssid =
+                    bss.bssid.as_deref().and_then(parse_mac).or_else(|| {
+                        (index == 0).then_some(primary_bssid).flatten()
+                    });
+                let mut config = BssConfig::new(&bss.ssid)
+                    .with_bssid(bssid)
+                    .with_dtim_period(
+                        options.dtim_period.unwrap_or(bss.dtim_period),
+                    )
+                    .with_ignore_broadcast_ssid(hidden_ssid_mode(
                         bss.ignore_broadcast_ssid,
-                    ),
-                    hidden: bss.hidden,
-                    wmm_enabled: options.wmm.unwrap_or(bss.wmm_enabled),
-                    wmm_uapsd: options.wmm_uapsd.unwrap_or(bss.wmm_uapsd),
-                    max_num_sta: options.max_num_sta.unwrap_or(bss.max_num_sta),
-                    ap_max_inactivity: options
-                        .ap_max_inactivity
-                        .unwrap_or(bss.ap_max_inactivity),
-                    max_listen_interval: bss.max_listen_interval,
-                    bridge: None,
-                    ap_isolate: bss.ap_isolate,
-                    macaddr_acl: match bss.mac_acl {
+                    ))
+                    .with_hidden(bss.hidden)
+                    .with_wmm_enabled(options.wmm.unwrap_or(bss.wmm_enabled))
+                    .with_wmm_uapsd(options.wmm_uapsd.unwrap_or(bss.wmm_uapsd))
+                    .with_max_num_sta(
+                        options.max_num_sta.unwrap_or(bss.max_num_sta),
+                    )
+                    .with_ap_max_inactivity(
+                        options
+                            .ap_max_inactivity
+                            .unwrap_or(bss.ap_max_inactivity),
+                    )
+                    .with_max_listen_interval(bss.max_listen_interval)
+                    .with_ap_isolate(bss.ap_isolate)
+                    .with_macaddr_acl(match bss.mac_acl {
                         Some("allow") => {
                             shuli_ap::MacAddrAcl::DenyUnlessAccepted
                         }
                         _ => shuli_ap::MacAddrAcl::AcceptUnlessDenied,
-                    },
-                    accept_mac_file: None,
-                    deny_mac_file: None,
-                    wpa_group_rekey: bss.wpa_group_rekey,
-                    wpa_ptk_rekey: bss.wpa_ptk_rekey,
-                    bss_transition: bss.bss_transition,
-                    rrm_neighbor_report: bss.rrm_neighbor_report,
-                    nas_identifier: bss.nas_identifier.clone(),
-                    security,
+                    })
+                    .with_wpa_group_rekey(bss.wpa_group_rekey)
+                    .with_wpa_ptk_rekey(bss.wpa_ptk_rekey)
+                    .with_nas_identifier(bss.nas_identifier.clone())
+                    .with_security(security);
+                if bss.bss_transition {
+                    config = config.with_bss_transition();
                 }
+                if bss.rrm_neighbor_report {
+                    config = config.with_rrm_neighbor_report();
+                }
+                config
             })
             .collect();
         let channel_width = options.channel_width.unwrap_or(self.channel_width);
         let channel_width = ChannelWidth::try_from(channel_width)
             .expect("CLI validates channel width");
-        ApConfig {
-            control_socket: Some(control_socket.to_path_buf()),
-            radios: vec![RadioConfig {
-                phy: None,
-                interface: Some(interface.to_string()),
-                channel,
-                hw_mode,
-                band: options.band.unwrap_or(self.band),
-                beacon_int: options.beacon_int.unwrap_or(self.beacon_int),
-                supported_rates: options
-                    .supported_rates
-                    .clone()
-                    .or_else(|| self.supported_rates.clone()),
-                basic_rates: options
-                    .basic_rates
-                    .clone()
-                    .or_else(|| self.basic_rates.clone()),
-                ieee80211d: country.is_some()
-                    && (options.country.is_some() || self.ieee80211d),
-                country,
-                ieee80211n: options.ieee80211n.unwrap_or(self.ieee80211n),
-                require_ht: options.require_ht.unwrap_or(self.require_ht),
-                channel_width,
-                secondary_channel: options
-                    .secondary_channel
-                    .or(self.secondary_channel),
-                center_channel: options.center_channel.or(self.center_channel),
-                ieee80211ac: options.ieee80211ac.unwrap_or(self.ieee80211ac),
-                require_vht: options.require_vht.unwrap_or(self.require_vht),
-                ieee80211ax: options.ieee80211ax.unwrap_or(self.ieee80211ax),
-                require_he: options.require_he.unwrap_or(self.require_he),
-                ieee80211be: options.ieee80211be.unwrap_or(self.ieee80211be),
-                require_eht: options.require_eht.unwrap_or(self.require_eht),
-                acs: options.acs.unwrap_or(self.acs),
-                ieee80211h: options.ieee80211h.unwrap_or(self.ieee80211h),
-                bss,
-            }],
-        }
+        ApConfig::new(vec![
+            RadioConfig::new(channel, hw_mode)
+                .with_interface(Some(interface.to_string()))
+                .with_band(options.band.unwrap_or(self.band))
+                .with_beacon_int(options.beacon_int.unwrap_or(self.beacon_int))
+                .with_supported_rates(
+                    options
+                        .supported_rates
+                        .clone()
+                        .or_else(|| self.supported_rates.clone()),
+                )
+                .with_basic_rates(
+                    options
+                        .basic_rates
+                        .clone()
+                        .or_else(|| self.basic_rates.clone()),
+                )
+                .with_ieee80211d(
+                    country.is_some()
+                        && (options.country.is_some() || self.ieee80211d),
+                )
+                .with_country(country)
+                .with_ieee80211n(options.ieee80211n.unwrap_or(self.ieee80211n))
+                .with_require_ht(options.require_ht.unwrap_or(self.require_ht))
+                .with_channel_width(channel_width)
+                .with_secondary_channel(
+                    options.secondary_channel.or(self.secondary_channel),
+                )
+                .with_center_channel(
+                    options.center_channel.or(self.center_channel),
+                )
+                .with_ieee80211ac(
+                    options.ieee80211ac.unwrap_or(self.ieee80211ac),
+                )
+                .with_require_vht(
+                    options.require_vht.unwrap_or(self.require_vht),
+                )
+                .with_ieee80211ax(
+                    options.ieee80211ax.unwrap_or(self.ieee80211ax),
+                )
+                .with_require_he(options.require_he.unwrap_or(self.require_he))
+                .with_ieee80211be(
+                    options.ieee80211be.unwrap_or(self.ieee80211be),
+                )
+                .with_require_eht(
+                    options.require_eht.unwrap_or(self.require_eht),
+                )
+                .with_acs(options.acs.unwrap_or(self.acs))
+                .with_ieee80211h(options.ieee80211h.unwrap_or(self.ieee80211h))
+                .with_bss(bss),
+        ])
+        .with_control_socket(control_socket.to_path_buf())
     }
 
     pub(crate) fn station_payload(
@@ -493,40 +514,50 @@ impl Security {
         eap_user_file: &Path,
         eap_paths: &EapPaths,
     ) -> SecurityConfig {
-        SecurityConfig {
-            mode: security_mode(self.mode),
-            passphrase: self.passphrase.map(str::to_string),
-            wpa_psk_file: None,
-            sae_password: self.sae_password.map(str::to_string),
-            sae_password_id: self.sae_password_id.map(str::to_string),
-            sae_pwe: self.sae_pwe.map(sae_pwe).unwrap_or_default(),
-            sae_groups: self.sae_groups.clone().unwrap_or_else(|| vec![19]),
-            pmf: self.pmf.map(pmf).unwrap_or_default(),
-            ocv: self.ocv,
-            beacon_prot: self.beacon_prot,
-            pairwise_cipher: self
-                .pairwise_cipher
-                .map(cipher)
-                .unwrap_or_default(),
-            group_cipher: self.group_cipher.map(cipher).unwrap_or_default(),
-            group_mgmt_cipher: self
-                .group_mgmt_cipher
-                .map(cipher)
-                .unwrap_or(Cipher::BipCmac128),
-            transition_disable: self.transition_disable,
-            extended_key_id: self.extended_key_id,
-            anti_clogging_threshold: self.anti_clogging_threshold,
-            pmksa_cache_lifetime: self.pmksa_cache_lifetime.unwrap_or(43200),
-            okc: self.okc,
-            ft: self.ft.as_ref().map(ft_config),
-            eap: self.eap.then(|| EapServerConfig {
-                method: shuli_ap::EapMethod::Tls,
-                ca_cert: eap_paths.ca_cert.display().to_string(),
-                server_cert: eap_paths.server_cert.display().to_string(),
-                private_key: eap_paths.server_key.display().to_string(),
-                users: Some(eap_user_file.display().to_string()),
-            }),
+        let mut config = SecurityConfig::new(security_mode(self.mode))
+            .with_passphrase(self.passphrase.map(str::to_string))
+            .with_sae_password(self.sae_password.map(str::to_string))
+            .with_sae_password_id(self.sae_password_id.map(str::to_string))
+            .with_sae_pwe(self.sae_pwe.map(sae_pwe).unwrap_or_default())
+            .with_sae_groups(
+                self.sae_groups.clone().unwrap_or_else(|| vec![19]),
+            )
+            .with_pmf(self.pmf.map(pmf).unwrap_or_default())
+            .with_ocv(self.ocv)
+            .with_beacon_prot(self.beacon_prot)
+            .with_pairwise_cipher(
+                self.pairwise_cipher.map(cipher).unwrap_or_default(),
+            )
+            .with_group_cipher(
+                self.group_cipher.map(cipher).unwrap_or_default(),
+            )
+            .with_group_mgmt_cipher(
+                self.group_mgmt_cipher
+                    .map(cipher)
+                    .unwrap_or(Cipher::BipCmac128),
+            )
+            .with_transition_disable(self.transition_disable)
+            .with_extended_key_id(self.extended_key_id)
+            .with_anti_clogging_threshold(self.anti_clogging_threshold)
+            .with_pmksa_cache_lifetime(
+                self.pmksa_cache_lifetime.unwrap_or(43200),
+            )
+            .with_okc(self.okc)
+            .with_ft(self.ft.as_ref().map(ft_config));
+        if self.eap {
+            config = config.with_eap(
+                EapServerConfig::new(shuli_ap::EapMethod::Tls)
+                    .with_ca_cert(eap_paths.ca_cert.display().to_string())
+                    .with_server_cert(
+                        eap_paths.server_cert.display().to_string(),
+                    )
+                    .with_private_key(
+                        eap_paths.server_key.display().to_string(),
+                    )
+                    .with_users(Some(eap_user_file.display().to_string())),
+            );
         }
+        config
     }
 }
 
@@ -1385,29 +1416,28 @@ fn cipher(value: &str) -> Cipher {
 }
 
 fn ft_config(ft: &Ft) -> FtConfig {
-    FtConfig {
-        mobility_domain: Some(ft.mobility_domain.to_string()),
-        r0_key_lifetime: Some(10000),
-        pmk_r1_push: true,
-        r0kh: ft
-            .key_holders
-            .iter()
-            .enumerate()
-            .map(|(index, bssid)| R0khEntry {
-                bssid: bssid.clone(),
-                nas_id: format!("ap{}", index + 1),
-                key: FT_KEY.to_string(),
-            })
-            .collect(),
-        r1kh: ft
-            .key_holders
-            .iter()
-            .map(|bssid| R1khEntry {
-                bssid: bssid.clone(),
-                key: FT_KEY.to_string(),
-            })
-            .collect(),
-    }
+    FtConfig::new(ft.mobility_domain)
+        .with_r0_key_lifetime(10000)
+        .with_pmk_r1_push(true)
+        .with_r0kh(
+            ft.key_holders
+                .iter()
+                .enumerate()
+                .map(|(index, bssid)| {
+                    R0khEntry::new(
+                        bssid.clone(),
+                        format!("ap{}", index + 1),
+                        FT_KEY,
+                    )
+                })
+                .collect(),
+        )
+        .with_r1kh(
+            ft.key_holders
+                .iter()
+                .map(|bssid| R1khEntry::new(bssid.clone(), FT_KEY))
+                .collect(),
+        )
 }
 
 pub(crate) fn parse_mac(value: &str) -> Option<[u8; 6]> {
