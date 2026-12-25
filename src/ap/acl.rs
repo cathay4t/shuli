@@ -4,9 +4,7 @@
 
 use std::path::Path;
 
-use shuli_core::{ErrorKind, WifiError};
-
-use crate::config::ApMacAddrAcl;
+use crate::{ApError, ApErrorKind, config::ApMacAddrAcl};
 
 #[derive(Default)]
 pub(crate) struct MacAcl {
@@ -20,7 +18,7 @@ impl MacAcl {
         policy: ApMacAddrAcl,
         accept_file: Option<&Path>,
         deny_file: Option<&Path>,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, ApError> {
         Ok(Self {
             policy,
             accept: accept_file
@@ -66,10 +64,10 @@ impl MacAcl {
     }
 }
 
-fn parse_mac_file(path: &Path) -> Result<Vec<[u8; 6]>, WifiError> {
+fn parse_mac_file(path: &Path) -> Result<Vec<[u8; 6]>, ApError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
-        WifiError::new(
-            ErrorKind::InvalidConfig,
+        ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("failed to read MAC list {}: {e}", path.display()),
         )
     })?;
@@ -80,14 +78,14 @@ fn parse_mac_file(path: &Path) -> Result<Vec<[u8; 6]>, WifiError> {
             continue;
         }
         let mac = parse_mac(line).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("{}:{}: {e}", path.display(), index + 1),
             )
         })?;
         if macs.contains(&mac) {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!(
                     "{}:{}: duplicate MAC {line}",
                     path.display(),

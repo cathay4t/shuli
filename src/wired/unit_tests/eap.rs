@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use shuli_core::{
-    CODE_FAILURE, CODE_REQUEST, CODE_SUCCESS, EapMethod, MSK_LEN,
+    CODE_FAILURE, CODE_REQUEST, CODE_SUCCESS, CoreError, EapMethod, MSK_LEN,
     TYPE_IDENTITY, TYPE_TLS,
 };
 
@@ -27,7 +27,7 @@ impl EapMethod for FakeMethod {
         &mut self,
         _identifier: u8,
         _body: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         Ok(vec![0x42])
     }
 

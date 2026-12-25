@@ -75,7 +75,7 @@ impl MkaIo for FakeMkaIo {
         self.now
     }
 
-    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WifiError> {
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WiredError> {
         if self.fail_random {
             return Err(mka_err("fake random failure"));
         }
@@ -86,7 +86,7 @@ impl MkaIo for FakeMkaIo {
         Ok(())
     }
 
-    fn send(&mut self, payload: &[u8]) -> Result<(), WifiError> {
+    fn send(&mut self, payload: &[u8]) -> Result<(), WiredError> {
         self.sent.push(payload.to_vec());
         Ok(())
     }
@@ -94,7 +94,7 @@ impl MkaIo for FakeMkaIo {
     async fn receive(
         &mut self,
         _timeout: Duration,
-    ) -> Result<Option<crate::eap::EapolFrame>, WifiError> {
+    ) -> Result<Option<crate::eap::EapolFrame>, WiredError> {
         if let Some(duration) = self.receive_advance.take() {
             self.now += duration;
         }
@@ -108,7 +108,7 @@ impl MkaIo for FakeMkaIo {
         sci: [u8; 8],
         replay_window: u32,
         encrypt: bool,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::Ensure {
             base: base_iface.to_string(),
             name: name.to_string(),
@@ -119,12 +119,12 @@ impl MkaIo for FakeMkaIo {
         Ok(())
     }
 
-    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WifiError> {
+    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::RemoveRxSc(*sci));
         Ok(())
     }
 
-    async fn clear_sas(&mut self) -> Result<(), WifiError> {
+    async fn clear_sas(&mut self) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::ClearSas);
         Ok(())
     }
@@ -135,7 +135,7 @@ impl MkaIo for FakeMkaIo {
         ki: &KeyId,
         sak: &[u8],
         active: bool,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::InstallTxSa {
             an,
             ki: *ki,
@@ -151,7 +151,7 @@ impl MkaIo for FakeMkaIo {
         an: u8,
         ki: &KeyId,
         sak: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::InstallRxSa {
             sci: *sci,
             an,
@@ -161,12 +161,12 @@ impl MkaIo for FakeMkaIo {
         Ok(())
     }
 
-    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WifiError> {
+    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::SetTxSaActive(an));
         Ok(())
     }
 
-    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WifiError> {
+    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::RemoveTxSa(an));
         Ok(())
     }
@@ -175,12 +175,12 @@ impl MkaIo for FakeMkaIo {
         &mut self,
         sci: &[u8; 8],
         an: u8,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::RemoveRxSa { sci: *sci, an });
         Ok(())
     }
 
-    async fn shutdown(&mut self) -> Result<(), WifiError> {
+    async fn shutdown(&mut self) -> Result<(), WiredError> {
         self.ops.push(MacsecOp::Shutdown);
         Ok(())
     }

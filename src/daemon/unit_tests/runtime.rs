@@ -13,6 +13,7 @@ use tokio::{
 use super::*;
 use crate::{
     config::{DnsConfig, SaePweConfig},
+    error::DaemonErrorKind,
     network::{NetworkBackend, NetworkManager},
     runtime::{self, WifiEventSource, WifiRuntimeEvent, WifiRuntimeOutcome},
     state::{RECONNECT_CLEANUP_ATTEMPTS, WifiLinkState, WifiSnapshot},
@@ -60,7 +61,7 @@ fn snapshot(id: u64, link: WifiLinkState, ssid: Option<&str>) -> WifiSnapshot {
 fn snapshot_with_error(
     id: u64,
     link: WifiLinkState,
-    error: shuli_core::ErrorKind,
+    error: DaemonErrorKind,
 ) -> WifiSnapshot {
     WifiSnapshot {
         id,
@@ -93,7 +94,7 @@ impl NetworkBackend for TestBackend {
         &'a mut self,
         request: NetworkRequest<'a>,
         updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
-    ) -> runtime::EventFuture<'a, Result<Self::Applied, WifiError>> {
+    ) -> runtime::EventFuture<'a, Result<Self::Applied, DaemonError>> {
         Box::pin(async move {
             self.events
                 .lock()
@@ -101,8 +102,8 @@ impl NetworkBackend for TestBackend {
                 .push(format!("apply {} {}", request.interface, request.ssid));
             self.attempts += 1;
             if self.fail_first_apply && self.attempts == 1 {
-                return Err(WifiError::new(
-                    shuli_core::ErrorKind::ConnectFailed,
+                return Err(DaemonError::new(
+                    DaemonErrorKind::ConnectFailed,
                     "scripted apply failure",
                 ));
             }
@@ -124,8 +125,8 @@ impl NetworkBackend for TestBackend {
                     let _ = updates.send(DhcpUpdate::Failed {
                         interface,
                         ssid,
-                        error: WifiError::new(
-                            shuli_core::ErrorKind::ConnectFailed,
+                        error: DaemonError::new(
+                            DaemonErrorKind::ConnectFailed,
                             "scripted DHCP failure",
                         ),
                     });
@@ -139,15 +140,15 @@ impl NetworkBackend for TestBackend {
         &'a mut self,
         interface: &'a str,
         applied: Self::Applied,
-    ) -> runtime::EventFuture<'a, Result<(), WifiError>> {
+    ) -> runtime::EventFuture<'a, Result<(), DaemonError>> {
         Box::pin(async move {
             self.events
                 .lock()
                 .unwrap()
                 .push(format!("cleanup {interface} {applied}"));
             if self.cleanup_fails {
-                return Err(WifiError::new(
-                    shuli_core::ErrorKind::Io,
+                return Err(DaemonError::new(
+                    DaemonErrorKind::Io,
                     "scripted cleanup failure",
                 ));
             }
@@ -159,7 +160,7 @@ impl NetworkBackend for TestBackend {
         &mut self,
         interface: &str,
         _dns: Option<DnsConfig>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), DaemonError> {
         self.events.lock().unwrap().push(format!("dns {interface}"));
         Ok(())
     }
@@ -436,7 +437,7 @@ async fn sustained_reconnect_failure_cleans_the_previous_network() {
         harness.send(WifiRuntimeEvent::State(snapshot_with_error(
             1,
             WifiLinkState::Retrying,
-            shuli_core::ErrorKind::ConnectFailed,
+            DaemonErrorKind::ConnectFailed,
         )));
     }
     harness.send(WifiRuntimeEvent::State(snapshot(
@@ -447,7 +448,7 @@ async fn sustained_reconnect_failure_cleans_the_previous_network() {
     harness.send(WifiRuntimeEvent::State(snapshot_with_error(
         1,
         WifiLinkState::Retrying,
-        shuli_core::ErrorKind::ConnectFailed,
+        DaemonErrorKind::ConnectFailed,
     )));
     harness.wait_for("cleanup wlan0 Home").await;
 
@@ -609,12 +610,12 @@ async fn warnings_do_not_trigger_network_effects() {
     harness.send(WifiRuntimeEvent::State(snapshot_with_error(
         1,
         WifiLinkState::Retrying,
-        shuli_core::ErrorKind::WrongPassword,
+        DaemonErrorKind::WrongPassword,
     )));
     harness.send(WifiRuntimeEvent::State(snapshot_with_error(
         1,
         WifiLinkState::Unavailable,
-        shuli_core::ErrorKind::ConnectFailed,
+        DaemonErrorKind::ConnectFailed,
     )));
     harness.close();
     let (_, _, events) = harness.shutdown_without_signal().await;
@@ -652,10 +653,7 @@ async fn stale_dhcp_failure_is_ignored() {
         DhcpUpdate::Failed {
             interface: "wlan0".to_string(),
             ssid: "Old".to_string(),
-            error: WifiError::new(
-                shuli_core::ErrorKind::ConnectFailed,
-                "stale",
-            ),
+            error: DaemonError::new(DaemonErrorKind::ConnectFailed, "stale"),
         },
         &mut reconciler,
         &mut manager,

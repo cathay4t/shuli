@@ -42,7 +42,7 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ETH_ALEN, ErrorKind, WifiError, WifiIface, WifiNetworkConfig,
+    ETH_ALEN, WifiError, WifiErrorKind, WifiIface, WifiNetworkConfig,
     client::{
         CqmState, MlmeMode, ROAM_RETRY_SEC, ROAM_SIGNAL_NEAR_EDGE_DB,
         SignalPollInterval, WifiEvent, WifiState, is_enoent,
@@ -223,7 +223,7 @@ impl WifiIface {
     ) -> Result<(), WifiError> {
         let Some(mdie_info) = self.link.bss_info.mdie else {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "FT BSS without MDIE in scan results",
             ));
         };
@@ -244,47 +244,50 @@ impl WifiIface {
             .and_then(parse_mdie)
             .ok_or_else(|| {
                 WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     "no MDIE in FT association response",
                 )
             })?;
         let ftie_body = find_ie(ies, ELEMENT_ID_FTIE).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "no FTIE in FT association response",
             )
         })?;
         let ftie = parse_ftie(ftie_body).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "malformed FTIE in FT association response",
             )
         })?;
         let r0kh_id = ftie.r0kh_id.ok_or_else(|| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "no R0KH-ID in FT association response FTIE",
             )
         })?;
         let r1kh_id = ftie.r1kh_id.ok_or_else(|| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "no R1KH-ID in FT association response FTIE",
             )
         })?;
 
         let xxkey = match self.link.bss_info.security {
-            WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey => {
-                self.auth.method.as_ref().and_then(|a| a.pmk()).ok_or_else(
-                    || WifiError::new(ErrorKind::Roaming, "no SAE PMK for FT"),
-                )?
-            }
+            WifiSecurityType::FtSae | WifiSecurityType::FtSaeExtKey => self
+                .auth
+                .method
+                .as_ref()
+                .and_then(|a| a.pmk())
+                .ok_or_else(|| {
+                    WifiError::new(WifiErrorKind::Roaming, "no SAE PMK for FT")
+                })?,
             WifiSecurityType::FtPsk => self.auth.psk_pmk.ok_or_else(|| {
-                WifiError::new(ErrorKind::Roaming, "no PSK PMK for FT")
+                WifiError::new(WifiErrorKind::Roaming, "no PSK PMK for FT")
             })?,
             other => {
                 return Err(WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     format!("FT context for non-FT security {other:?}"),
                 ));
             }
@@ -683,7 +686,7 @@ impl WifiIface {
                 Err(e) if is_enoent(&e) => return Ok(None),
                 Err(e) => {
                     return Err(WifiError::new(
-                        ErrorKind::Nl80211,
+                        WifiErrorKind::Nl80211,
                         e.to_string(),
                     ));
                 }
@@ -1154,11 +1157,11 @@ impl WifiIface {
         let attempt = self.attempt_generation.bump();
         log::debug!("starting FT roam generation {attempt}");
         let ft = self.link.ft.as_ref().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FT context")
+            WifiError::new(WifiErrorKind::Roaming, "no FT context")
         })?;
         let Some(target_mdie) = target.mdie else {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "roam target has no MDIE",
             ));
         };
@@ -1210,7 +1213,7 @@ impl WifiIface {
             log::warn!("FT AUTHENTICATE failed: {e}");
             self.state = WifiState::Failed;
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 format!("FT AUTHENTICATE failed: {e}"),
             ));
         }
@@ -1249,28 +1252,28 @@ impl WifiIface {
         frame: &[u8],
     ) -> Result<(), WifiError> {
         let roam = self.roam.ft_roam.as_mut().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FT roam in progress")
+            WifiError::new(WifiErrorKind::Roaming, "no FT roam in progress")
         })?;
         let ft = self.link.ft.as_ref().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FT context")
+            WifiError::new(WifiErrorKind::Roaming, "no FT context")
         })?;
 
         let auth =
             Ieee80211AuthFrameFastBssTransition::parse(frame).map_err(|e| {
                 WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     format!("malformed FT authentication frame: {e}"),
                 )
             })?;
         if auth.transaction != 2 {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 format!("unexpected FT auth frame seq={}", auth.transaction),
             ));
         }
         if auth.status_code != Ieee80211StatusCode::Success {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 format!(
                     "FT authentication rejected: status={}",
                     u16::from(auth.status_code)
@@ -1283,29 +1286,32 @@ impl WifiIface {
             .and_then(parse_mdie)
             .ok_or_else(|| {
                 WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     "no MDIE in FT auth response",
                 )
             })?;
         if mdie.0 != ft.mdid {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "MDID mismatch in FT auth response",
             ));
         }
 
         let ftie_body = find_ie(ies, ELEMENT_ID_FTIE).ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FTIE in FT auth response")
+            WifiError::new(
+                WifiErrorKind::Roaming,
+                "no FTIE in FT auth response",
+            )
         })?;
         let ftie = parse_ftie(ftie_body).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "malformed FTIE in FT auth response",
             )
         })?;
         if ftie.snonce != roam.snonce {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "SNonce mismatch in FT auth response",
             ));
         }
@@ -1313,14 +1319,14 @@ impl WifiIface {
             Some(r0kh_id) if *r0kh_id == ft.r0kh_id => {}
             _ => {
                 return Err(WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     "R0KH-ID mismatch in FT auth response",
                 ));
             }
         }
         let Some(r1kh_id) = ftie.r1kh_id else {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "no R1KH-ID in FT auth response FTIE",
             ));
         };
@@ -1331,7 +1337,7 @@ impl WifiIface {
             && pmkid != ft.pmk_r0.name
         {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "PMKR0Name mismatch in FT auth response RSNE",
             ));
         }
@@ -1378,10 +1384,10 @@ impl WifiIface {
         anonce: &[u8; 32],
     ) -> Result<(), WifiError> {
         let ft = self.link.ft.as_ref().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FT context")
+            WifiError::new(WifiErrorKind::Roaming, "no FT context")
         })?;
         let target_mdie = target.mdie.ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "roam target has no MDIE")
+            WifiError::new(WifiErrorKind::Roaming, "roam target has no MDIE")
         })?;
 
         let rsne = match target.security {
@@ -1480,19 +1486,19 @@ impl WifiIface {
         ies: &[u8],
     ) -> Result<(), WifiError> {
         let roam = self.roam.ft_roam.as_ref().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FT roam in progress")
+            WifiError::new(WifiErrorKind::Roaming, "no FT roam in progress")
         })?;
         let ft = self.link.ft.as_ref().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FT context")
+            WifiError::new(WifiErrorKind::Roaming, "no FT context")
         })?;
         let ptk = roam.ptk.ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "FT roam PTK missing")
+            WifiError::new(WifiErrorKind::Roaming, "FT roam PTK missing")
         })?;
         let r1kh_id = roam.r1kh_id.ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "FT roam R1KH-ID missing")
+            WifiError::new(WifiErrorKind::Roaming, "FT roam R1KH-ID missing")
         })?;
         let pmk_r1 = roam.pmk_r1.clone().ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "FT roam PMK-R1 missing")
+            WifiError::new(WifiErrorKind::Roaming, "FT roam PMK-R1 missing")
         })?;
         let target = roam.target.clone();
         // Clone what the final FtContext update needs before any &mut
@@ -1503,17 +1509,20 @@ impl WifiIface {
         let ft_pmk_r0 = ft.pmk_r0.clone();
 
         let ftie_body = find_ie(ies, ELEMENT_ID_FTIE).ok_or_else(|| {
-            WifiError::new(ErrorKind::Roaming, "no FTIE in reassoc response")
+            WifiError::new(
+                WifiErrorKind::Roaming,
+                "no FTIE in reassoc response",
+            )
         })?;
         let ftie = parse_ftie(ftie_body).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "malformed reassoc response FTIE",
             )
         })?;
         if ftie.r1kh_id != Some(r1kh_id) {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "R1KH-ID mismatch in reassoc response",
             ));
         }
@@ -1524,7 +1533,7 @@ impl WifiIface {
             .map(|pos| ie_at(ies, pos))
             .ok_or_else(|| {
                 WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     "no RSNE in reassoc response",
                 )
             })?;
@@ -1533,7 +1542,7 @@ impl WifiIface {
             && pmkid != pmk_r1.name
         {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "PMKR1Name mismatch in reassoc response RSNE",
             ));
         }
@@ -1541,7 +1550,7 @@ impl WifiIface {
             && !rsne_match_ignore_pmkid(rsne_elem, &target.ap_rsne)
         {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "RSNE downgrade detected in reassoc response",
             ));
         }
@@ -1578,7 +1587,7 @@ impl WifiIface {
         )?;
         if expected_mic != ftie.mic {
             return Err(WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 "FTIE MIC mismatch in reassoc response",
             ));
         }
@@ -1598,7 +1607,7 @@ impl WifiIface {
             .build();
             self.core.nl.new_key(attrs).await.map_err(|e| {
                 WifiError::new(
-                    ErrorKind::Roaming,
+                    WifiErrorKind::Roaming,
                     format!("FT GTK install failed: {e}"),
                 )
             })?;
@@ -1733,7 +1742,7 @@ impl WifiIface {
             .build();
         self.core.nl.new_key(attrs).await.map_err(|e| {
             WifiError::new(
-                ErrorKind::Roaming,
+                WifiErrorKind::Roaming,
                 format!("FT PTK install failed: {e}"),
             )
         })?;

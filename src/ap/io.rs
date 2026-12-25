@@ -2,10 +2,9 @@
 
 //! Narrow external-I/O boundary for AP BSS lifecycle operations.
 
-use shuli_core::WifiError;
 use wl_nl80211::{Nl80211Attr, Nl80211Handle, Nl80211StopAp};
 
-use crate::{config::ApSecurityConfig, nl, wpa::GroupKeys};
+use crate::{ApError, config::ApSecurityConfig, nl, wpa::GroupKeys};
 
 /// External operations used by the AP state machines. Keeping these
 /// behind a trait lets lifecycle tests script failures without nl80211.
@@ -14,16 +13,16 @@ pub(crate) trait ApIo {
         &mut self,
         if_index: u32,
         attributes: Vec<Nl80211Attr>,
-    ) -> Result<(), WifiError>;
+    ) -> Result<(), ApError>;
 
-    async fn stop_ap(&mut self, if_index: u32) -> Result<(), WifiError>;
+    async fn stop_ap(&mut self, if_index: u32) -> Result<(), ApError>;
 
     async fn set_mac_acl(
         &mut self,
         if_index: u32,
         policy: u32,
         macs: &[[u8; 6]],
-    ) -> Result<(), WifiError>;
+    ) -> Result<(), ApError>;
 
     /// Install the initial BSS group keys. This is a no-op for lifecycle
     /// mocks; the nl80211 backend installs GTK/IGTK/BIGTK before beaconing
@@ -33,7 +32,7 @@ pub(crate) trait ApIo {
         _if_index: u32,
         _security: &ApSecurityConfig,
         _group: &GroupKeys,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         Ok(())
     }
 }
@@ -48,11 +47,11 @@ impl ApIo for NetlinkApIo<'_> {
         &mut self,
         _if_index: u32,
         attributes: Vec<Nl80211Attr>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         nl::drain(self.handle.start_ap(attributes).execute().await).await
     }
 
-    async fn stop_ap(&mut self, if_index: u32) -> Result<(), WifiError> {
+    async fn stop_ap(&mut self, if_index: u32) -> Result<(), ApError> {
         let attributes = Nl80211StopAp::new(if_index).build();
         nl::drain(self.handle.stop_ap(attributes).execute().await).await
     }
@@ -62,7 +61,7 @@ impl ApIo for NetlinkApIo<'_> {
         if_index: u32,
         policy: u32,
         macs: &[[u8; 6]],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         nl::set_mac_acl(self.handle, if_index, policy, macs).await
     }
 
@@ -71,7 +70,7 @@ impl ApIo for NetlinkApIo<'_> {
         if_index: u32,
         security: &ApSecurityConfig,
         group: &GroupKeys,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         nl::install_gtk(
             self.handle,
             if_index,

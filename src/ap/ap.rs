@@ -17,11 +17,11 @@ use shuli_core::{
     ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ELEMENT_ID_RSN, ELEMENT_ID_RSN_EXT,
     EapMd5ServerConfig, EapMschapv2ServerConfig, EapPacket, EapServer,
     EapServerAction, EapServerMethod, EapTlsServerConfig, EapolEapFrame,
-    ErrorKind, WifiError, WifiMicAlg, WifiOweAuth, WifiPmkR0, WifiPmkR1,
-    WifiSaeAuth, aes_key_wrap, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1,
-    find_ie, find_ie_pos, find_owe_dh_element, ft_mic, ie_at,
-    mdie as build_mdie, oci_bytes, parse_eap_credentials, parse_eap_users,
-    parse_ftie, rsne_first_pmkid, sae_group_lengths,
+    WifiMicAlg, WifiOweAuth, WifiPmkR0, WifiPmkR1, WifiSaeAuth, aes_key_wrap,
+    derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, find_ie, find_ie_pos,
+    find_owe_dh_element, ft_mic, ie_at, mdie as build_mdie, oci_bytes,
+    parse_eap_credentials, parse_eap_users, parse_ftie, rsne_first_pmkid,
+    sae_group_lengths,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -37,7 +37,7 @@ use wl_nl80211::{
 };
 
 use crate::{
-    acl,
+    ApError, ApErrorKind, acl,
     config::{
         ApBssConfig, ApConfig, ApEapMethod, ApIgnoreBroadcastSsid, ApPmf,
         ApRadioConfig, ApSecurityConfig, ApSecurityMode,
@@ -87,7 +87,7 @@ enum BssEapConfig {
 }
 
 impl BssEapConfig {
-    fn new_method(&self) -> Result<Box<dyn EapServerMethod>, WifiError> {
+    fn new_method(&self) -> Result<Box<dyn EapServerMethod>, ApError> {
         match self {
             Self::Tls(config) => Ok(Box::new(config.new_method()?)),
             Self::Mschapv2(config) => Ok(Box::new(config.new_method())),
@@ -885,12 +885,12 @@ fn parse_hex(value: &str) -> Result<Vec<u8>, String> {
 }
 impl ApDaemon {
     /// Create the daemon, create/configure its BSSes and start beaconing.
-    pub async fn start(config: ApConfig) -> Result<Self, WifiError> {
+    pub async fn start(config: ApConfig) -> Result<Self, ApError> {
         config.validate()?;
         let (conn, mut handle, event_rx) = wl_nl80211::new_connection()
             .map_err(|e| {
-                WifiError::new(
-                    ErrorKind::Nl80211,
+                ApError::new(
+                    ApErrorKind::Nl80211,
                     format!("failed to open nl80211: {e}"),
                 )
             })?;
@@ -909,8 +909,8 @@ impl ApDaemon {
             ])
             .await
             .map_err(|e| {
-                WifiError::new(
-                    ErrorKind::Nl80211,
+                ApError::new(
+                    ApErrorKind::Nl80211,
                     format!("failed to open nl80211 management socket: {e}"),
                 )
             })?;
@@ -941,7 +941,7 @@ impl ApDaemon {
             )
             .await
             .map_err(|e| {
-                WifiError::new(
+                ApError::new(
                     e.kind,
                     format!("resolving radio wiphy: {}", e.msg),
                 )
@@ -981,8 +981,8 @@ impl ApDaemon {
             if !beacon_protection_supported
                 && radio.bss.iter().any(|bss| bss.security.beacon_prot)
             {
-                return Err(WifiError::new(
-                    ErrorKind::NoSupport,
+                return Err(ApError::new(
+                    ApErrorKind::NoSupport,
                     format!(
                         "wiphy {wiphy} does not advertise \
                          NL80211_EXT_FEATURE_BEACON_PROTECTION; beacon \
@@ -1009,8 +1009,8 @@ impl ApDaemon {
             let (rates, basic_rates) = radio.encoded_rate_sets()?;
             let country_ie = if radio.ieee80211d {
                 let country = radio.country_code()?.ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    ApError::new(
+                        ApErrorKind::InvalidConfig,
                         "ieee80211d requires country",
                     )
                 })?;
@@ -1142,7 +1142,7 @@ impl ApDaemon {
     }
 
     /// Run until `stop`, a shutdown signal, or an unrecoverable error.
-    pub async fn run(&mut self) -> Result<(), WifiError> {
+    pub async fn run(&mut self) -> Result<(), ApError> {
         let mut sigterm = shutdown_signal(SignalKind::terminate(), "SIGTERM");
         let mut sigint = shutdown_signal(SignalKind::interrupt(), "SIGINT");
         // This timer is reset to the next actionable deadline on every loop.
@@ -1161,14 +1161,14 @@ impl ApDaemon {
             tokio::select! {
                 event = self.event_rx.next() => {
                     let Some(event) = event else {
-                        return Err(WifiError::new(
-                            ErrorKind::Nl80211,
+                        return Err(ApError::new(
+                            ApErrorKind::Nl80211,
                             "nl80211 event stream ended",
                         ));
                     };
                     let (msg, _addr) = event.map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::Nl80211,
+                        ApError::new(
+                            ApErrorKind::Nl80211,
                             format!("nl80211 event stream error: {e}"),
                         )
                     })?;
@@ -1182,14 +1182,14 @@ impl ApDaemon {
                 }
                 event = self.mgmt_rx.next() => {
                     let Some(event) = event else {
-                        return Err(WifiError::new(
-                            ErrorKind::Nl80211,
+                        return Err(ApError::new(
+                            ApErrorKind::Nl80211,
                             "nl80211 management event stream ended",
                         ));
                     };
                     let (msg, _addr) = event.map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::Nl80211,
+                        ApError::new(
+                            ApErrorKind::Nl80211,
                             format!(
                                 "nl80211 management event stream error: {e}"
                             ),
@@ -1246,7 +1246,7 @@ impl ApDaemon {
     async fn handle_netlink_event(
         &mut self,
         msg: NetlinkMessage<RawGenlMessage>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let if_index = frame_ifindex(&msg);
         match Nl80211Event::parse(msg) {
             Ok(Nl80211Event::StationDeleted(event)) => {
@@ -1285,7 +1285,7 @@ impl ApDaemon {
         &mut self,
         wiphy: Option<u32>,
         freq: u32,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let Some(first) = self.bss.iter().position(|bss| {
             bss.freq == freq
                 && bss.radar
@@ -1417,13 +1417,13 @@ impl ApDaemon {
         &mut self,
         event: Nl80211Event,
         if_index: Option<u32>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         match event {
             Nl80211Event::Frame(frame) => {
                 let mut raw = Vec::new();
                 frame.emit(&mut raw).map_err(|e| {
-                    WifiError::new(
-                        ErrorKind::Nl80211,
+                    ApError::new(
+                        ApErrorKind::Nl80211,
                         format!("failed to encode management frame: {e}"),
                     )
                 })?;
@@ -1488,7 +1488,7 @@ impl ApDaemon {
         &mut self,
         raw: &[u8],
         if_index: Option<u32>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         if raw.len() < 24 {
             return Ok(());
         }
@@ -1538,7 +1538,7 @@ impl ApDaemon {
         sta: [u8; 6],
         raw: &[u8],
         if_index: Option<u32>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let requested = find_ie(&raw[24..], ies::EID_SSID).unwrap_or(&[]);
         let mut responses = Vec::new();
         for bss in &self.bss {
@@ -1573,7 +1573,7 @@ impl ApDaemon {
         index: usize,
         sta: [u8; 6],
         raw: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         // SA Query Response: category 8, action 1, then the transaction
         // identifier. The kernel/firmware answers our protected request.
         if raw.len() >= 28 && raw[24] == 8 && raw[25] == 1 {
@@ -1655,7 +1655,7 @@ impl ApDaemon {
         index: usize,
         sta: [u8; 6],
         raw: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let Some(request) = mlme::AuthRequest::parse(raw) else {
             return Ok(());
         };
@@ -1789,7 +1789,7 @@ impl ApDaemon {
         transaction: u16,
         status: u16,
         payload: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         self.send_auth_response_alg(
             index,
             sta,
@@ -1809,7 +1809,7 @@ impl ApDaemon {
         transaction: u16,
         status: u16,
         payload: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let bssid = self.bss[index].bssid;
         let mut body = Vec::new();
         body.extend_from_slice(&algorithm.to_le_bytes());
@@ -1855,7 +1855,7 @@ impl ApDaemon {
         index: usize,
         sta: [u8; 6],
         payload: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let Some((_, mdid)) = self.ft_config(index) else {
             return self
                 .send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 1, &[])
@@ -1952,7 +1952,7 @@ impl ApDaemon {
         sta: [u8; 6],
         h2e: bool,
         payload: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         if let Some(response) = self.bss[index]
             .sae_sessions
             .get(&sta)
@@ -2096,7 +2096,7 @@ impl ApDaemon {
         index: usize,
         sta: [u8; 6],
         payload: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         log::debug!("SAE confirm from {}", format_mac(sta));
         let Some(mut session) = self.bss[index].sae_sessions.remove(&sta)
         else {
@@ -2161,7 +2161,7 @@ impl ApDaemon {
         sta: [u8; 6],
         subtype: u16,
         raw: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let reassoc = subtype == STYPE_REASSOC_REQ;
         let Some(request) = mlme::AssocRequest::parse(raw, reassoc) else {
             return Ok(());
@@ -2743,7 +2743,7 @@ impl ApDaemon {
         assoc_ies: &[u8],
         session: FtSession,
         peer: mlme::PeerSecurity,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let previous_replay = self
             .bss
             .iter()
@@ -3013,7 +3013,7 @@ impl ApDaemon {
         sta: [u8; 6],
         capability: u16,
         aid: u16,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let bssid = self.bss[index].bssid;
         let body =
             ies::assoc_resp_body(capability, aid, &self.bss[index].rates, &[]);
@@ -3024,10 +3024,7 @@ impl ApDaemon {
         nl::send_frame(&mut self.handle, if_index, freq, frame).await
     }
 
-    async fn handle_eapol(
-        &mut self,
-        frame: EapolFrame,
-    ) -> Result<(), WifiError> {
+    async fn handle_eapol(&mut self, frame: EapolFrame) -> Result<(), ApError> {
         log::debug!(
             "EAPOL event if={} src={:02x?} len={}",
             frame.if_index,
@@ -3330,7 +3327,7 @@ impl ApDaemon {
         index: usize,
         sta: [u8; 6],
         packet: &EapPacket,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let Some(server) = self.bss[index]
             .stations
             .get_mut(&sta)
@@ -3603,10 +3600,7 @@ impl ApDaemon {
         }
     }
 
-    async fn start_group_rekey(
-        &mut self,
-        index: usize,
-    ) -> Result<(), WifiError> {
+    async fn start_group_rekey(&mut self, index: usize) -> Result<(), ApError> {
         let security = self.bss[index].config.security.clone();
         let next = self.bss[index].group.rotate(&security);
         let if_index = self.bss[index].if_index;
@@ -4275,19 +4269,19 @@ fn ft_assoc_ies(
     out
 }
 
-fn parse_mac_text(value: &str) -> Result<[u8; 6], WifiError> {
+fn parse_mac_text(value: &str) -> Result<[u8; 6], ApError> {
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() != 6 {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("invalid MAC address {value}"),
         ));
     }
     let mut mac = [0u8; 6];
     for (i, part) in parts.iter().enumerate() {
         mac[i] = u8::from_str_radix(part, 16).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("invalid MAC address {value}: {e}"),
             )
         })?;
@@ -4316,7 +4310,7 @@ fn err(message: &str) -> ApControlResponse {
 
 fn build_eap_config(
     bss: &ApBssConfig,
-) -> Result<Option<BssEapConfig>, WifiError> {
+) -> Result<Option<BssEapConfig>, ApError> {
     if !matches!(
         bss.security.mode,
         ApSecurityMode::Wpa2Eap | ApSecurityMode::Wpa3Eap
@@ -4324,8 +4318,8 @@ fn build_eap_config(
         return Ok(None);
     }
     let Some(eap) = bss.security.eap.as_ref() else {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("SSID {} uses an EAP AKM without an eap section", bss.ssid),
         ));
     };
@@ -4334,8 +4328,8 @@ fn build_eap_config(
             let users = match &eap.users {
                 Some(path) => {
                     let text = std::fs::read_to_string(path).map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!("read EAP user file {path}: {e}"),
                         )
                     })?;
@@ -4353,21 +4347,21 @@ fn build_eap_config(
         }
         ApEapMethod::Mschapv2 => {
             let path = eap.users.as_deref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!("SSID {} EAP-MSCHAPv2 needs a user file", bss.ssid),
                 )
             })?;
             let text = std::fs::read_to_string(path).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!("read EAP user file {path}: {e}"),
                 )
             })?;
             let users = parse_eap_credentials(&text, "MSCHAPV2")?;
             if users.is_empty() {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!("EAP user file {path} has no MSCHAPV2 users"),
                 ));
             }
@@ -4387,8 +4381,8 @@ fn build_eap_config(
                 .map(std::fs::read_to_string)
                 .transpose()
                 .map_err(|e| {
-                    WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!("read EAP user file: {e}"),
                     )
                 })?
@@ -4412,7 +4406,7 @@ async fn prepare_bsses(
     radio_index: usize,
     bsses: &mut Vec<BssRuntime>,
     eapol_tx: &mpsc::UnboundedSender<EapolFrame>,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let _ = radio_index;
     let rt = &radios[radio_index];
     for (bss_index, bss) in radio.bss.iter().enumerate() {
@@ -4434,7 +4428,7 @@ async fn prepare_bsses(
             let if_index = nl::if_index(&iface)?;
             nl::set_link_up(&iface, false)?;
             set_interface_type_ap(handle, if_index).await.map_err(|e| {
-                WifiError::new(
+                ApError::new(
                     e.kind,
                     format!("setting {iface} to AP mode: {}", e.msg),
                 )
@@ -4470,7 +4464,7 @@ async fn prepare_bsses(
         nl::set_link_up(&iface, true)?;
         log::debug!("registering management frames on {iface} ({if_index})");
         register_frames(mgmt_handle, if_index).await.map_err(|e| {
-            WifiError::new(
+            ApError::new(
                 e.kind,
                 format!("registering frames on {iface}: {}", e.msg),
             )
@@ -4558,7 +4552,7 @@ async fn create_interface_without_mac(
     handle: &mut Nl80211Handle,
     wiphy: u32,
     name: &str,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     use wl_nl80211::{Nl80211Iftype, Nl80211NewInterface};
     let attrs =
         Nl80211NewInterface::new(wiphy, Nl80211Iftype::Ap, name.to_string())
@@ -4569,7 +4563,7 @@ async fn create_interface_without_mac(
 async fn set_interface_type_ap(
     handle: &mut Nl80211Handle,
     if_index: u32,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     nl::drain(
         handle
             .interface()
@@ -4583,18 +4577,18 @@ async fn set_interface_type_ap(
     .await
 }
 
-fn set_interface_mac(name: &str, mac: [u8; 6]) -> Result<(), WifiError> {
+fn set_interface_mac(name: &str, mac: [u8; 6]) -> Result<(), ApError> {
     use std::ffi::CString;
     let cname = CString::new(name).map_err(|e| {
-        WifiError::new(
-            ErrorKind::InvalidConfig,
+        ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("invalid interface name {name}: {e}"),
         )
     })?;
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
     if fd < 0 {
-        return Err(WifiError::new(
-            ErrorKind::Io,
+        return Err(ApError::new(
+            ApErrorKind::Io,
             format!("socket: {}", std::io::Error::last_os_error()),
         ));
     }
@@ -4614,8 +4608,8 @@ fn set_interface_mac(name: &str, mac: [u8; 6]) -> Result<(), WifiError> {
     let rc = unsafe { libc::ioctl(fd, libc::SIOCSIFHWADDR, &ifr) };
     unsafe { libc::close(fd) };
     if rc < 0 {
-        return Err(WifiError::new(
-            ErrorKind::Io,
+        return Err(ApError::new(
+            ApErrorKind::Io,
             format!(
                 "failed to set MAC of {name}: {}",
                 std::io::Error::last_os_error()
@@ -4628,7 +4622,7 @@ fn set_interface_mac(name: &str, mac: [u8; 6]) -> Result<(), WifiError> {
 async fn register_frames(
     handle: &mut Nl80211Handle,
     if_index: u32,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     for subtype in [
         STYPE_ASSOC_REQ,
         STYPE_REASSOC_REQ,
@@ -4759,7 +4753,7 @@ fn start_ap_security_attrs(security: &ApSecurityConfig) -> Vec<Nl80211Attr> {
 async fn start_bss(
     io: &mut impl ApIo,
     bss: &mut BssRuntime,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let head = ies::beacon_head(
         bss.bssid,
         &bss.config,
@@ -4822,7 +4816,7 @@ async fn start_bss(
         bss.freq
     );
     io.start_ap(bss.if_index, attrs).await.map_err(|e| {
-        WifiError::new(e.kind, format!("START_AP on {}: {}", bss.iface, e.msg))
+        ApError::new(e.kind, format!("START_AP on {}: {}", bss.iface, e.msg))
     })?;
     if bss.config.security.mode != ApSecurityMode::Open {
         io.configure_group_keys(bss.if_index, &bss.config.security, &bss.group)
@@ -4952,7 +4946,7 @@ fn nl80211_hidden_ssid_mode(bss: &ApBssConfig) -> u32 {
 async fn stop_bss(
     io: &mut impl ApIo,
     bss: &mut BssRuntime,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     io.stop_ap(bss.if_index).await?;
     bss.running = false;
     bss.group_rekey_at = None;
@@ -4975,7 +4969,7 @@ async fn send_assoc_response(
     aid: u16,
     status: u16,
     extra_ies: &[u8],
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let mut body = Vec::new();
     body.extend_from_slice(&capability.to_le_bytes());
     body.extend_from_slice(&status.to_le_bytes());
@@ -4988,10 +4982,10 @@ async fn send_assoc_response(
     frame.extend_from_slice(&body);
     nl::send_frame(handle, bss.if_index, bss.freq, frame).await
 }
-fn bind_control_socket(path: &Path) -> Result<UnixListener, WifiError> {
+fn bind_control_socket(path: &Path) -> Result<UnixListener, ApError> {
     let listener = UnixListener::bind(path).map_err(|e| {
-        WifiError::new(
-            ErrorKind::Io,
+        ApError::new(
+            ApErrorKind::Io,
             format!("failed to bind {}: {e}", path.display()),
         )
     })?;
@@ -5000,8 +4994,8 @@ fn bind_control_socket(path: &Path) -> Result<UnixListener, WifiError> {
     // umask-derived group/world permissions.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Io,
+            ApError::new(
+                ApErrorKind::Io,
                 format!(
                     "failed to restrict permissions of {}: {e}",
                     path.display()
@@ -5030,7 +5024,7 @@ async fn run_control_server(
 async fn handle_control_client(
     stream: UnixStream,
     control_tx: mpsc::UnboundedSender<ControlCall>,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     loop {
@@ -5081,13 +5075,13 @@ enum ControlLineError {
 /// Read one bounded, UTF-8 control line without retaining the newline.
 async fn read_control_line(
     reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-) -> Result<Option<Result<String, ControlLineError>>, WifiError> {
+) -> Result<Option<Result<String, ControlLineError>>, ApError> {
     let mut line = Vec::new();
     loop {
         let available = reader
             .fill_buf()
             .await
-            .map_err(|e| WifiError::new(ErrorKind::Io, e.to_string()))?;
+            .map_err(|e| ApError::new(ApErrorKind::Io, e.to_string()))?;
         if available.is_empty() {
             if line.is_empty() {
                 return Ok(None);
@@ -5123,7 +5117,7 @@ fn finish_control_line(line: &mut Vec<u8>) -> Result<String, ControlLineError> {
 async fn write_response(
     write: &mut tokio::net::unix::OwnedWriteHalf,
     response: &ApControlResponse,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let prefix = if response.ok { "OK" } else { "ERR" };
     let line = if response.message.is_empty() {
         format!("{prefix}\n")
@@ -5133,11 +5127,11 @@ async fn write_response(
     write
         .write_all(line.as_bytes())
         .await
-        .map_err(|e| WifiError::new(ErrorKind::Io, e.to_string()))
+        .map_err(|e| ApError::new(ApErrorKind::Io, e.to_string()))
 }
 
 /// Run the daemon until it is stopped.
-pub async fn run_daemon(config: ApConfig) -> Result<(), WifiError> {
+pub async fn run_daemon(config: ApConfig) -> Result<(), ApError> {
     let mut daemon = ApDaemon::start(config).await?;
     daemon.run().await
 }

@@ -9,7 +9,7 @@ use super::{
     extract_phy_metadata, extract_rates, next_scan_ssids, retry_scan_request,
     scan_trigger_is_retryable,
 };
-use crate::{ErrorKind, WifiError, WifiKnownBss, WifiNetworkConfig};
+use crate::{WifiError, WifiErrorKind, WifiKnownBss, WifiNetworkConfig};
 
 fn ssids(names: &[&str]) -> Vec<String> {
     names.iter().map(|s| s.to_string()).collect()
@@ -517,24 +517,24 @@ fn retry_candidate_returns_none_when_all_bsses_tried() {
 #[test]
 fn scan_retry_classifier_accepts_only_transient_nl80211_errors() {
     assert!(scan_trigger_is_retryable(&WifiError::new(
-        ErrorKind::Nl80211,
+        WifiErrorKind::Nl80211,
         "Received a netlink error message Device or resource busy (os error \
          16)",
     )));
     assert!(scan_trigger_is_retryable(&WifiError::new(
-        ErrorKind::Nl80211,
+        WifiErrorKind::Nl80211,
         "device is busy",
     )));
     assert!(scan_trigger_is_retryable(&WifiError::new(
-        ErrorKind::Nl80211,
+        WifiErrorKind::Nl80211,
         "Network is down (os error 100)",
     )));
     assert!(!scan_trigger_is_retryable(&WifiError::new(
-        ErrorKind::ScanFailed,
+        WifiErrorKind::ScanFailed,
         "device is busy",
     )));
     assert!(!scan_trigger_is_retryable(&WifiError::new(
-        ErrorKind::Nl80211,
+        WifiErrorKind::Nl80211,
         "permission denied",
     )));
 }
@@ -553,7 +553,7 @@ impl super::ScanTrigger for BusyThenReady {
         self.calls += 1;
         if self.calls < self.attempts {
             Box::pin(ready(Err(WifiError::new(
-                ErrorKind::Nl80211,
+                WifiErrorKind::Nl80211,
                 "device busy (os error 16)",
             ))))
         } else {

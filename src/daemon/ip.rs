@@ -9,9 +9,10 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use shuli_core::{ErrorKind, WifiError};
-
-use crate::config::{DnsConfig, IpConfig};
+use crate::{
+    config::{DnsConfig, IpConfig},
+    error::{DaemonError, DaemonErrorKind},
+};
 
 /// A kernel resource installed by this daemon.
 ///
@@ -40,7 +41,7 @@ pub(crate) async fn apply_ip_config(
     ipv4: Option<&IpConfig>,
     ipv6: Option<&IpConfig>,
     dns: Option<&DnsConfig>,
-) -> Result<Vec<IpResource>, WifiError> {
+) -> Result<Vec<IpResource>, DaemonError> {
     let resources = apply_static_config(iface_name, ipv4, ipv6).await?;
     if let Some(dns_cfg) = dns
         && let Err(error) = write_resolv_conf(dns_cfg)
@@ -57,9 +58,9 @@ pub(crate) async fn apply_static_config(
     iface_name: &str,
     ipv4: Option<&IpConfig>,
     ipv6: Option<&IpConfig>,
-) -> Result<Vec<IpResource>, WifiError> {
+) -> Result<Vec<IpResource>, DaemonError> {
     let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
+        DaemonError::new(DaemonErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
     tokio::spawn(conn);
 
@@ -92,7 +93,7 @@ pub(crate) async fn apply_static_config(
 async fn resolve_if_index(
     handle: &rtnetlink::Handle,
     iface_name: &str,
-) -> Result<u32, WifiError> {
+) -> Result<u32, DaemonError> {
     use futures_util::TryStreamExt;
     let mut links = handle
         .link()
@@ -100,12 +101,12 @@ async fn resolve_if_index(
         .match_name(iface_name.to_string())
         .execute();
     if let Some(msg) = links.try_next().await.map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("link get: {e}"))
+        DaemonError::new(DaemonErrorKind::Nl80211, format!("link get: {e}"))
     })? {
         return Ok(msg.header.index);
     }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
+    Err(DaemonError::new(
+        DaemonErrorKind::InterfaceNotFound,
         format!("interface {iface_name} not found"),
     ))
 }
@@ -116,14 +117,14 @@ async fn apply_static_ip(
     ip_cfg: &IpConfig,
     is_ipv6: bool,
     resources: &mut Vec<IpResource>,
-) -> Result<(), WifiError> {
+) -> Result<(), DaemonError> {
     let family = if is_ipv6 { "IPv6" } else { "IPv4" };
 
     // Add addresses.
     for addr in &ip_cfg.address {
         let ip: IpAddr = addr.ip.parse().map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 format!("invalid IP {}: {e}", addr.ip),
             )
         })?;
@@ -138,8 +139,8 @@ async fn apply_static_ip(
             .execute()
             .await
             .map_err(|e| {
-                WifiError::new(
-                    ErrorKind::Nl80211,
+                DaemonError::new(
+                    DaemonErrorKind::Nl80211,
                     format!("addr add {}: {e}", addr.ip),
                 )
             })?;
@@ -158,8 +159,8 @@ async fn apply_static_ip(
     // Add default gateway route.
     if let Some(ref gateway) = ip_cfg.gateway {
         let gw: IpAddr = gateway.parse().map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 format!("invalid gateway {gateway}: {e}"),
             )
         })?;
@@ -169,8 +170,8 @@ async fn apply_static_ip(
             matches!(gw, IpAddr::V4(_))
         };
         if !valid {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 format!(
                     "{} gateway must be {}: {gateway}",
                     if is_ipv6 { "IPv6" } else { "IPv4" },
@@ -193,7 +194,7 @@ pub(crate) async fn add_route(
     destination: Ipv4Addr,
     prefix_length: u8,
     gateway: Ipv4Addr,
-) -> Result<Option<IpResource>, WifiError> {
+) -> Result<Option<IpResource>, DaemonError> {
     let resource = IpResource::Route {
         if_index,
         destination: IpAddr::V4(destination),
@@ -210,8 +211,8 @@ pub(crate) async fn add_route(
             Ok(Some(resource))
         }
         Err(e) => {
-            let error = WifiError::new(
-                ErrorKind::Nl80211,
+            let error = DaemonError::new(
+                DaemonErrorKind::Nl80211,
                 format!(
                     "route add {destination}/{prefix_length} via {gateway}: \
                      {e}"
@@ -244,7 +245,7 @@ pub(crate) async fn add_default_route(
     handle: &rtnetlink::Handle,
     if_index: u32,
     gateway: IpAddr,
-) -> Result<Option<IpResource>, WifiError> {
+) -> Result<Option<IpResource>, DaemonError> {
     let existing = current_default_routes(handle).await?;
     let metric = match default_route_plan(&existing, gateway, if_index) {
         DefaultRoutePlan::AlreadyInstalled => {
@@ -268,8 +269,8 @@ pub(crate) async fn add_default_route(
     match handle.route().add(route_msg).execute().await {
         Ok(()) => {}
         Err(e) => {
-            let error = WifiError::new(
-                ErrorKind::Nl80211,
+            let error = DaemonError::new(
+                DaemonErrorKind::Nl80211,
                 format!("route add via {gateway}: {e}"),
             );
             // EEXIST: an identical route appeared concurrently. Not
@@ -291,7 +292,7 @@ pub(crate) async fn add_default_route(
 
 fn route_message(
     resource: &IpResource,
-) -> Result<rtnetlink::packet_route::route::RouteMessage, WifiError> {
+) -> Result<rtnetlink::packet_route::route::RouteMessage, DaemonError> {
     let IpResource::Route {
         if_index,
         destination,
@@ -300,8 +301,8 @@ fn route_message(
         metric,
     } = resource
     else {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(DaemonError::new(
+            DaemonErrorKind::InvalidConfig,
             "route message requested for a non-route resource",
         ));
     };
@@ -329,8 +330,8 @@ fn route_message(
             builder.build()
         }
         _ => {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 format!(
                     "route destination {destination} and gateway {gateway} \
                      use different address families"
@@ -422,7 +423,7 @@ fn default_route_plan(
     DefaultRoutePlan::Add { metric }
 }
 
-fn route_already_exists(error: &WifiError) -> bool {
+fn route_already_exists(error: &DaemonError) -> bool {
     error.msg.contains("File exists") || error.msg.contains("-EEXIST")
 }
 
@@ -445,7 +446,7 @@ fn resource_already_absent(error: &str) -> bool {
 /// `(gateway, metric, output_ifindex)` tuples.
 async fn current_default_routes(
     handle: &rtnetlink::Handle,
-) -> Result<Vec<(IpAddr, Option<u32>, u32)>, WifiError> {
+) -> Result<Vec<(IpAddr, Option<u32>, u32)>, DaemonError> {
     use futures_util::TryStreamExt;
     use rtnetlink::packet_route::route::{
         RouteAddress, RouteAttribute, RouteType,
@@ -454,7 +455,7 @@ async fn current_default_routes(
     let mut routes = handle.route().dump().execute();
     let mut result = Vec::new();
     while let Some(msg) = routes.try_next().await.map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("route dump: {e}"))
+        DaemonError::new(DaemonErrorKind::Nl80211, format!("route dump: {e}"))
     })? {
         // The kernel only emits RTA_TABLE for non-main tables; a
         // missing attribute means the main table (RT_TABLE_MAIN=254).
@@ -495,10 +496,13 @@ async fn current_default_routes(
     Ok(result)
 }
 
-pub(crate) fn write_resolv_conf(dns: &DnsConfig) -> Result<(), WifiError> {
+pub(crate) fn write_resolv_conf(dns: &DnsConfig) -> Result<(), DaemonError> {
     let content = render_resolv_conf(dns);
     std::fs::write("/etc/resolv.conf", &content).map_err(|e| {
-        WifiError::new(ErrorKind::Io, format!("write /etc/resolv.conf: {e}"))
+        DaemonError::new(
+            DaemonErrorKind::Io,
+            format!("write /etc/resolv.conf: {e}"),
+        )
     })?;
     log::info!("Updated /etc/resolv.conf");
     Ok(())

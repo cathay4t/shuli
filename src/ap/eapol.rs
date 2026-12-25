@@ -8,8 +8,10 @@ use std::{
     sync::Arc,
 };
 
-use shuli_core::{EapPacket, ErrorKind, WifiError};
+use shuli_core::EapPacket;
 use tokio::{io::unix::AsyncFd, sync::mpsc::UnboundedSender, task::JoinHandle};
+
+use crate::{ApError, ApErrorKind};
 
 const ETH_P_PAE: u16 = 0x888E;
 const ETH_ALEN: usize = 6;
@@ -131,7 +133,7 @@ pub(crate) struct RawEapol {
 }
 
 impl RawEapol {
-    pub(crate) fn open(if_index: u32) -> Result<Self, WifiError> {
+    pub(crate) fn open(if_index: u32) -> Result<Self, ApError> {
         let fd = unsafe {
             libc::socket(
                 libc::AF_PACKET,
@@ -176,7 +178,7 @@ impl RawEapol {
         &self,
         dst: [u8; ETH_ALEN],
         payload: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         let mut sll: libc::sockaddr_ll = unsafe { mem::zeroed() };
         sll.sll_family = libc::AF_PACKET as u16;
         sll.sll_protocol = ETH_P_PAE.to_be();
@@ -285,8 +287,8 @@ fn recv_eapol(fd: RawFd) -> io::Result<Option<([u8; ETH_ALEN], Vec<u8>)>> {
     Ok(Some((src, buf[..n].to_vec())))
 }
 
-fn io_err(what: &str, e: io::Error) -> WifiError {
-    WifiError::new(ErrorKind::Io, format!("{what}: {e}"))
+fn io_err(what: &str, e: io::Error) -> ApError {
+    ApError::new(ApErrorKind::Io, format!("{what}: {e}"))
 }
 
 #[cfg(test)]

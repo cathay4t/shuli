@@ -8,7 +8,7 @@
 //! [`EapServerMethod`].
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     eap::{
         CODE_FAILURE, CODE_REQUEST, CODE_RESPONSE, CODE_SUCCESS, EapPacket,
         MSK_LEN, TYPE_IDENTITY, TYPE_NAK,
@@ -52,7 +52,7 @@ pub trait EapServerMethod: Send {
         &mut self,
         identifier: u8,
         body: &[u8],
-    ) -> Result<EapServerMethodAction, WifiError>;
+    ) -> Result<EapServerMethodAction, CoreError>;
 
     /// The 64-octet MSK once the method completed, `None` before.
     fn msk(&self) -> Option<[u8; MSK_LEN]>;
@@ -143,7 +143,7 @@ impl EapServer {
     pub fn handle_packet(
         &mut self,
         packet: &EapPacket,
-    ) -> Result<EapServerAction, WifiError> {
+    ) -> Result<EapServerAction, CoreError> {
         if packet.code != CODE_RESPONSE {
             return Ok(EapServerAction::Wait);
         }
@@ -172,7 +172,7 @@ impl EapServer {
     fn handle_identity(
         &mut self,
         packet: &EapPacket,
-    ) -> Result<EapServerAction, WifiError> {
+    ) -> Result<EapServerAction, CoreError> {
         if packet.type_ != Some(TYPE_IDENTITY) {
             return Ok(self.failure(packet.identifier));
         }
@@ -200,7 +200,7 @@ impl EapServer {
     fn handle_method(
         &mut self,
         packet: &EapPacket,
-    ) -> Result<EapServerAction, WifiError> {
+    ) -> Result<EapServerAction, CoreError> {
         let Some(type_) = packet.type_ else {
             return Ok(self.failure(packet.identifier));
         };
@@ -254,7 +254,7 @@ pub struct EapUser {
 pub fn parse_eap_credentials(
     text: &str,
     method: &str,
-) -> Result<Vec<EapUser>, WifiError> {
+) -> Result<Vec<EapUser>, CoreError> {
     let mut users = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -277,8 +277,8 @@ pub fn parse_eap_credentials(
         if matches!(method.to_ascii_uppercase().as_str(), "MD5" | "MSCHAPV2")
             && password.is_none()
         {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(CoreError::new(
+                CoreErrorKind::InvalidConfig,
                 format!(
                     "EAP user file line {} has no password for method {method}",
                     index + 1

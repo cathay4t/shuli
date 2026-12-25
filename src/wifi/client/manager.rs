@@ -29,8 +29,8 @@ use super::{
     run_event_dispatcher, station_bss_parameters_from_message,
 };
 use crate::{
-    ETH_ALEN, ErrorKind, ShuliNl80211Connection, WifiBssInfo, WifiConfig,
-    WifiError, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
+    ETH_ALEN, ShuliNl80211Connection, WifiBssInfo, WifiConfig, WifiError,
+    WifiErrorKind, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
     WifiScanResult, WifiSecurityType, WifiStationBssParameters,
     scan::{get_scan_result, scan_standalone},
 };
@@ -203,7 +203,7 @@ impl WifiScanOperation {
     pub async fn wait(self) -> Result<Vec<WifiScanResult>, WifiError> {
         self.result.await.map_err(|_| {
             WifiError::new(
-                ErrorKind::ScanFailed,
+                WifiErrorKind::ScanFailed,
                 "WiFi scan worker stopped without returning a result",
             )
         })?
@@ -299,7 +299,9 @@ impl WifiClient {
                 Nl80211MulticastGroup::Config,
             ])
             .await
-            .map_err(|e| WifiError::new(ErrorKind::Config, e.to_string()))?;
+            .map_err(|e| {
+                WifiError::new(WifiErrorKind::Config, e.to_string())
+            })?;
         let connection_task = tokio::spawn(async move {
             let _ = conn.await;
         });
@@ -355,7 +357,7 @@ impl WifiClient {
     ) -> Result<WifiInterface, WifiError> {
         if self.service.shutting_down.load(Ordering::Acquire) {
             return Err(WifiError::new(
-                ErrorKind::Config,
+                WifiErrorKind::Config,
                 "WiFi client is shutting down",
             ));
         }
@@ -374,7 +376,7 @@ impl WifiClient {
                 || registration.reserved_names.contains(&name)
             {
                 return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                    WifiErrorKind::InvalidConfig,
                     format!("wifi interface {name} is already managed"),
                 ));
             }
@@ -424,7 +426,7 @@ impl WifiClient {
             let mut iface = iface;
             iface.shutdown().await;
             return Err(WifiError::new(
-                ErrorKind::Config,
+                WifiErrorKind::Config,
                 "WiFi client is shutting down",
             ));
         }
@@ -586,7 +588,7 @@ impl WifiClient {
         }
         .ok_or_else(|| {
             WifiError::new(
-                ErrorKind::InterfaceNotFound,
+                WifiErrorKind::InterfaceNotFound,
                 format!("wifi interface {interface} is not managed"),
             )
         })?;
@@ -615,7 +617,7 @@ impl WifiClient {
         });
         done_rx.await.map_err(|_| {
             WifiError::new(
-                ErrorKind::Config,
+                WifiErrorKind::Config,
                 format!(
                     "WiFi interface {interface} removal task stopped \
                      unexpectedly"
@@ -1120,7 +1122,7 @@ fn mark_interface_unavailable(worker: &WorkerRecord) {
 
 fn interface_gone(name: &str) -> WifiError {
     WifiError::new(
-        ErrorKind::InterfaceNotFound,
+        WifiErrorKind::InterfaceNotFound,
         format!("wifi interface {name} is no longer managed"),
     )
 }

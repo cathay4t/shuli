@@ -10,7 +10,6 @@ use std::{ffi::CString, path::Path, time::Duration};
 
 use futures_util::{StreamExt, TryStreamExt};
 use netlink_packet_core::Parseable;
-use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
     Ieee80211ElementVhtCap, Nl80211AclPolicy, Nl80211Attr, Nl80211AttrsBuilder,
     Nl80211BandAttr, Nl80211ChannelWidth, Nl80211Command, Nl80211Error,
@@ -20,6 +19,8 @@ use wl_nl80211::{
     Nl80211RegRuleAttr, Nl80211RegisterFrame,
 };
 
+use crate::{ApError, ApErrorKind};
+
 const REGULATORY_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const REGULATORY_DB_PATHS: [&str; 3] = [
     "/lib/firmware/regulatory.db",
@@ -27,10 +28,10 @@ const REGULATORY_DB_PATHS: [&str; 3] = [
     "/usr/local/lib/firmware/regulatory.db",
 ];
 
-/// Convert an ACK-only nl80211 request result into [`WifiError`].
+/// Convert an ACK-only nl80211 request result into [`ApError`].
 pub(crate) async fn drain(
     result: Result<(), Nl80211Error>,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     result.map_err(Into::into)
 }
 
@@ -38,7 +39,7 @@ pub(crate) async fn drain(
 pub(crate) async fn set_regulatory_country(
     handle: &mut Nl80211Handle,
     country: [u8; 2],
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     if get_regulatory_country(handle).await? == Some(country) {
         return Ok(());
     }
@@ -50,8 +51,8 @@ pub(crate) async fn set_regulatory_country(
         ])
         .await
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            ApError::new(
+                ApErrorKind::Nl80211,
                 format!("failed to subscribe to regulatory events: {e}"),
             )
         })?;
@@ -66,7 +67,7 @@ pub(crate) async fn set_regulatory_country(
     )
     .await
     .map_err(|e| {
-        WifiError::new(
+        ApError::new(
             e.kind,
             format!(
                 "failed to set regulatory country {}: {}",
@@ -95,8 +96,8 @@ pub(crate) async fn set_regulatory_country(
         }
     }
     let current = get_regulatory_country(handle).await?;
-    Err(WifiError::new(
-        ErrorKind::Nl80211,
+    Err(ApError::new(
+        ApErrorKind::Nl80211,
         regulatory_country_error(country, current, regulatory_db_missing()),
     ))
 }
@@ -139,7 +140,7 @@ pub(crate) async fn start_radar_detect(
     freq: u32,
     width: Nl80211ChannelWidth,
     center_freq1: u32,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = Nl80211RadarDetect::new(if_index)
         .frequency(freq)
         .channel_width(width)
@@ -148,7 +149,7 @@ pub(crate) async fn start_radar_detect(
     drain(handle.radar_detect(attrs).execute().await)
         .await
         .map_err(|e| {
-            WifiError::new(
+            ApError::new(
                 e.kind,
                 format!("failed to start radar detection: {}", e.msg),
             )
@@ -160,7 +161,7 @@ pub(crate) async fn wait_dfs_available(
     handle: &mut Nl80211Handle,
     freq: u32,
     cac_time_ms: u32,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let wait_ms = cac_time_ms.saturating_add(10_000).max(60_000);
     let attempts = wait_ms.div_ceil(500);
     for _ in 0..attempts {
@@ -169,8 +170,8 @@ pub(crate) async fn wait_dfs_available(
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    Err(WifiError::new(
-        ErrorKind::Nl80211,
+    Err(ApError::new(
+        ApErrorKind::Nl80211,
         format!("DFS CAC did not finish on {freq} MHz"),
     ))
 }
@@ -178,7 +179,7 @@ pub(crate) async fn wait_dfs_available(
 async fn dfs_channel_available(
     handle: &mut Nl80211Handle,
     freq: u32,
-) -> Result<bool, WifiError> {
+) -> Result<bool, ApError> {
     let mut dump = handle.wiphy().get().execute().await;
     let mut available = false;
     while let Some(message) = dump.try_next().await? {
@@ -227,7 +228,7 @@ pub(crate) async fn set_mac_acl(
     if_index: u32,
     policy: u32,
     macs: &[[u8; 6]],
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = Nl80211MacAcl::new(if_index)
         .policy(Nl80211AclPolicy::from(policy))
         .macs(macs.to_vec())
@@ -235,7 +236,7 @@ pub(crate) async fn set_mac_acl(
     drain(handle.set_mac_acl(attrs).execute().await)
         .await
         .map_err(|e| {
-            WifiError::new(
+            ApError::new(
                 e.kind,
                 format!("failed to set station MAC ACL: {}", e.msg),
             )
@@ -244,7 +245,7 @@ pub(crate) async fn set_mac_acl(
 
 async fn get_regulatory_country(
     handle: &mut Nl80211Handle,
-) -> Result<Option<[u8; 2]>, WifiError> {
+) -> Result<Option<[u8; 2]>, ApError> {
     let mut responses = handle.reg().get().execute().await;
     while let Some(message) = responses.try_next().await? {
         if message.payload.cmd != Nl80211Command::GetReg {
@@ -272,7 +273,7 @@ pub(crate) struct RegRule {
 /// Read the active regulatory rules from cfg80211.
 pub(crate) async fn get_regulatory_rules(
     handle: &mut Nl80211Handle,
-) -> Result<Vec<RegRule>, WifiError> {
+) -> Result<Vec<RegRule>, ApError> {
     let mut responses = handle.reg().get().execute().await;
     let mut rules = Vec::new();
     while let Some(message) = responses.try_next().await? {
@@ -290,7 +291,7 @@ pub(crate) async fn get_regulatory_rules(
     Ok(rules)
 }
 
-fn reg_rule_from_wl(rule: &Nl80211RegRule) -> Result<RegRule, WifiError> {
+fn reg_rule_from_wl(rule: &Nl80211RegRule) -> Result<RegRule, ApError> {
     let mut flags = 0u32;
     let mut start = None;
     let mut end = None;
@@ -309,14 +310,14 @@ fn reg_rule_from_wl(rule: &Nl80211RegRule) -> Result<RegRule, WifiError> {
         }
     }
     let start = start.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::Nl80211,
+        ApError::new(
+            ApErrorKind::Nl80211,
             "regulatory rule has no start frequency".to_string(),
         )
     })?;
     let end = end.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::Nl80211,
+        ApError::new(
+            ApErrorKind::Nl80211,
             "regulatory rule has no end frequency".to_string(),
         )
     })?;
@@ -333,21 +334,21 @@ fn reg_rule_from_wl(rule: &Nl80211RegRule) -> Result<RegRule, WifiError> {
 pub(crate) async fn resolve_wiphy(
     handle: &mut Nl80211Handle,
     name: &str,
-) -> Result<u32, WifiError> {
+) -> Result<u32, ApError> {
     let wiphys = handle.wiphy().get().execute_parsed().await?;
     if let Some(wiphy) = wiphys
         .into_iter()
         .find(|wiphy| wiphy.wiphy_name.as_deref() == Some(name))
     {
         return wiphy.wiphy.ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            ApError::new(
+                ApErrorKind::Nl80211,
                 format!("wiphy {name} has no index"),
             )
         });
     }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
+    Err(ApError::new(
+        ApErrorKind::InterfaceNotFound,
         format!("wiphy {name} not found"),
     ))
 }
@@ -357,13 +358,13 @@ pub(crate) async fn resolve_radio_wiphy(
     handle: &mut Nl80211Handle,
     phy: Option<&str>,
     iface: Option<&str>,
-) -> Result<u32, WifiError> {
+) -> Result<u32, ApError> {
     if let Some(phy) = phy {
         return resolve_wiphy(handle, phy).await;
     }
     let iface = iface.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::InvalidConfig,
+        ApError::new(
+            ApErrorKind::InvalidConfig,
             "radio needs either a phy or an interface",
         )
     })?;
@@ -378,8 +379,8 @@ pub(crate) async fn resolve_radio_wiphy(
         .into_iter()
         .find_map(|wiphy| wiphy.wiphy)
         .ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InterfaceNotFound,
+            ApError::new(
+                ApErrorKind::InterfaceNotFound,
                 format!("could not resolve the wiphy of {iface}"),
             )
         })
@@ -389,7 +390,7 @@ pub(crate) async fn resolve_radio_wiphy(
 pub(crate) async fn wiphy_supports_ap_uapsd(
     handle: &mut Nl80211Handle,
     wiphy: u32,
-) -> Result<bool, WifiError> {
+) -> Result<bool, ApError> {
     let mut dump = handle.wiphy().get().execute().await;
     let mut supported = None;
     while let Some(msg) = dump.try_next().await? {
@@ -409,8 +410,8 @@ pub(crate) async fn wiphy_supports_ap_uapsd(
         }
     }
     supported.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        ApError::new(
+            ApErrorKind::InterfaceNotFound,
             format!("wiphy {wiphy} disappeared while reading U-APSD support"),
         )
     })
@@ -431,7 +432,7 @@ fn has_beacon_protection(attrs: &[Nl80211Attr]) -> bool {
 pub(crate) async fn wiphy_supports_beacon_protection(
     handle: &mut Nl80211Handle,
     wiphy: u32,
-) -> Result<bool, WifiError> {
+) -> Result<bool, ApError> {
     let mut dump = handle.wiphy().get().execute().await;
     let mut supported = None;
     while let Some(msg) = dump.try_next().await? {
@@ -449,8 +450,8 @@ pub(crate) async fn wiphy_supports_beacon_protection(
         }
     }
     supported.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        ApError::new(
+            ApErrorKind::InterfaceNotFound,
             format!(
                 "wiphy {wiphy} disappeared while reading beacon-protection \
                  support"
@@ -463,7 +464,7 @@ pub(crate) async fn wiphy_supports_beacon_protection(
 pub(crate) async fn wiphy_supports_inactivity_timer(
     handle: &mut Nl80211Handle,
     wiphy: u32,
-) -> Result<bool, WifiError> {
+) -> Result<bool, ApError> {
     let mut dump = handle.wiphy().get().execute().await;
     let mut supported = None;
     while let Some(msg) = dump.try_next().await? {
@@ -487,8 +488,8 @@ pub(crate) async fn wiphy_supports_inactivity_timer(
         }
     }
     supported.ok_or_else(|| {
-        WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        ApError::new(
+            ApErrorKind::InterfaceNotFound,
             format!(
                 "wiphy {wiphy} disappeared while reading inactivity-timer \
                  support"
@@ -506,17 +507,17 @@ pub(crate) fn interface_exists(name: &str) -> bool {
 }
 
 /// Interface index of `name`.
-pub(crate) fn if_index(name: &str) -> Result<u32, WifiError> {
+pub(crate) fn if_index(name: &str) -> Result<u32, ApError> {
     let cname = CString::new(name).map_err(|e| {
-        WifiError::new(
-            ErrorKind::InvalidConfig,
+        ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("invalid interface name {name}: {e}"),
         )
     })?;
     let index = unsafe { libc::if_nametoindex(cname.as_ptr()) };
     if index == 0 {
-        return Err(WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        return Err(ApError::new(
+            ApErrorKind::InterfaceNotFound,
             format!(
                 "interface {name} not found: {}",
                 std::io::Error::last_os_error()
@@ -527,10 +528,10 @@ pub(crate) fn if_index(name: &str) -> Result<u32, WifiError> {
 }
 
 /// MAC address of an interface, read from sysfs.
-pub(crate) fn interface_mac(name: &str) -> Result<[u8; 6], WifiError> {
+pub(crate) fn interface_mac(name: &str) -> Result<[u8; 6], ApError> {
     let path = format!("/sys/class/net/{name}/address");
     let text = std::fs::read_to_string(&path).map_err(|e| {
-        WifiError::new(ErrorKind::Io, format!("failed to read {path}: {e}"))
+        ApError::new(ApErrorKind::Io, format!("failed to read {path}: {e}"))
     })?;
     let mut mac = [0u8; 6];
     for (i, part) in text.trim().split(':').enumerate() {
@@ -538,8 +539,8 @@ pub(crate) fn interface_mac(name: &str) -> Result<[u8; 6], WifiError> {
             break;
         }
         mac[i] = u8::from_str_radix(part, 16).map_err(|e| {
-            WifiError::new(
-                ErrorKind::Io,
+            ApError::new(
+                ApErrorKind::Io,
                 format!("invalid MAC address in {path}: {e}"),
             )
         })?;
@@ -548,10 +549,10 @@ pub(crate) fn interface_mac(name: &str) -> Result<[u8; 6], WifiError> {
 }
 
 /// Bring a network interface up or down.
-pub(crate) fn set_link_up(name: &str, up: bool) -> Result<(), WifiError> {
+pub(crate) fn set_link_up(name: &str, up: bool) -> Result<(), ApError> {
     let cname = CString::new(name).map_err(|e| {
-        WifiError::new(
-            ErrorKind::InvalidConfig,
+        ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("invalid interface name {name}: {e}"),
         )
     })?;
@@ -596,9 +597,9 @@ fn desired_link_flags(flags: i32, up: bool) -> i32 {
     }
 }
 
-fn io_error(what: &str) -> WifiError {
-    WifiError::new(
-        ErrorKind::Io,
+fn io_error(what: &str) -> ApError {
+    ApError::new(
+        ApErrorKind::Io,
         format!("{what}: {}", std::io::Error::last_os_error()),
     )
 }
@@ -607,17 +608,17 @@ fn io_error(what: &str) -> WifiError {
 pub(crate) async fn attach_to_bridge(
     interface: &str,
     bridge: &str,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     use rtnetlink::{LinkUnspec, new_connection};
 
     if interface == bridge {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("interface {interface} cannot be its own bridge"),
         ));
     }
     let (connection, handle, _) = new_connection().map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
+        ApError::new(ApErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
     tokio::spawn(connection);
     let mut bridge_links = handle
@@ -629,14 +630,14 @@ pub(crate) async fn attach_to_bridge(
         .try_next()
         .await
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            ApError::new(
+                ApErrorKind::Nl80211,
                 format!("look up bridge {bridge}: {e}"),
             )
         })?
         .ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InterfaceNotFound,
+            ApError::new(
+                ApErrorKind::InterfaceNotFound,
                 format!("bridge {bridge} not found"),
             )
         })?;
@@ -651,8 +652,8 @@ pub(crate) async fn attach_to_bridge(
         .execute()
         .await
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            ApError::new(
+                ApErrorKind::Nl80211,
                 format!("attach {interface} to bridge {bridge}: {e}"),
             )
         })
@@ -664,7 +665,7 @@ pub(crate) async fn create_interface(
     wiphy: u32,
     name: &str,
     bssid: [u8; 6],
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs =
         Nl80211NewInterface::new(wiphy, Nl80211Iftype::Ap, name.to_string())
             .replace(Nl80211Attr::Mac(bssid))
@@ -676,7 +677,7 @@ pub(crate) async fn create_interface(
 pub(crate) async fn delete_interface(
     handle: &mut Nl80211Handle,
     if_index: u32,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     drain(
         handle
             .interface()
@@ -691,7 +692,7 @@ pub(crate) async fn delete_interface(
 pub(crate) fn channel_frequency(
     channel: u32,
     hw_mode: &str,
-) -> Result<u32, WifiError> {
+) -> Result<u32, ApError> {
     match hw_mode {
         "g" | "b" => match channel {
             1..=13 => Ok(2407 + 5 * channel),
@@ -702,16 +703,16 @@ pub(crate) fn channel_frequency(
             32..=177 => Ok(5000 + 5 * channel),
             _ => Err(invalid_channel(channel, hw_mode)),
         },
-        _ => Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        _ => Err(ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("unsupported hw_mode {hw_mode}"),
         )),
     }
 }
 
-fn invalid_channel(channel: u32, hw_mode: &str) -> WifiError {
-    WifiError::new(
-        ErrorKind::InvalidConfig,
+fn invalid_channel(channel: u32, hw_mode: &str) -> ApError {
+    ApError::new(
+        ApErrorKind::InvalidConfig,
         format!("invalid channel {channel} for hw_mode {hw_mode}"),
     )
 }
@@ -722,7 +723,7 @@ pub(crate) async fn send_frame(
     if_index: u32,
     freq: u32,
     frame: Vec<u8>,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = wl_nl80211::Nl80211Frame::new(if_index)
         .frequency(freq)
         .frame(frame)
@@ -737,7 +738,7 @@ pub(crate) async fn register_frame(
     handle: &mut Nl80211Handle,
     if_index: u32,
     frame_type: u16,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let wdev = interface_wdev(handle, if_index).await?;
     let attrs = Nl80211AttrsBuilder::<Nl80211RegisterFrame>::new()
         .replace(Nl80211Attr::Wdev(wdev))
@@ -750,7 +751,7 @@ pub(crate) async fn register_frame(
 async fn interface_wdev(
     handle: &mut Nl80211Handle,
     if_index: u32,
-) -> Result<u64, WifiError> {
+) -> Result<u64, ApError> {
     let mut stream = handle
         .interface()
         .get(vec![Nl80211Attr::IfIndex(if_index)])
@@ -766,8 +767,8 @@ async fn interface_wdev(
             return Ok(wdev);
         }
     }
-    Err(WifiError::new(
-        ErrorKind::Nl80211,
+    Err(ApError::new(
+        ApErrorKind::Nl80211,
         format!("no wdev identifier for interface index {if_index}"),
     ))
 }
@@ -777,7 +778,7 @@ pub(crate) async fn delete_station(
     handle: &mut Nl80211Handle,
     if_index: u32,
     mac: [u8; 6],
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     drain(
         handle
             .station_del(vec![
@@ -814,7 +815,7 @@ pub(crate) async fn add_station(
     authorized: bool,
     mfp: bool,
     phy: &StationPhyCapabilities,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     use wl_nl80211::{
         Nl80211StaFlagUpdate, Nl80211StaFlags, Nl80211StationAdd,
     };
@@ -852,8 +853,8 @@ pub(crate) async fn add_station(
             ht.as_slice(),
         )
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            ApError::new(
+                ApErrorKind::Nl80211,
                 format!("invalid HT capability: {e}"),
             )
         })?;
@@ -862,8 +863,8 @@ pub(crate) async fn add_station(
     if let Some(vht) = &phy.vht {
         let capability = Ieee80211ElementVhtCap::parse(vht.as_slice())
             .map_err(|e| {
-                WifiError::new(
-                    ErrorKind::Nl80211,
+                ApError::new(
+                    ApErrorKind::Nl80211,
                     format!("invalid VHT capability: {e}"),
                 )
             })?;
@@ -874,8 +875,8 @@ pub(crate) async fn add_station(
             he.as_slice(),
         )
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            ApError::new(
+                ApErrorKind::Nl80211,
                 format!("invalid HE capability: {e}"),
             )
         })?;
@@ -905,7 +906,7 @@ pub(crate) async fn install_ptk(
     mac: [u8; 6],
     tk: &[u8],
     cipher: wl_nl80211::Ieee80211CipherSuite,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = ptk_attrs(if_index, mac, tk, cipher);
     drain(handle.connection().new_key(attrs).execute().await).await
 }
@@ -929,7 +930,7 @@ pub(crate) async fn install_gtk(
     gtk: &[u8],
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = gtk_attrs(if_index, gtk, index, cipher);
     drain(handle.connection().new_key(attrs).execute().await).await
 }
@@ -952,7 +953,7 @@ pub(crate) async fn install_igtk(
     igtk: &[u8],
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = wl_nl80211::Nl80211Key::new_igtk(
         if_index,
         igtk.to_vec(),
@@ -972,7 +973,7 @@ pub(crate) async fn install_bigtk(
     bigtk: &[u8],
     index: u8,
     cipher: wl_nl80211::Ieee80211CipherSuite,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     let attrs = wl_nl80211::Nl80211Key::new_bigtk(
         if_index,
         bigtk.to_vec(),
@@ -991,7 +992,7 @@ pub(crate) async fn set_station_authorized(
     handle: &mut Nl80211Handle,
     if_index: u32,
     mac: [u8; 6],
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     use wl_nl80211::{Nl80211StaFlagUpdate, Nl80211StationSet};
 
     let flags = Nl80211StaFlagUpdate {

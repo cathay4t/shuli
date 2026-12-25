@@ -8,7 +8,7 @@ use std::{io::Cursor, sync::Arc};
 use rustls::{ServerConfig, ServerConnection};
 
 use crate::{
-    ErrorKind,
+    CoreErrorKind,
     eap::{
         CODE_REQUEST, CODE_RESPONSE, CODE_SUCCESS, EapAction, EapMethod,
         EapPacket, EapPeer, TYPE_IDENTITY, TYPE_TLS,
@@ -96,7 +96,7 @@ fn test_tls_message_framing_roundtrip() {
 
     // L bit without the 4-octet length field is malformed.
     let err = parse_tls_message(&[0x80, 1, 2]).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, CoreErrorKind::HandshakeFailed);
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn test_incoming_first_fragment_cannot_exceed_announced_length() {
 fn test_eap_tls_rejects_data_before_start() {
     let mut client = client_method();
     let err = client.handle_request(1, &[0, 1, 2]).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, CoreErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("before Start"));
 }
 
@@ -263,7 +263,7 @@ fn test_eap_tls_verifies_server_certificate() {
         match client.handle_request(1, &request) {
             Err(e) => {
                 failed = true;
-                assert_eq!(e.kind, ErrorKind::HandshakeFailed);
+                assert_eq!(e.kind, CoreErrorKind::HandshakeFailed);
                 break;
             }
             Ok(response) => {

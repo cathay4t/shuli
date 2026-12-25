@@ -26,8 +26,8 @@ use super::{Nl80211EventMsg, WifiEventSender};
 use super::{WifiIface, WifiState};
 #[cfg(test)]
 use crate::{
-    ETH_ALEN, ErrorKind, ShuliNl80211Connection, WifiBssInfo, WifiConfig,
-    WifiError, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
+    ETH_ALEN, ShuliNl80211Connection, WifiBssInfo, WifiConfig, WifiError,
+    WifiErrorKind, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
 };
 
 #[derive(Debug)]
@@ -81,7 +81,7 @@ impl WifiDriver {
     pub async fn init(configs: Vec<WifiConfig>) -> Result<Self, WifiError> {
         if configs.is_empty() {
             return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+                WifiErrorKind::InvalidConfig,
                 "WifiDriver::init(): at least one WifiConfig required",
             ));
         }
@@ -89,7 +89,7 @@ impl WifiDriver {
         for config in &configs {
             if !iface_names.insert(&config.iface_name) {
                 return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                    WifiErrorKind::InvalidConfig,
                     format!(
                         "WifiDriver::init(): duplicate interface {}",
                         config.iface_name
@@ -105,7 +105,9 @@ impl WifiDriver {
                 Nl80211MulticastGroup::Config,
             ])
             .await
-            .map_err(|e| WifiError::new(ErrorKind::Config, e.to_string()))?;
+            .map_err(|e| {
+                WifiError::new(WifiErrorKind::Config, e.to_string())
+            })?;
         tokio::spawn(conn);
 
         let mut ifaces = HashMap::new();
@@ -161,8 +163,8 @@ impl WifiDriver {
     /// no rescan and no event flood. The new interface is driven by the
     /// same [`WifiDriver::run`] call as the others.
     ///
-    /// Fails with [`ErrorKind::InvalidConfig`] when the interface is
-    /// already managed, and with [`ErrorKind::InterfaceNotFound`] when
+    /// Fails with [`WifiErrorKind::InvalidConfig`] when the interface is
+    /// already managed, and with [`WifiErrorKind::InterfaceNotFound`] when
     /// the kernel interface does not exist.
     pub async fn add_iface(
         &mut self,
@@ -170,7 +172,7 @@ impl WifiDriver {
     ) -> Result<(), WifiError> {
         if self.ifaces.contains_key(&config.iface_name) {
             return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+                WifiErrorKind::InvalidConfig,
                 format!(
                     "WifiDriver::add_iface(): interface {} is already managed",
                     config.iface_name
@@ -220,7 +222,7 @@ impl WifiDriver {
     ///
     /// Only the named interface is affected: the other interfaces keep
     /// their live connection and the shared event dispatcher keeps
-    /// running. Fails with [`ErrorKind::InterfaceNotFound`] when the
+    /// running. Fails with [`WifiErrorKind::InterfaceNotFound`] when the
     /// interface is not managed by this client.
     pub async fn remove_iface(
         &mut self,
@@ -228,7 +230,7 @@ impl WifiDriver {
     ) -> Result<(), WifiError> {
         let mut iface = self.ifaces.remove(iface_name).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::InterfaceNotFound,
+                WifiErrorKind::InterfaceNotFound,
                 format!("wifi interface {iface_name} not found"),
             )
         })?;
@@ -257,7 +259,7 @@ impl WifiDriver {
     pub async fn run(&mut self) -> Result<WifiIfaceState, WifiError> {
         if self.ifaces.is_empty() {
             return Err(WifiError::new(
-                ErrorKind::Config,
+                WifiErrorKind::Config,
                 "WifiDriver has no interfaces",
             ));
         }
@@ -319,7 +321,7 @@ impl WifiDriver {
     ) -> Result<Option<WifiStationBssParameters>, WifiError> {
         let iface = self.ifaces.get(iface_name).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::InterfaceNotFound,
+                WifiErrorKind::InterfaceNotFound,
                 format!("wifi interface {iface_name} not found"),
             )
         })?;
@@ -381,7 +383,7 @@ impl WifiDriver {
     ) -> Result<(), WifiError> {
         let iface = self.ifaces.get_mut(iface_name).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::InterfaceNotFound,
+                WifiErrorKind::InterfaceNotFound,
                 format!("wifi interface {iface_name} not found"),
             )
         })?;
@@ -401,7 +403,7 @@ impl WifiDriver {
     ) -> Result<bool, WifiError> {
         let iface = self.ifaces.get_mut(iface_name).ok_or_else(|| {
             WifiError::new(
-                ErrorKind::InterfaceNotFound,
+                WifiErrorKind::InterfaceNotFound,
                 format!("wifi interface {iface_name} not found"),
             )
         })?;

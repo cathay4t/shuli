@@ -57,7 +57,7 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ErrorKind, WifiClient as WifiManager, WifiConfig, WifiInterface,
+    WifiClient as WifiManager, WifiConfig, WifiErrorKind, WifiInterface,
     WifiKnownBss, WifiLinkStatus, WifiSecurityType,
     client::{
         ASSOC_COMEBACK_FALLBACK_MS, ControlPortMode, CqmState, FastReconnect,
@@ -1256,7 +1256,7 @@ async fn run_until_connected_recording_scan(
             deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(crate::WifiError::new(
-                crate::ErrorKind::ConnectFailed,
+                crate::WifiErrorKind::ConnectFailed,
                 "did not reach connected state within 60 s",
             ));
         }
@@ -1277,14 +1277,14 @@ async fn run_until_connected_recording_scan(
             Ok(Err(e)) => return Err(e),
             Err(_) => {
                 return Err(crate::WifiError::new(
-                    crate::ErrorKind::ConnectFailed,
+                    crate::WifiErrorKind::ConnectFailed,
                     "client.run() made no progress within 20 s",
                 ));
             }
         }
     }
     Err(crate::WifiError::new(
-        crate::ErrorKind::ConnectFailed,
+        crate::WifiErrorKind::ConnectFailed,
         "did not reach connected state",
     ))
 }
@@ -2278,7 +2278,7 @@ async fn wifi_manager_reports_listen_interval_rejection() {
         }
     };
 
-    assert_eq!(error.kind, ErrorKind::ConnectFailed);
+    assert_eq!(error.kind, WifiErrorKind::ConnectFailed);
     assert!(
         error.msg.contains("assoc_denied_listen_interval_too_large"),
         "{error}"
@@ -2350,7 +2350,11 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
     let err = run_until_connected(&mut client, 5)
         .await
         .expect_err("a TKIP-group AP must not connect");
-    assert_eq!(err.kind, ErrorKind::NoSupport, "unexpected error: {err}");
+    assert_eq!(
+        err.kind,
+        WifiErrorKind::NoSupport,
+        "unexpected error: {err}"
+    );
     assert_eq!(
         err.msg,
         "TKIP WPA2 is deprecated and not supported by shuli"
@@ -2655,7 +2659,7 @@ async fn wifi_client_sae_group_p384_p521(#[case] group: u16) {
 }
 
 /// A wrong SAE passphrase must surface as an explicit
-/// `ErrorKind::WrongPassword` from `WifiClient::run()` instead of a
+/// `WifiErrorKind::WrongPassword` from `WifiClient::run()` instead of a
 /// generic retry state, so callers can tell the user to check the
 /// configured password.
 #[rstest]
@@ -2670,7 +2674,7 @@ async fn wifi_client_wrong_sae_password_raises_error() {
     let err = run_until_connected(&mut client, 20)
         .await
         .expect_err("wrong SAE password must raise an error");
-    assert_eq!(err.kind, crate::ErrorKind::WrongPassword);
+    assert_eq!(err.kind, crate::WifiErrorKind::WrongPassword);
     assert!(
         err.to_string().contains("wrong password"),
         "unexpected error: {err}"
@@ -3015,7 +3019,7 @@ async fn wifi_client_multi_network_connect() {
         )
         .await
         .expect_err("empty scan");
-        assert_eq!(err.kind, ErrorKind::SsidNotFound);
+        assert_eq!(err.kind, WifiErrorKind::SsidNotFound);
         assert_eq!(
             client.ifaces.values_mut().next().unwrap().state,
             WifiState::Failed
@@ -3564,7 +3568,7 @@ async fn wifi_manager_set_networks_restarts_without_cancelling_worker() {
 }
 
 /// A wrong WPA2-PSK passphrase must surface as an explicit
-/// `ErrorKind::WrongPassword` (either from the Message 3 MIC check or
+/// `WifiErrorKind::WrongPassword` (either from the Message 3 MIC check or
 /// from the AP disconnecting the initial 4-way handshake).
 #[rstest]
 #[tokio::test]
@@ -3578,7 +3582,7 @@ async fn wifi_client_wrong_wpa2_password_raises_error() {
     let err = run_until_connected(&mut client, 20)
         .await
         .expect_err("wrong WPA2-PSK password must raise an error");
-    assert_eq!(err.kind, crate::ErrorKind::WrongPassword);
+    assert_eq!(err.kind, crate::WifiErrorKind::WrongPassword);
     assert!(
         err.to_string().contains("wrong password"),
         "unexpected error: {err}"
@@ -4976,7 +4980,11 @@ async fn wifi_client_bssid_pin_does_not_fail_over_to_another_bss() {
         .process_scan_results()
         .await
         .expect_err("no BSS matches the pinned BSSID");
-    assert_eq!(err.kind, ErrorKind::SsidNotFound, "unexpected error: {err}");
+    assert_eq!(
+        err.kind,
+        WifiErrorKind::SsidNotFound,
+        "unexpected error: {err}"
+    );
     assert_eq!(
         iface.link.bss_info.bssid, [0x00; 6],
         "no BSS may have been selected for a pinned network"
@@ -6894,7 +6902,11 @@ async fn wifi_client_fullmac_rejects_sae() {
     let err = run_until_connected(&mut client, 5)
         .await
         .expect_err("SAE must not connect on a FullMAC wiphy");
-    assert_eq!(err.kind, ErrorKind::NoSupport, "unexpected error: {err}");
+    assert_eq!(
+        err.kind,
+        WifiErrorKind::NoSupport,
+        "unexpected error: {err}"
+    );
     assert!(err.msg.contains("SAE"), "unexpected error message: {err}");
     shutdown_client(&mut client).await;
 }
@@ -6915,7 +6927,11 @@ async fn wifi_client_fullmac_rejects_owe() {
     let err = run_until_connected(&mut client, 5)
         .await
         .expect_err("OWE must not connect on a FullMAC wiphy");
-    assert_eq!(err.kind, ErrorKind::NoSupport, "unexpected error: {err}");
+    assert_eq!(
+        err.kind,
+        WifiErrorKind::NoSupport,
+        "unexpected error: {err}"
+    );
     assert!(err.msg.contains("OWE"), "unexpected error message: {err}");
     shutdown_client(&mut client).await;
 }

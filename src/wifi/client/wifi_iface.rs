@@ -5,7 +5,7 @@ use wl_nl80211::{Ieee80211ReasonCode, Nl80211Command, Nl80211WowlanTrigger};
 
 use super::{
     AUTH_EVENT_TIMEOUT_SECS, AuthMethod, AuthSession, BssidIgnoreList,
-    ControlPort, ControlPortMode, ErrorKind, FastReconnect, IfaceCore, Link,
+    ControlPort, ControlPortMode, FastReconnect, IfaceCore, Link,
     MAX_SCHED_SCAN_SSIDS, MlmeMode, NetworkUpdate, Nl80211Attr,
     Nl80211Disconnect, Nl80211Event, Nl80211SchedScanMatch,
     Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr,
@@ -13,7 +13,7 @@ use super::{
     RETRY_BACKOFF_INIT_SEC, RETRY_BACKOFF_MAX_SEC, ResumeAction, RoamEngine,
     SAE_COMMIT_RETRANSMIT_TIMEOUT_SECS, SAE_SYNC_MAX, SCHED_SCAN_INTERVAL_SEC,
     SCHED_SCAN_STOP_ECHO_TIMEOUT_SECS, SCHED_SCAN_WATCHDOG_SECS, ScanEngine,
-    ShuliNl80211Connection, WifiConfig, WifiError, WifiEvent,
+    ShuliNl80211Connection, WifiConfig, WifiError, WifiErrorKind, WifiEvent,
     WifiEventReceiver, WifiEventSender, WifiIface, WifiNetworkConfig,
     WifiState, WiphyCaps, WowlanState, best_retry_candidate,
     connection_is_live, drain_request, failure_retry_delay, format_ssids,
@@ -200,7 +200,7 @@ impl WifiIface {
 
         let network = config.networks.first().cloned().ok_or_else(|| {
             WifiError::new(
-                ErrorKind::InvalidConfig,
+                WifiErrorKind::InvalidConfig,
                 "WifiConfig: no networks configured",
             )
         })?;
@@ -340,7 +340,7 @@ impl WifiIface {
         match &self.control_port {
             ControlPort::Raw { port: Some(port) } => port.send(bssid, frame),
             ControlPort::Raw { port: None } => Err(WifiError::new(
-                ErrorKind::NoSupport,
+                WifiErrorKind::NoSupport,
                 "raw EAPOL control port is not initialized",
             )),
             ControlPort::Nl80211 => unreachable!(),
@@ -742,7 +742,8 @@ impl WifiIface {
                     // is the BSSID on the ignore list that just failed -
                     // resume the normal retry-backoff cadence instead of
                     // entering scheduled scan or surfacing an error.
-                    if self.scan.retry_scan && e.kind == ErrorKind::SsidNotFound
+                    if self.scan.retry_scan
+                        && e.kind == WifiErrorKind::SsidNotFound
                     {
                         self.scan.retry_scan = false;
                         log::warn!(
@@ -759,8 +760,8 @@ impl WifiIface {
                     // result is treated the same way: the full scan may
                     // still find a joinable BSS of another configured
                     // SSID (or of the same SSID on another band).
-                    if (e.kind == ErrorKind::SsidNotFound
-                        || e.kind == ErrorKind::NoSupport)
+                    if (e.kind == WifiErrorKind::SsidNotFound
+                        || e.kind == WifiErrorKind::NoSupport)
                         && self.scan.hint_scan
                     {
                         self.scan.hint_scan = false;
@@ -774,7 +775,7 @@ impl WifiIface {
                     // SSID not found: hand the periodic scanning over to
                     // the firmware (PNO) when supported, otherwise fall
                     // back to host-side scans with exponential backoff.
-                    if e.kind == ErrorKind::SsidNotFound {
+                    if e.kind == WifiErrorKind::SsidNotFound {
                         // A fresh PNO session starts from the first
                         // hidden SSID with reset rotation timing
                         // (wpa_supplicant resets `prev_sched_ssid`).
@@ -915,7 +916,7 @@ impl WifiIface {
                     }
                     Ok(None) => {
                         return Err(WifiError::new(
-                            ErrorKind::Nl80211,
+                            WifiErrorKind::Nl80211,
                             "event channel closed",
                         ));
                     }
@@ -1005,7 +1006,7 @@ impl WifiIface {
                         }
                         Ok(None) => {
                             return Err(WifiError::new(
-                                ErrorKind::Nl80211,
+                                WifiErrorKind::Nl80211,
                                 "event channel closed",
                             ));
                         }
@@ -1050,11 +1051,11 @@ impl WifiIface {
                                     // a resent identical value.
                                     let rebuilt =
                                         match self.auth.method.as_mut() {
-                                            Some(AuthMethod::Sae(sae)) => {
-                                                sae.retransmit_confirm()
-                                            }
+                                            Some(AuthMethod::Sae(sae)) => sae
+                                                .retransmit_confirm()
+                                                .map_err(WifiError::from),
                                             None => Err(WifiError::new(
-                                                ErrorKind::SaeFailed,
+                                                WifiErrorKind::SaeFailed,
                                                 "no SAE state for confirm \
                                                  retransmit",
                                             )),
@@ -1235,7 +1236,7 @@ impl WifiIface {
                     }
                     Ok(None) => {
                         return Err(WifiError::new(
-                            ErrorKind::Nl80211,
+                            WifiErrorKind::Nl80211,
                             "event channel closed",
                         ));
                     }
@@ -1346,7 +1347,7 @@ impl WifiIface {
                         }
                         Ok(None) => {
                             return Err(WifiError::new(
-                                ErrorKind::Nl80211,
+                                WifiErrorKind::Nl80211,
                                 "event channel closed",
                             ));
                         }
@@ -1656,7 +1657,7 @@ impl WifiIface {
                 self.state = WifiState::Authenticating;
                 Ok(())
             }
-            Err(e) if e.kind == ErrorKind::SsidNotFound => {
+            Err(e) if e.kind == WifiErrorKind::SsidNotFound => {
                 // No match in this round; the firmware keeps scanning and
                 // wakes us again with the next results event.
                 log::debug!("SSID not in scheduled scan results; continuing");
@@ -2043,17 +2044,17 @@ pub(crate) fn fatal_disconnect_error(
 ) -> WifiError {
     match reason {
         Some(Ieee80211ReasonCode::PrevAuthNotValid) => WifiError::new(
-            ErrorKind::WrongPassword,
+            WifiErrorKind::WrongPassword,
             "AP rejected authentication (prev_auth_not_valid): the configured \
              password is wrong or the PMKSA is stale",
         ),
         Some(Ieee80211ReasonCode::Ieee8021xFailed) => WifiError::new(
-            ErrorKind::AuthFailed,
+            WifiErrorKind::AuthFailed,
             "AP rejected 802.1X authentication (ieee8021x_failed): check the \
              configured EAP credentials",
         ),
         _ => WifiError::new(
-            ErrorKind::AuthFailed,
+            WifiErrorKind::AuthFailed,
             "AP rejected authentication; check the configured credentials",
         ),
     }

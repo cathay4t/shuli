@@ -8,11 +8,12 @@
 
 use std::path::Path;
 
-use shuli_core::{ErrorKind, WifiError};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
 };
+
+use crate::{ApError, ApErrorKind};
 
 /// Command understood by `shuli-apd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub struct ApControlResponse {
 impl ApControlRequest {
     /// Parse one request line. Commands are case-insensitive so the
     /// hostapd_cli spelling (`DISASSOCIATE`, `DISABLE`, ...) works too.
-    pub fn parse(line: &str) -> Result<Self, WifiError> {
+    pub fn parse(line: &str) -> Result<Self, ApError> {
         let line = line.trim();
         let mut parts = line.split_whitespace();
         let command = parts
@@ -96,7 +97,7 @@ impl ApControlRequest {
     }
 }
 
-fn parse_mac(value: &str) -> Result<[u8; 6], WifiError> {
+fn parse_mac(value: &str) -> Result<[u8; 6], ApError> {
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() != 6 {
         return Err(invalid(&format!("invalid MAC address {value}")));
@@ -110,8 +111,8 @@ fn parse_mac(value: &str) -> Result<[u8; 6], WifiError> {
     Ok(mac)
 }
 
-fn invalid(message: &str) -> WifiError {
-    WifiError::new(ErrorKind::InvalidConfig, message.to_string())
+fn invalid(message: &str) -> ApError {
+    ApError::new(ApErrorKind::InvalidConfig, message.to_string())
 }
 
 /// A connected control client (used by `shuli-apctl`).
@@ -121,10 +122,10 @@ pub struct ApControlClient {
 
 impl ApControlClient {
     /// Connect to the daemon control socket.
-    pub async fn connect(path: &Path) -> Result<Self, WifiError> {
+    pub async fn connect(path: &Path) -> Result<Self, ApError> {
         let stream = UnixStream::connect(path).await.map_err(|e| {
-            WifiError::new(
-                ErrorKind::Io,
+            ApError::new(
+                ApErrorKind::Io,
                 format!("failed to connect to {}: {e}", path.display()),
             )
         })?;
@@ -137,7 +138,7 @@ impl ApControlClient {
     pub async fn request(
         &mut self,
         request: &ApControlRequest,
-    ) -> Result<ApControlResponse, WifiError> {
+    ) -> Result<ApControlResponse, ApError> {
         let line = format_request(request);
         {
             let stream = self.stream.get_mut();
@@ -150,8 +151,8 @@ impl ApControlClient {
     }
 }
 
-fn io_err(e: std::io::Error) -> WifiError {
-    WifiError::new(ErrorKind::Io, e.to_string())
+fn io_err(e: std::io::Error) -> ApError {
+    ApError::new(ApErrorKind::Io, e.to_string())
 }
 
 /// Format a request for the wire.
@@ -197,7 +198,7 @@ pub fn format_mac(mac: [u8; 6]) -> String {
     )
 }
 
-fn parse_response(line: &str) -> Result<ApControlResponse, WifiError> {
+fn parse_response(line: &str) -> Result<ApControlResponse, ApError> {
     let line = line.trim();
     if let Some(message) = line.strip_prefix("OK") {
         return Ok(ApControlResponse {

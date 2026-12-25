@@ -11,6 +11,7 @@ mod ap;
 mod config;
 mod control;
 mod eapol;
+mod error;
 mod ies;
 mod io;
 mod mlme;
@@ -19,8 +20,6 @@ mod phy;
 mod pmksa;
 mod sa_query;
 mod wpa;
-
-pub use shuli_core::{ErrorKind, WifiError};
 
 pub use self::{
     ap::{ApDaemon, run_daemon},
@@ -31,6 +30,7 @@ pub use self::{
         ApSecurityConfig, ApSecurityMode,
     },
     control::{ApControlClient, ApControlRequest, ApControlResponse},
+    error::{ApError, ApErrorKind},
 };
 
 #[cfg(feature = "fuzzing")]

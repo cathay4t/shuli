@@ -8,7 +8,7 @@
 //! framing itself lives in [`crate::eapol::EapolEapFrame`];
 //! this module handles the EAP packet codec and the peer state machine.
 
-use crate::{ErrorKind, WifiError};
+use crate::{CoreError, CoreErrorKind};
 
 /// EAP Code values (RFC 3748 §4.1).
 pub const CODE_REQUEST: u8 = 1;
@@ -120,7 +120,7 @@ pub trait EapMethod: Send {
         &mut self,
         identifier: u8,
         body: &[u8],
-    ) -> Result<Vec<u8>, WifiError>;
+    ) -> Result<Vec<u8>, CoreError>;
 
     /// The 64-octet MSK once the method completed, `None` before.
     fn msk(&self) -> Option<[u8; MSK_LEN]>;
@@ -203,7 +203,7 @@ impl EapPeer {
     pub fn handle_packet(
         &mut self,
         packet: &EapPacket,
-    ) -> Result<EapAction, WifiError> {
+    ) -> Result<EapAction, CoreError> {
         if packet.is_success() || packet.is_failure() {
             // RFC 3748 section 4.2: the identifier must match the last
             // Request; a stale or reordered result is discarded.
@@ -246,8 +246,8 @@ impl EapPeer {
         }
 
         let Some(type_) = packet.type_ else {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "EAP Request without a Type",
             ));
         };

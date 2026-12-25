@@ -22,8 +22,8 @@ use wl_nl80211::{
 };
 
 use crate::{
-    DEFAULT_SWITCH_SSID_LOWER_THAN_DBM, ETH_ALEN, ErrorKind,
-    ShuliNl80211Connection, WifiError, WifiIface, WifiNetworkConfig,
+    DEFAULT_SWITCH_SSID_LOWER_THAN_DBM, ETH_ALEN, ShuliNl80211Connection,
+    WifiError, WifiErrorKind, WifiIface, WifiNetworkConfig,
     client::{
         MlmeMode, WifiEvent, WifiState, request::fullmac_security_rejection,
     },
@@ -53,7 +53,7 @@ const SCAN_RETRY_ATTEMPTS: usize = 50;
 const SCAN_RETRY_DELAY_MS: u64 = 300;
 
 fn scan_trigger_is_retryable(error: &WifiError) -> bool {
-    if error.kind != ErrorKind::Nl80211 {
+    if error.kind != WifiErrorKind::Nl80211 {
         return false;
     }
     let message = error.msg.to_ascii_lowercase();
@@ -808,13 +808,13 @@ impl WifiIface {
                     .any(|network| network.ssid == *unsupported_ssid)
             {
                 return Err(WifiError::new(
-                    ErrorKind::NoSupport,
+                    WifiErrorKind::NoSupport,
                     reason.clone(),
                 )
                 .with_ssid(unsupported_ssid.clone()));
             }
             return Err(WifiError::new(
-                ErrorKind::SsidNotFound,
+                WifiErrorKind::SsidNotFound,
                 format!(
                     "no configured SSID ([{}]) found in scan results",
                     self.core.config.ssids().collect::<Vec<_>>().join(", ")

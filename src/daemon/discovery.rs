@@ -7,7 +7,8 @@
 use std::{future::Future, pin::Pin};
 
 use futures_util::TryStreamExt as _;
-use shuli_core::{ErrorKind, WifiError};
+
+use crate::error::{DaemonError, DaemonErrorKind};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -16,7 +17,7 @@ pub(crate) trait InterfaceDiscovery: Send + Sync {
     fn resolve<'a>(
         &'a self,
         interface: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<String, WifiError>>;
+    ) -> BoxFuture<'a, Result<String, DaemonError>>;
 }
 
 #[derive(Debug, Default)]
@@ -26,7 +27,7 @@ impl InterfaceDiscovery for SystemInterfaceDiscovery {
     fn resolve<'a>(
         &'a self,
         interface: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<String, WifiError>> {
+    ) -> BoxFuture<'a, Result<String, DaemonError>> {
         Box::pin(async move {
             if let Some(name) = interface
                 && name != "any"
@@ -35,15 +36,18 @@ impl InterfaceDiscovery for SystemInterfaceDiscovery {
             }
             let (conn, handle, _) =
                 rtnetlink::new_connection().map_err(|e| {
-                    WifiError::new(
-                        ErrorKind::Nl80211,
+                    DaemonError::new(
+                        DaemonErrorKind::Nl80211,
                         format!("rtnetlink: {e}"),
                     )
                 })?;
             tokio::spawn(conn);
             let mut links = handle.link().dump().execute();
             while let Some(link) = links.try_next().await.map_err(|e| {
-                WifiError::new(ErrorKind::Nl80211, format!("link get: {e}"))
+                DaemonError::new(
+                    DaemonErrorKind::Nl80211,
+                    format!("link get: {e}"),
+                )
             })? {
                 let Some(name) = link.attributes.iter().find_map(|attr| {
                     match attr {
@@ -63,8 +67,8 @@ impl InterfaceDiscovery for SystemInterfaceDiscovery {
                     return Ok(name.clone());
                 }
             }
-            Err(WifiError::new(
-                ErrorKind::InterfaceNotFound,
+            Err(DaemonError::new(
+                DaemonErrorKind::InterfaceNotFound,
                 "no wifi interface found",
             ))
         })

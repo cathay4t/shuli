@@ -142,18 +142,18 @@ impl From<netlink_packet_core::DecodeError> for IpsecError {
     }
 }
 
-impl From<shuli_core::WifiError> for IpsecError {
-    fn from(e: shuli_core::WifiError) -> Self {
+impl From<shuli_core::CoreError> for IpsecError {
+    fn from(e: shuli_core::CoreError) -> Self {
         let kind = match e.kind {
-            shuli_core::ErrorKind::AuthFailed
-            | shuli_core::ErrorKind::WrongPassword => {
+            shuli_core::CoreErrorKind::AuthFailed
+            | shuli_core::CoreErrorKind::WrongPassword => {
                 IpsecErrorKind::Authentication
             }
-            shuli_core::ErrorKind::InvalidConfig
-            | shuli_core::ErrorKind::Config => IpsecErrorKind::Config,
-            shuli_core::ErrorKind::HandshakeFailed => IpsecErrorKind::Eap,
+            shuli_core::CoreErrorKind::InvalidConfig => IpsecErrorKind::Config,
+            shuli_core::CoreErrorKind::HandshakeFailed
+            | shuli_core::CoreErrorKind::SaeFailed => IpsecErrorKind::Eap,
             _ => IpsecErrorKind::Eap,
         };
-        Self::new(kind, e.to_string())
+        Self::new(kind, e.msg)
     }
 }

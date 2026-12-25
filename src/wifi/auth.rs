@@ -13,7 +13,7 @@ use shuli_core::WifiSaeAuth;
 use shuli_core::{EapConfig, EapPeer, EapTlsConfig, EapTlsMethod};
 
 use crate::{
-    ETH_ALEN, ErrorKind, WifiError, WifiIface,
+    ETH_ALEN, WifiError, WifiErrorKind, WifiIface,
     client::{
         ControlPortMode,
         request::{
@@ -123,7 +123,7 @@ impl AuthMethod {
         token: &[u8],
     ) -> Result<Vec<u8>, WifiError> {
         match self {
-            AuthMethod::Sae(sae) => sae.build_commit_with_token(token),
+            AuthMethod::Sae(sae) => Ok(sae.build_commit_with_token(token)?),
         }
     }
 
@@ -187,7 +187,7 @@ fn process_sae_frame(
         && status == shuli_core::SAE_STATUS_UNKNOWN_PASSWORD_IDENTIFIER
     {
         return Err(WifiError::new(
-            ErrorKind::AuthFailed,
+            WifiErrorKind::AuthFailed,
             "SAE auth failed: unknown password identifier",
         ));
     }
@@ -198,7 +198,7 @@ fn process_sae_frame(
     // passphrase is wrong.
     if auth_seq == 2 && status == 15 {
         return Err(WifiError::new(
-            ErrorKind::WrongPassword,
+            WifiErrorKind::WrongPassword,
             "wrong password (SAE confirm rejected by AP)",
         ));
     }
@@ -208,7 +208,7 @@ fn process_sae_frame(
     // so fail cleanly instead of looping with regular SAE.
     if auth_seq == 1 && status == 127 {
         return Err(WifiError::new(
-            ErrorKind::AuthFailed,
+            WifiErrorKind::AuthFailed,
             "SAE-PK required by AP but shuli does not implement SAE-PK",
         ));
     }
@@ -248,7 +248,7 @@ fn process_sae_frame(
             return Ok(AuthAction::RetryWithHnp);
         }
         return Err(WifiError::new(
-            ErrorKind::AuthFailed,
+            WifiErrorKind::AuthFailed,
             format!("SAE auth failed: seq={auth_seq} status={status}"),
         ));
     }
@@ -258,14 +258,14 @@ fn process_sae_frame(
         1 => {
             if payload.len() < 2 {
                 return Err(WifiError::new(
-                    ErrorKind::AuthFailed,
+                    WifiErrorKind::AuthFailed,
                     format!("SAE commit too short: {} bytes", payload.len()),
                 ));
             }
             let group = u16::from_le_bytes([payload[0], payload[1]]);
             if group != sae.group_id() {
                 return Err(WifiError::new(
-                    ErrorKind::AuthFailed,
+                    WifiErrorKind::AuthFailed,
                     format!("unsupported SAE group {group}"),
                 ));
             }
@@ -273,13 +273,13 @@ fn process_sae_frame(
                 shuli_core::sae_group_lengths(group)
             else {
                 return Err(WifiError::new(
-                    ErrorKind::AuthFailed,
+                    WifiErrorKind::AuthFailed,
                     format!("unsupported SAE group {group}"),
                 ));
             };
             if payload.len() < 2 + scalar_len + element_len {
                 return Err(WifiError::new(
-                    ErrorKind::AuthFailed,
+                    WifiErrorKind::AuthFailed,
                     format!("SAE commit too short: {} bytes", payload.len()),
                 ));
             }
@@ -338,11 +338,12 @@ impl WifiIface {
             let parsed = EapTlsConfig::from_config(eap_cfg)?;
             self.eap_tls_config = Some((eap_cfg.clone(), parsed));
         }
-        self.eap_tls_config
+        Ok(self
+            .eap_tls_config
             .as_ref()
             .expect("EAP-TLS config was just cached")
             .1
-            .new_method()
+            .new_method()?)
     }
 
     /// Start authentication with the selected BSS.
@@ -408,7 +409,7 @@ impl WifiIface {
                 let eap_cfg =
                     self.link.network.eap.clone().ok_or_else(|| {
                         WifiError::new(
-                            ErrorKind::InvalidConfig,
+                            WifiErrorKind::InvalidConfig,
                             format!(
                                 "{:?} network requires EAP credentials",
                                 self.link.bss_info.security
@@ -478,7 +479,7 @@ impl WifiIface {
             let password =
                 self.link.network.password.as_deref().ok_or_else(|| {
                     WifiError::new(
-                        ErrorKind::InvalidConfig,
+                        WifiErrorKind::InvalidConfig,
                         "password required for WPA2-PSK",
                     )
                 })?;
@@ -500,7 +501,7 @@ impl WifiIface {
             self.link.pmksa_in_use.is_some(),
         )
         .map_err(|reason| {
-            WifiError::new(ErrorKind::NoSupport, reason.to_string())
+            WifiError::new(WifiErrorKind::NoSupport, reason.to_string())
                 .with_ssid(self.link.network.ssid.clone())
         })?;
         match entry {
@@ -531,7 +532,7 @@ impl WifiIface {
         let password =
             self.link.network.password.as_deref().ok_or_else(|| {
                 WifiError::new(
-                    ErrorKind::InvalidConfig,
+                    WifiErrorKind::InvalidConfig,
                     "password required for encrypted network",
                 )
             })?;

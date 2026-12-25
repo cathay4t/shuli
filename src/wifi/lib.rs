@@ -15,6 +15,7 @@
 mod auth;
 mod client;
 mod config;
+mod error;
 mod nl80211;
 mod pmksa;
 mod roam;
@@ -28,7 +29,6 @@ mod integration_tests;
 
 #[cfg(feature = "enterprise")]
 pub use shuli_core::EapConfig;
-pub use shuli_core::{ErrorKind, WifiError};
 pub(crate) use wl_nl80211::ETH_ALEN;
 pub use wl_nl80211::Ieee80211CipherSuite;
 
@@ -44,6 +44,7 @@ pub use self::{
         WifiConfig, WifiKnownBss, WifiNetworkConfig, WifiNetworkConfigHints,
         WifiSaePwe,
     },
+    error::{WifiError, WifiErrorKind},
     scan::{WifiBssInfo, WifiScanResult, WifiSecurityType},
 };
 

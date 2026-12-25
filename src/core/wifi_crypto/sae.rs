@@ -22,7 +22,7 @@ use p256::elliptic_curve::{
 use subtle::ConstantTimeEq;
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     wifi_crypto::kdf::{hkdf_expand, hkdf_extract_sha256, kdf, sae_confirm},
 };
 
@@ -150,7 +150,7 @@ macro_rules! define_sae_group {
                 mac_ap: &[u8; 6],
                 h2e: bool,
                 password_id: Option<&str>,
-            ) -> Result<Self, WifiError> {
+            ) -> Result<Self, CoreError> {
                 let pwe = if h2e {
                     Self::compute_pwe_h2e(
                         password,
@@ -204,33 +204,33 @@ macro_rules! define_sae_group {
             fn generate_commit(
                 &mut self,
                 rng: &mut impl TryRng,
-            ) -> Result<(), WifiError> {
+            ) -> Result<(), CoreError> {
                 let mut rand =
                     <$scalar>::try_random(&mut *rng).map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::SaeFailed,
+                        CoreError::new(
+                            CoreErrorKind::SaeFailed,
                             format!("rng failure: {e}"),
                         )
                     })?;
                 while bool::from(rand.is_zero()) {
                     rand = <$scalar>::try_random(&mut *rng).map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::SaeFailed,
+                        CoreError::new(
+                            CoreErrorKind::SaeFailed,
                             format!("rng failure: {e}"),
                         )
                     })?;
                 }
                 let mut mask =
                     <$scalar>::try_random(&mut *rng).map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::SaeFailed,
+                        CoreError::new(
+                            CoreErrorKind::SaeFailed,
                             format!("rng failure: {e}"),
                         )
                     })?;
                 while bool::from(mask.is_zero()) {
                     mask = <$scalar>::try_random(&mut *rng).map_err(|e| {
-                        WifiError::new(
-                            ErrorKind::SaeFailed,
+                        CoreError::new(
+                            CoreErrorKind::SaeFailed,
                             format!("rng failure: {e}"),
                         )
                     })?;
@@ -251,7 +251,7 @@ macro_rules! define_sae_group {
             fn build_commit(
                 &mut self,
                 rng: &mut impl TryRng,
-            ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+            ) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
                 self.generate_commit(rng)?;
                 Ok((self.own_scalar_bytes.clone(), self.own_elem_bytes.clone()))
             }
@@ -260,20 +260,20 @@ macro_rules! define_sae_group {
                 &mut self,
                 peer_scalar_bytes: &[u8],
                 peer_elem_bytes: &[u8],
-            ) -> Result<Vec<u8>, WifiError> {
+            ) -> Result<Vec<u8>, CoreError> {
                 let peer_scalar = Self::scalar_from_bytes(peer_scalar_bytes)?;
                 let peer_elem = Self::projective_from_elem(peer_elem_bytes)
                     .ok_or_else(|| {
-                        WifiError::new(
-                            ErrorKind::SaeFailed,
+                        CoreError::new(
+                            CoreErrorKind::SaeFailed,
                             "failed to reconstruct peer element",
                         )
                     })?;
 
                 let k_point = (self.pwe * peer_scalar + peer_elem) * self.rand;
                 if bool::from(k_point.is_identity()) {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "shared secret is identity",
                     ));
                 }
@@ -310,19 +310,19 @@ macro_rules! define_sae_group {
                 &self,
                 send_confirm: u16,
                 peer_first: bool,
-            ) -> Result<Vec<u8>, WifiError> {
+            ) -> Result<Vec<u8>, CoreError> {
                 let kck = self.kck.ok_or_else(|| {
-                    WifiError::new(ErrorKind::SaeFailed, "no KCK derived")
+                    CoreError::new(CoreErrorKind::SaeFailed, "no KCK derived")
                 })?;
                 let peer_scalar = self.peer_scalar.ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::SaeFailed,
+                    CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "no peer commit processed",
                     )
                 })?;
                 let peer_elem = self.peer_elem.ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::SaeFailed,
+                    CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "no peer commit processed",
                     )
                 })?;
@@ -359,10 +359,10 @@ macro_rules! define_sae_group {
                 self.pmkid
             }
 
-            fn scalar_from_bytes(bytes: &[u8]) -> Result<$scalar, WifiError> {
+            fn scalar_from_bytes(bytes: &[u8]) -> Result<$scalar, CoreError> {
                 if bytes.len() < Self::SCALAR_LEN {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         format!("peer scalar too short: {} bytes", bytes.len()),
                     ));
                 }
@@ -371,15 +371,15 @@ macro_rules! define_sae_group {
                         .expect("peer scalar length was checked"),
                 );
                 if bool::from(opt.is_none()) {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "peer scalar out of range",
                     ));
                 }
                 let scalar = opt.unwrap();
                 if bool::from(scalar.is_zero()) {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "peer scalar is zero",
                     ));
                 }
@@ -425,7 +425,7 @@ macro_rules! define_sae_group {
                 mac_sta: &[u8; 6],
                 mac_ap: &[u8; 6],
                 password_id: Option<&str>,
-            ) -> Result<$point, WifiError> {
+            ) -> Result<$point, CoreError> {
                 let mut ikm = password.as_bytes().to_vec();
                 if let Some(id) = password_id {
                     ikm.extend_from_slice(id.as_bytes());
@@ -441,8 +441,8 @@ macro_rules! define_sae_group {
                 )?;
                 let pt = p1 + p2;
                 if bool::from(pt.is_identity()) {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "PT is identity",
                     ));
                 }
@@ -452,7 +452,7 @@ macro_rules! define_sae_group {
             fn sswu_from_label(
                 pwd_seed: &[u8; 32],
                 label: &[u8],
-            ) -> Result<$point, WifiError> {
+            ) -> Result<$point, CoreError> {
                 let mut okm = vec![0u8; $sswu_len];
                 hkdf_expand(pwd_seed, label, &mut okm);
                 let u = <$curve as $map>::FieldElement::reduce(
@@ -466,7 +466,7 @@ macro_rules! define_sae_group {
                 pt: &$point,
                 mac_sta: &[u8; 6],
                 mac_ap: &[u8; 6],
-            ) -> Result<$point, WifiError> {
+            ) -> Result<$point, CoreError> {
                 type Uint = <$curve as Curve>::Uint;
                 let (max_mac, min_mac) =
                     if u64_from_mac(mac_sta) > u64_from_mac(mac_ap) {
@@ -494,15 +494,15 @@ macro_rules! define_sae_group {
                 );
                 let Some(val_scalar) = Option::<$scalar>::from(scalar_opt)
                 else {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "val out of range",
                     ));
                 };
                 let pwe = *pt * val_scalar;
                 if bool::from(pwe.is_identity()) {
-                    return Err(WifiError::new(
-                        ErrorKind::SaeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "PWE is identity",
                     ));
                 }
@@ -513,7 +513,7 @@ macro_rules! define_sae_group {
                 password: &str,
                 mac_sta: &[u8; 6],
                 mac_ap: &[u8; 6],
-            ) -> Result<$point, WifiError> {
+            ) -> Result<$point, CoreError> {
                 type FieldElement = <$curve as FieldArithmetic>::FieldElement;
                 let (max_mac, min_mac) =
                     if u64_from_mac(mac_sta) > u64_from_mac(mac_ap) {
@@ -566,8 +566,8 @@ macro_rules! define_sae_group {
                     elem[..Self::FIELD_LEN].copy_from_slice(x_bytes.as_ref());
                     elem[Self::FIELD_LEN..].copy_from_slice(y_bytes.as_ref());
                     let Some(pwe) = Self::projective_from_elem(&elem) else {
-                        return Err(WifiError::new(
-                            ErrorKind::SaeFailed,
+                        return Err(CoreError::new(
+                            CoreErrorKind::SaeFailed,
                             "PWE derivation produced an invalid point",
                         ));
                     };
@@ -577,8 +577,8 @@ macro_rules! define_sae_group {
                     );
                     return Ok(pwe);
                 }
-                Err(WifiError::new(
-                    ErrorKind::SaeFailed,
+                Err(CoreError::new(
+                    CoreErrorKind::SaeFailed,
                     format!(
                         "could not derive PWE within {HNP_MAX_ITER} iterations"
                     ),
@@ -699,7 +699,7 @@ impl SaeGroupState {
     fn build_commit(
         &mut self,
         rng: &mut impl TryRng,
-    ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+    ) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
         match self {
             Self::P256(state) => state.build_commit(rng),
             Self::P384(state) => state.build_commit(rng),
@@ -710,7 +710,7 @@ impl SaeGroupState {
     fn generate_commit(
         &mut self,
         rng: &mut impl TryRng,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), CoreError> {
         match self {
             Self::P256(state) => state.generate_commit(rng),
             Self::P384(state) => state.generate_commit(rng),
@@ -722,7 +722,7 @@ impl SaeGroupState {
         &mut self,
         peer_scalar_bytes: &[u8],
         peer_elem_bytes: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         match self {
             Self::P256(state) => {
                 state.process_commit(peer_scalar_bytes, peer_elem_bytes)
@@ -740,7 +740,7 @@ impl SaeGroupState {
         &self,
         send_confirm: u16,
         peer_first: bool,
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         match self {
             Self::P256(state) => state.confirm_hash(send_confirm, peer_first),
             Self::P384(state) => state.confirm_hash(send_confirm, peer_first),
@@ -795,7 +795,7 @@ impl WifiSaeAuth {
         mac_ap: [u8; 6],
         h2e: bool,
         hnp_fallback: bool,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         Self::new_with_password_id(
             password,
             ssid,
@@ -816,7 +816,7 @@ impl WifiSaeAuth {
         h2e: bool,
         hnp_fallback: bool,
         password_id: Option<&str>,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         Self::new_with_group(
             SAE_GROUP19_ID,
             password,
@@ -840,7 +840,7 @@ impl WifiSaeAuth {
         h2e: bool,
         hnp_fallback: bool,
         password_id: Option<&str>,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         let state = match group {
             SAE_GROUP19_ID => SaeGroupState::P256(Box::new(P256State::new(
                 password,
@@ -867,8 +867,8 @@ impl WifiSaeAuth {
                 password_id,
             )?)),
             other => {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(CoreError::new(
+                    CoreErrorKind::InvalidConfig,
                     format!("unsupported SAE group {other}"),
                 ));
             }
@@ -915,7 +915,7 @@ impl WifiSaeAuth {
     pub fn build_commit(
         &mut self,
         rng: &mut impl TryRng,
-    ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+    ) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
         self.state.build_commit(rng)
     }
 
@@ -926,7 +926,7 @@ impl WifiSaeAuth {
         &mut self,
         peer_scalar_bytes: &[u8],
         peer_elem_bytes: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         self.process_commit_with_elements(
             peer_scalar_bytes,
             peer_elem_bytes,
@@ -942,7 +942,7 @@ impl WifiSaeAuth {
         peer_scalar_bytes: &[u8],
         peer_elem_bytes: &[u8],
         elements: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         let parsed = parse_commit_elements(elements)?;
         if let Some(expected) = self.akm_selector {
             let peer = parsed
@@ -950,14 +950,14 @@ impl WifiSaeAuth {
                 .find(|(id, _)| *id == EXT_AKM_SUITE_SELECTOR)
                 .map(|(_, data)| data)
                 .ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::SaeFailed,
+                    CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "peer SAE commit has no AKM Suite Selector",
                     )
                 })?;
             if peer.len() != 4 || peer[..4] != expected[..] {
-                return Err(WifiError::new(
-                    ErrorKind::SaeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::SaeFailed,
                     "SAE AKM Suite Selector mismatch",
                 ));
             }
@@ -968,14 +968,14 @@ impl WifiSaeAuth {
                 .find(|(id, _)| *id == EXT_PASSWORD_IDENTIFIER)
                 .map(|(_, data)| *data)
                 .ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::SaeFailed,
+                    CoreError::new(
+                        CoreErrorKind::SaeFailed,
                         "peer SAE commit has no password identifier",
                     )
                 })?;
             if peer != own_id.as_bytes() {
-                return Err(WifiError::new(
-                    ErrorKind::SaeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::SaeFailed,
                     "SAE password identifier mismatch",
                 ));
             }
@@ -988,8 +988,8 @@ impl WifiSaeAuth {
             && peer_elem_bytes.get(..elem_len)
                 == Some(self.state.own_elem_bytes())
         {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 "peer commit reflects our own commit",
             ));
         }
@@ -1001,14 +1001,14 @@ impl WifiSaeAuth {
 
     /// Build the next Confirm hash after a retransmission timeout.
     /// Returns the incremented Send-Confirm value and the new CN.
-    pub fn retransmit_confirm(&mut self) -> Result<(u16, Vec<u8>), WifiError> {
+    pub fn retransmit_confirm(&mut self) -> Result<(u16, Vec<u8>), CoreError> {
         let next = self
             .send_confirm
             .checked_add(1)
             .filter(|value| *value != 0xffff)
             .ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::SaeFailed,
+                CoreError::new(
+                    CoreErrorKind::SaeFailed,
                     "SAE Send-Confirm exhausted",
                 )
             })?;
@@ -1021,10 +1021,10 @@ impl WifiSaeAuth {
     pub fn process_confirm(
         &mut self,
         peer_confirm_body: &[u8],
-    ) -> Result<[u8; 32], WifiError> {
+    ) -> Result<[u8; 32], CoreError> {
         if peer_confirm_body.len() < 2 + 32 {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 "confirm too short",
             ));
         }
@@ -1039,8 +1039,8 @@ impl WifiSaeAuth {
             {
                 return Ok(pmk);
             }
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 format!(
                     "SAE Send-Confirm {peer_send_confirm} did not increase"
                 ),
@@ -1049,13 +1049,13 @@ impl WifiSaeAuth {
         let peer_hash = &peer_confirm_body[2..34];
         let expected = self.state.confirm_hash(peer_send_confirm, true)?;
         if !bool::from(expected.as_slice().ct_eq(peer_hash)) {
-            return Err(WifiError::new(
-                ErrorKind::WrongPassword,
+            return Err(CoreError::new(
+                CoreErrorKind::WrongPassword,
                 "wrong password (SAE confirm mismatch)",
             ));
         }
         let pmk = self.state.pmk().ok_or_else(|| {
-            WifiError::new(ErrorKind::SaeFailed, "no PMK derived")
+            CoreError::new(CoreErrorKind::SaeFailed, "no PMK derived")
         })?;
         self.peer_send_confirm = Some(peer_send_confirm);
         self.confirmed = true;
@@ -1096,7 +1096,7 @@ impl WifiSaeAuth {
     pub fn build_commit_with_token(
         &mut self,
         token: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         if self.state.own_scalar_bytes().is_empty() {
             self.state.generate_commit(&mut getrandom::SysRng)?;
         }
@@ -1177,28 +1177,28 @@ fn build_commit_auth_data(
 
 fn parse_commit_elements(
     elements: &[u8],
-) -> Result<Vec<(u8, &[u8])>, WifiError> {
+) -> Result<Vec<(u8, &[u8])>, CoreError> {
     let mut parsed = Vec::new();
     let mut offset = 0;
     while offset < elements.len() {
         if elements.len() - offset < 2 {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 "truncated SAE commit element",
             ));
         }
         let id = elements[offset];
         let len = elements[offset + 1] as usize;
         if len == 0 || offset + 2 + len > elements.len() {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 "invalid SAE commit element length",
             ));
         }
         if id == 255 {
             if len < 1 {
-                return Err(WifiError::new(
-                    ErrorKind::SaeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::SaeFailed,
                     "invalid extended SAE commit element",
                 ));
             }
@@ -1216,10 +1216,10 @@ fn parse_commit_elements(
 pub fn parse_anti_clogging_token(
     h2e: bool,
     payload: &[u8],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, CoreError> {
     if payload.len() < 2 {
-        return Err(WifiError::new(
-            ErrorKind::SaeFailed,
+        return Err(CoreError::new(
+            CoreErrorKind::SaeFailed,
             "anti-clogging response too short",
         ));
     }
@@ -1229,15 +1229,15 @@ pub fn parse_anti_clogging_token(
             || rest[0] != 255
             || rest[2] != EXT_ANTI_CLOGGING_TOKEN
         {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 "malformed anti-clogging token container",
             ));
         }
         let elen = rest[1] as usize;
         if elen == 0 || elen > rest.len() - 2 {
-            return Err(WifiError::new(
-                ErrorKind::SaeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::SaeFailed,
                 "bad anti-clogging token container length",
             ));
         }
@@ -1253,7 +1253,7 @@ pub fn compute_pwe_h2e(
     ssid: &str,
     mac_sta: &[u8; 6],
     mac_ap: &[u8; 6],
-) -> Result<p256::ProjectivePoint, WifiError> {
+) -> Result<p256::ProjectivePoint, CoreError> {
     compute_pwe_h2e_with_id(password, ssid, mac_sta, mac_ap, None)
 }
 
@@ -1265,7 +1265,7 @@ pub fn compute_pwe_h2e_with_id(
     mac_sta: &[u8; 6],
     mac_ap: &[u8; 6],
     password_id: Option<&str>,
-) -> Result<p256::ProjectivePoint, WifiError> {
+) -> Result<p256::ProjectivePoint, CoreError> {
     P256State::compute_pwe_h2e(password, ssid, mac_sta, mac_ap, password_id)
 }
 
@@ -1275,7 +1275,7 @@ pub fn compute_pwe_hnp(
     _ssid: &str,
     mac_sta: &[u8; 6],
     mac_ap: &[u8; 6],
-) -> Result<p256::ProjectivePoint, WifiError> {
+) -> Result<p256::ProjectivePoint, CoreError> {
     P256State::compute_pwe_hnp(password, mac_sta, mac_ap)
 }
 

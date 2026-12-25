@@ -28,7 +28,7 @@ use wl_nl80211::{
 };
 
 use crate::{
-    ErrorKind, ShuliNl80211Connection, WifiError, WifiNetworkConfig,
+    ShuliNl80211Connection, WifiError, WifiErrorKind, WifiNetworkConfig,
     auth::{AuthAction, AuthMethod},
     config::WifiConfig,
     pmksa::{PmksaCache, PmksaEntry},

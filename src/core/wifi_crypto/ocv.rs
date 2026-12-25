@@ -13,22 +13,22 @@
 //! the policy check on top of it.
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     wifi_wire::{oci_bytes, parse_oci_kde},
 };
 
 /// Validate an OCI KDE against the expected frequency; returns an error
 /// when OCV is enabled but the OCI is missing or mismatched.
-pub fn verify_oci(key_data: &[u8], freq_mhz: u32) -> Result<(), WifiError> {
+pub fn verify_oci(key_data: &[u8], freq_mhz: u32) -> Result<(), CoreError> {
     let Some(oci) = parse_oci_kde(key_data) else {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(CoreError::new(
+            CoreErrorKind::HandshakeFailed,
             "OCV: AP Message 3 carries no OCI KDE",
         ));
     };
     if !oci.matches_freq(freq_mhz) {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(CoreError::new(
+            CoreErrorKind::HandshakeFailed,
             format!(
                 "OCV: AP OCI {:02x?} does not match freq {freq_mhz}",
                 oci_bytes(oci)

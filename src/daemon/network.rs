@@ -10,12 +10,12 @@
 
 use std::{collections::HashMap, future::Future, io, pin::Pin};
 
-use shuli_core::{ErrorKind, WifiError};
 use tokio::sync::mpsc;
 
 use crate::{
     config::DnsConfig,
     dhcp::{self, DhcpUpdate, DhcpV4Session},
+    error::{DaemonError, DaemonErrorKind},
     ip::{self, IpResource},
     state::NetworkSettings,
 };
@@ -37,19 +37,19 @@ pub(crate) trait NetworkBackend {
         &'a mut self,
         request: NetworkRequest<'a>,
         updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
-    ) -> BoxFuture<'a, Result<Self::Applied, WifiError>>;
+    ) -> BoxFuture<'a, Result<Self::Applied, DaemonError>>;
 
     fn cleanup<'a>(
         &'a mut self,
         interface: &'a str,
         applied: Self::Applied,
-    ) -> BoxFuture<'a, Result<(), WifiError>>;
+    ) -> BoxFuture<'a, Result<(), DaemonError>>;
 
     fn update_dns(
         &mut self,
         interface: &str,
         dns: Option<DnsConfig>,
-    ) -> Result<(), WifiError>;
+    ) -> Result<(), DaemonError>;
 }
 
 /// Owns the resources installed for every interface.
@@ -73,7 +73,7 @@ impl<B: NetworkBackend> NetworkManager<B> {
         &mut self,
         request: NetworkRequest<'_>,
         updates: &mpsc::UnboundedSender<DhcpUpdate>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), DaemonError> {
         let interface = request.interface.to_string();
         let ssid = request.ssid.to_string();
         if let Some((_old_ssid, old)) = self.applied.remove(&interface)
@@ -117,14 +117,14 @@ impl<B: NetworkBackend> NetworkManager<B> {
     pub(crate) async fn cleanup(
         &mut self,
         interface: &str,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), DaemonError> {
         let Some((_ssid, applied)) = self.applied.remove(interface) else {
             return Ok(());
         };
         self.backend.cleanup(interface, applied).await
     }
 
-    pub(crate) async fn cleanup_all(&mut self) -> Result<(), WifiError> {
+    pub(crate) async fn cleanup_all(&mut self) -> Result<(), DaemonError> {
         let entries: Vec<(String, (String, B::Applied))> =
             self.applied.drain().collect();
         let mut first_error = None;
@@ -229,7 +229,7 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
         &mut self,
         interface: &str,
         dns: Option<DnsConfig>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), DaemonError> {
         let current = match dns {
             Some(dns) => self.dns.set(interface, dns),
             None => self.dns.clear(interface),
@@ -246,8 +246,8 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
                         }
                         Ok(None) => OriginalResolvConf::Missing,
                         Err(error) => {
-                            return Err(WifiError::new(
-                                ErrorKind::Io,
+                            return Err(DaemonError::new(
+                                DaemonErrorKind::Io,
                                 format!("read {RESOLV_CONF}: {error}"),
                             ));
                         }
@@ -256,8 +256,8 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
                 self.resolv_conf
                     .write(&ip::render_resolv_conf(dns))
                     .map_err(|error| {
-                        WifiError::new(
-                            ErrorKind::Io,
+                        DaemonError::new(
+                            DaemonErrorKind::Io,
                             format!("write {RESOLV_CONF}: {error}"),
                         )
                     })?;
@@ -268,7 +268,7 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
         Ok(())
     }
 
-    fn restore_dns(&mut self) -> Result<(), WifiError> {
+    fn restore_dns(&mut self) -> Result<(), DaemonError> {
         let original = std::mem::take(&mut self.original_resolv_conf);
         match original {
             OriginalResolvConf::Uncaptured => Ok(()),
@@ -276,8 +276,8 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
                 .resolv_conf
                 .remove()
                 .map_err(|error| {
-                    WifiError::new(
-                        ErrorKind::Io,
+                    DaemonError::new(
+                        DaemonErrorKind::Io,
                         format!("remove {RESOLV_CONF}: {error}"),
                     )
                 })
@@ -287,8 +287,8 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
             OriginalResolvConf::Contents(contents) => {
                 let contents = String::from_utf8_lossy(&contents);
                 self.resolv_conf.write(&contents).map_err(|error| {
-                    WifiError::new(
-                        ErrorKind::Io,
+                    DaemonError::new(
+                        DaemonErrorKind::Io,
                         format!("restore {RESOLV_CONF}: {error}"),
                     )
                 })?;
@@ -308,7 +308,7 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
         &'a mut self,
         request: NetworkRequest<'a>,
         updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
-    ) -> BoxFuture<'a, Result<Self::Applied, WifiError>> {
+    ) -> BoxFuture<'a, Result<Self::Applied, DaemonError>> {
         Box::pin(async move {
             let iface_name = request.interface;
             let mut dns = request.settings.dns.clone();
@@ -346,7 +346,7 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
                     .await?,
                 );
                 self.sync_dns(iface_name, dns)?;
-                Ok::<(), WifiError>(())
+                Ok::<(), DaemonError>(())
             }
             .await;
 
@@ -371,7 +371,7 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
         &'a mut self,
         interface: &'a str,
         applied: Self::Applied,
-    ) -> BoxFuture<'a, Result<(), WifiError>> {
+    ) -> BoxFuture<'a, Result<(), DaemonError>> {
         Box::pin(async move {
             if let Some(session) = applied.dhcp {
                 session.shutdown().await;
@@ -385,7 +385,7 @@ impl<R: ResolvConf + Default + Send> NetworkBackend
         &mut self,
         interface: &str,
         dns: Option<DnsConfig>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), DaemonError> {
         self.sync_dns(interface, dns)
     }
 }

@@ -6,12 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shuli_core::{ErrorKind, WifiError};
 use tokio::sync::mpsc;
 
 use crate::{
     config::{IpAddress, IpConfig, SaePweConfig, WifiEntry},
     dhcp::{self, DhcpUpdate},
+    error::{DaemonError, DaemonErrorKind},
     network::{
         NetworkBackend, NetworkManager, NetworkRequest, SystemNetworkBackend,
     },
@@ -225,7 +225,7 @@ fn snapshot(
     interface: &str,
     link: WifiLinkState,
     ssid: Option<&str>,
-    last_error: Option<ErrorKind>,
+    last_error: Option<DaemonErrorKind>,
 ) -> WifiSnapshot {
     WifiSnapshot {
         id: 1,
@@ -241,7 +241,7 @@ async fn execute_actions<B: NetworkBackend>(
     reconciler: &mut WifiReconciler,
     networks: &mut NetworkManager<B>,
     updates: &mpsc::UnboundedSender<DhcpUpdate>,
-) -> Result<(), WifiError> {
+) -> Result<(), DaemonError> {
     for action in actions {
         match action {
             WifiAction::ApplyNetwork {
@@ -341,7 +341,7 @@ async fn reconnect_timeout_removes_static_network_configuration() {
                 &veth.client,
                 WifiLinkState::Retrying,
                 None,
-                Some(ErrorKind::ConnectFailed),
+                Some(DaemonErrorKind::ConnectFailed),
             ),
             &groups,
         );

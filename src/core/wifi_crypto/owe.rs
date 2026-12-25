@@ -14,7 +14,9 @@ use p256::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{ErrorKind, WifiError, wifi_crypto::kdf, wifi_wire::split_element};
+use crate::{
+    CoreError, CoreErrorKind, wifi_crypto::kdf, wifi_wire::split_element,
+};
 
 const GROUP_19: u16 = 19;
 const P256_COORD_LEN: usize = 32;
@@ -76,17 +78,17 @@ impl WifiOweAuth {
     pub fn process_ap_dh_element(
         &mut self,
         dh_data: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), CoreError> {
         if dh_data.len() < 2 + P256_PUBKEY_LEN {
-            return Err(WifiError::new(
-                ErrorKind::AuthFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::AuthFailed,
                 format!("OWE DH element too short: {} bytes", dh_data.len()),
             ));
         }
         let group = u16::from_le_bytes([dh_data[0], dh_data[1]]);
         if group != GROUP_19 {
-            return Err(WifiError::new(
-                ErrorKind::AuthFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::AuthFailed,
                 format!("unsupported OWE group {group}"),
             ));
         }
@@ -98,8 +100,8 @@ impl WifiOweAuth {
         let mut sec1 = vec![0x02u8];
         sec1.extend_from_slice(ap_pubkey_raw);
         let ap_pubkey = PublicKey::from_sec1_bytes(&sec1).map_err(|e| {
-            WifiError::new(
-                ErrorKind::AuthFailed,
+            CoreError::new(
+                CoreErrorKind::AuthFailed,
                 format!("invalid OWE AP public key: {e}"),
             )
         })?;
@@ -144,17 +146,17 @@ impl WifiOweAuth {
     pub fn process_sta_dh_element(
         &mut self,
         dh_data: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), CoreError> {
         if dh_data.len() < 2 + P256_PUBKEY_LEN {
-            return Err(WifiError::new(
-                ErrorKind::AuthFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::AuthFailed,
                 format!("OWE DH element too short: {} bytes", dh_data.len()),
             ));
         }
         let group = u16::from_le_bytes([dh_data[0], dh_data[1]]);
         if group != GROUP_19 {
-            return Err(WifiError::new(
-                ErrorKind::AuthFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::AuthFailed,
                 format!("unsupported OWE group {group}"),
             ));
         }
@@ -162,8 +164,8 @@ impl WifiOweAuth {
         let mut sec1 = vec![0x02u8];
         sec1.extend_from_slice(sta_pubkey_raw);
         let sta_pubkey = PublicKey::from_sec1_bytes(&sec1).map_err(|e| {
-            WifiError::new(
-                ErrorKind::AuthFailed,
+            CoreError::new(
+                CoreErrorKind::AuthFailed,
                 format!("invalid OWE STA public key: {e}"),
             )
         })?;

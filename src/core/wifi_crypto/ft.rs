@@ -29,7 +29,7 @@ use wl_nl80211::ETH_ALEN;
 
 use super::kdf::kdf;
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     wifi_crypto::handshake4::aes_key_unwrap,
     wifi_wire::{ELEMENT_ID_FTIE, Ieee80211FtKeySubelem},
 };
@@ -153,7 +153,7 @@ pub fn ft_mic(
     ap_addr: [u8; ETH_ALEN],
     transaction_seqnum: u8,
     elements: &[u8],
-) -> Result<[u8; 16], WifiError> {
+) -> Result<[u8; 16], CoreError> {
     let mut data = Vec::with_capacity(6 + 6 + 1 + elements.len());
     data.extend_from_slice(&sta_addr);
     data.extend_from_slice(&ap_addr);
@@ -183,7 +183,7 @@ pub fn ftie_reassoc_request(
     rsne: &[u8],
     mdie: &[u8],
     rsnxe: Option<&[u8]>,
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, CoreError> {
     let elem_count = 3 + u8::from(rsnxe.is_some());
     // RSNXE Used bit in the MIC Control when the RSNXE is part of the
     // MIC (SAE H2E networks).
@@ -226,10 +226,10 @@ pub fn ftie_reassoc_request(
 pub fn unwrap_ft_key(
     kek: &[u8; FT_KEK_LEN],
     subelem: &Ieee80211FtKeySubelem,
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, CoreError> {
     aes_key_unwrap(kek, &subelem.wrapped_key).map_err(|e| {
-        WifiError::new(
-            ErrorKind::HandshakeFailed,
+        CoreError::new(
+            CoreErrorKind::HandshakeFailed,
             format!("FT key unwrap failed: {e}"),
         )
     })

@@ -14,7 +14,7 @@ use rustls::{
 };
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     eap::{MSK_LEN, TYPE_TLS},
     eap_server::{EapServerMethod, EapServerMethodAction},
     eap_tls::{
@@ -41,11 +41,11 @@ impl EapTlsServerConfig {
         server_cert: &Path,
         private_key: &Path,
         users: Option<Vec<String>>,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         let read = |path: &Path, what: &str| {
             std::fs::read_to_string(path).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                CoreError::new(
+                    CoreErrorKind::InvalidConfig,
                     format!("read {what} {}: {e}", path.display()),
                 )
             })
@@ -62,7 +62,7 @@ impl EapTlsServerConfig {
         server_cert_pem: &str,
         private_key_pem: &str,
         users: Option<Vec<String>>,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         let mut roots = rustls::RootCertStore::empty();
         for cert in certs_from_pem(ca_pem)? {
             roots.add(cert).map_err(tls_err)?;
@@ -95,13 +95,16 @@ impl EapTlsServerConfig {
     }
 
     /// Create a fresh method (TLS connection state).
-    pub fn new_method(&self) -> Result<EapTlsServer, WifiError> {
+    pub fn new_method(&self) -> Result<EapTlsServer, CoreError> {
         EapTlsServer::new(self.config.clone())
     }
 }
 
-fn tls_err(e: impl std::fmt::Display) -> WifiError {
-    WifiError::new(ErrorKind::HandshakeFailed, format!("EAP-TLS server: {e}"))
+fn tls_err(e: impl std::fmt::Display) -> CoreError {
+    CoreError::new(
+        CoreErrorKind::HandshakeFailed,
+        format!("EAP-TLS server: {e}"),
+    )
 }
 
 /// The EAP-TLS authenticator method: drives a rustls server connection
@@ -129,7 +132,7 @@ pub struct EapTlsServer {
 }
 
 impl EapTlsServer {
-    fn new(config: Arc<ServerConfig>) -> Result<Self, WifiError> {
+    fn new(config: Arc<ServerConfig>) -> Result<Self, CoreError> {
         let conn = ServerConnection::new(config).map_err(tls_err)?;
         Ok(Self {
             conn,
@@ -187,7 +190,7 @@ impl EapTlsServer {
         self.tx_total = self.tx_queue.len();
     }
 
-    fn derive_msk(&mut self) -> Result<(), WifiError> {
+    fn derive_msk(&mut self) -> Result<(), CoreError> {
         let mut km = [0u8; MSK_LEN * 2];
         let km = self
             .conn
@@ -206,7 +209,7 @@ impl EapTlsServer {
     fn process_response(
         &mut self,
         body: &[u8],
-    ) -> Result<EapServerMethodAction, WifiError> {
+    ) -> Result<EapServerMethodAction, CoreError> {
         let (flags, data) = parse_tls_message(body)?;
         if flags & EAP_TLS_FLAG_START != 0 {
             return Err(tls_err("Start flag in a supplicant response"));
@@ -322,7 +325,7 @@ impl EapServerMethod for EapTlsServer {
         &mut self,
         _identifier: u8,
         body: &[u8],
-    ) -> Result<EapServerMethodAction, WifiError> {
+    ) -> Result<EapServerMethodAction, CoreError> {
         self.process_response(body)
     }
 

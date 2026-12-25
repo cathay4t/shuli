@@ -13,9 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shuli_core::ErrorKind;
-
-use crate::config::{DnsConfig, IpConfig, WifiEntry};
+use crate::{
+    config::{DnsConfig, IpConfig, WifiEntry},
+    error::{DaemonError, DaemonErrorKind},
+};
 
 pub(crate) const IP_RETRY_INITIAL: Duration = Duration::from_secs(10);
 pub(crate) const IP_RETRY_MAX: Duration = Duration::from_secs(300);
@@ -62,7 +63,7 @@ pub(crate) struct WifiSnapshot {
     pub interface: String,
     pub link: WifiLinkState,
     pub ssid: Option<String>,
-    pub last_error: Option<ErrorKind>,
+    pub last_error: Option<DaemonErrorKind>,
 }
 
 impl From<&shuli_wifi::WifiInterfaceState> for WifiSnapshot {
@@ -75,7 +76,7 @@ impl From<&shuli_wifi::WifiInterfaceState> for WifiSnapshot {
             last_error: state
                 .last_error
                 .as_ref()
-                .map(|error| error.kind.clone()),
+                .map(|error| DaemonErrorKind::from(error.kind.clone())),
         }
     }
 }
@@ -347,7 +348,7 @@ impl WifiReconciler {
         &mut self,
         interface: &str,
         ssid: &str,
-        result: Result<(), &shuli_core::WifiError>,
+        result: Result<(), &DaemonError>,
         now: Instant,
     ) {
         match result {
@@ -388,7 +389,7 @@ impl WifiReconciler {
         &mut self,
         interface: &str,
         ssid: &str,
-        error: &shuli_core::WifiError,
+        error: &DaemonError,
         now: Instant,
     ) {
         if self.applied_ssid(interface) == Some(ssid) {
@@ -468,7 +469,7 @@ fn failure_warnings(
     interface: &str,
 ) -> Vec<WifiWarning> {
     match snapshot.last_error.as_ref() {
-        Some(ErrorKind::WrongPassword | ErrorKind::AuthFailed) => {
+        Some(DaemonErrorKind::WrongPassword | DaemonErrorKind::AuthFailed) => {
             vec![WifiWarning::AuthenticationFailure {
                 interface: interface.to_string(),
             }]

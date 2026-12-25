@@ -165,7 +165,7 @@ impl DhcpLeaseApplier for FakeApplier {
         &'a mut self,
         _interface: &'a str,
         lease: &'a DhcpV4Lease,
-    ) -> BoxFuture<'a, Result<Vec<IpResource>, WifiError>> {
+    ) -> BoxFuture<'a, Result<Vec<IpResource>, DaemonError>> {
         Box::pin(async move {
             self.applied.lock().unwrap().push(lease.yiaddr);
             Ok(vec![IpResource::Address {

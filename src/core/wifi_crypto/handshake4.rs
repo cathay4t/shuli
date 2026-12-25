@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq;
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     wifi_crypto::kdf,
     wifi_wire::{
         EapolKeyFrameExt, Ieee80211KeyDataKdes, build_oci_kde,
@@ -258,7 +258,7 @@ impl WifiFourWayState {
         &self,
         kck: &[u8; KCK_LEN],
         data: &[u8],
-    ) -> Result<[u8; EAPOL_MIC_LEN], WifiError> {
+    ) -> Result<[u8; EAPOL_MIC_LEN], CoreError> {
         match self.mic_alg {
             WifiMicAlg::AesCmac => aes_cmac(kck, data),
             WifiMicAlg::HmacSha256 => Ok(kdf::hmac_sha256_mic(kck, data)),
@@ -363,10 +363,10 @@ impl WifiFourWayState {
         anonce: &[u8; 32],
         replay_counter: u64,
         desc_version: u16,
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         if self.replay_counter_set && replay_counter <= self.replay_counter {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!(
                     "Message 1 replay counter {replay_counter} <= last                      accepted {}",
                     self.replay_counter
@@ -376,8 +376,8 @@ impl WifiFourWayState {
         let duplicate = self.pending_replay_counter == Some(replay_counter)
             && self.anonce == Some(*anonce);
         if self.pending_replay_counter == Some(replay_counter) && !duplicate {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "Message 1 reused a replay counter with a new ANonce",
             ));
         }
@@ -428,10 +428,10 @@ impl WifiFourWayState {
     pub fn process_message_3(
         &mut self,
         frame: &Ieee80211EapolKeyFrame,
-    ) -> Result<(Vec<u8>, Ieee80211KeyDataKdes), WifiError> {
+    ) -> Result<(Vec<u8>, Ieee80211KeyDataKdes), CoreError> {
         let pending_counter = self.pending_replay_counter.ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::HandshakeFailed,
+            CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "Message 3 without a preceding Message 1",
             )
         })?;
@@ -442,8 +442,8 @@ impl WifiFourWayState {
             || (self.replay_counter_set
                 && frame.replay_counter <= self.replay_counter)
         {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!(
                     "Message 3 replay counter {} is not newer than the                      handshake counter {pending_counter}",
                     frame.replay_counter
@@ -451,21 +451,21 @@ impl WifiFourWayState {
             ));
         }
         if self.anonce != Some(frame.key_nonce) {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "Message 3 Key Nonce does not match the ANonce from                  Message 1",
             ));
         }
 
         let kck = self.kck().ok_or_else(|| {
-            WifiError::new(ErrorKind::HandshakeFailed, "PTK not derived")
+            CoreError::new(CoreErrorKind::HandshakeFailed, "PTK not derived")
         })?;
 
         // Verify MIC over the received PDU with the MIC field zeroed.
         let expected = self.compute_mic(&kck, &frame.pdu_zero_mic())?;
         if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "MIC mismatch",
             ));
         }
@@ -478,11 +478,14 @@ impl WifiFourWayState {
         let mut kdes = Ieee80211KeyDataKdes::default();
         if !frame.key_data.is_empty() {
             let kek = self.kek().ok_or_else(|| {
-                WifiError::new(ErrorKind::HandshakeFailed, "KEK not derived")
+                CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
+                    "KEK not derived",
+                )
             })?;
             if !frame.is_encrypted_data() {
-                return Err(WifiError::new(
-                    ErrorKind::HandshakeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
                     "Message 3 key data is not encrypted",
                 ));
             }
@@ -498,14 +501,14 @@ impl WifiFourWayState {
             // fails the handshake.
             if self.ext_key_id {
                 let key_id = kdes.key_id.ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::HandshakeFailed,
+                    CoreError::new(
+                        CoreErrorKind::HandshakeFailed,
                         "Extended Key ID handshake without a Key ID KDE",
                     )
                 })?;
                 if key_id > 1 {
-                    return Err(WifiError::new(
-                        ErrorKind::HandshakeFailed,
+                    return Err(CoreError::new(
+                        CoreErrorKind::HandshakeFailed,
                         format!("invalid Extended Key ID {key_id}"),
                     ));
                 }
@@ -548,13 +551,13 @@ impl WifiFourWayState {
     fn validate_ap_ies(
         &self,
         kdes: &Ieee80211KeyDataKdes,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), CoreError> {
         if self.ap_rsne.is_empty() {
             return Ok(());
         }
         let Some(rsne) = &kdes.rsne else {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "Message 3 key data carries no RSNE",
             ));
         };
@@ -567,8 +570,8 @@ impl WifiFourWayState {
             rsne == &self.ap_rsne
         };
         if !rsne_ok {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!(
                     "RSNE downgrade detected: Message 3 RSNE {rsne:02x?} \
                      differs from beacon RSNE {:02x?}",
@@ -579,8 +582,8 @@ impl WifiFourWayState {
         if !self.ap_rsnxe.is_empty()
             && kdes.rsnxe.as_deref() != Some(&self.ap_rsnxe[..])
         {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!(
                     "RSNXE downgrade detected: Message 3 RSNXE {:02x?} \
                      differs from beacon RSNXE {:02x?}",
@@ -598,12 +601,12 @@ impl WifiFourWayState {
     pub fn process_group_rekey(
         &mut self,
         frame: &Ieee80211EapolKeyFrame,
-    ) -> Result<(Vec<u8>, Ieee80211KeyDataKdes), WifiError> {
+    ) -> Result<(Vec<u8>, Ieee80211KeyDataKdes), CoreError> {
         // 802.11-2020 §12.7.7.1: replay counter must be strictly greater
         // than the last accepted value.
         if frame.replay_counter <= self.replay_counter {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!(
                     "group rekey replay counter {} <= last accepted {}",
                     frame.replay_counter, self.replay_counter
@@ -612,14 +615,14 @@ impl WifiFourWayState {
         }
 
         let kck = self.committed_kck().ok_or_else(|| {
-            WifiError::new(ErrorKind::HandshakeFailed, "PTK not derived")
+            CoreError::new(CoreErrorKind::HandshakeFailed, "PTK not derived")
         })?;
 
         // Verify MIC over the received PDU with the MIC field zeroed.
         let expected = self.compute_mic(&kck, &frame.pdu_zero_mic())?;
         if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "group rekey MIC mismatch",
             ));
         }
@@ -628,17 +631,17 @@ impl WifiFourWayState {
 
         // Decrypt/extract the new GTK from the key data KDEs.
         if frame.key_data.is_empty() {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "group rekey carries no key data",
             ));
         }
         let kek = self.committed_kek().ok_or_else(|| {
-            WifiError::new(ErrorKind::HandshakeFailed, "KEK not derived")
+            CoreError::new(CoreErrorKind::HandshakeFailed, "KEK not derived")
         })?;
         if !frame.is_encrypted_data() {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "group rekey key data is not encrypted",
             ));
         }
@@ -649,8 +652,8 @@ impl WifiFourWayState {
         }
         let kdes = parse_key_data_kdes(&plain);
         let (idx, gtk) = kdes.gtk.as_ref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::HandshakeFailed,
+            CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "no GTK KDE in group rekey",
             )
         })?;
@@ -678,10 +681,10 @@ impl WifiFourWayState {
 pub fn aes_cmac(
     kck: &[u8; KCK_LEN],
     data: &[u8],
-) -> Result<[u8; EAPOL_MIC_LEN], WifiError> {
+) -> Result<[u8; EAPOL_MIC_LEN], CoreError> {
     let mut mac =
         <Cmac<Aes128> as KeyInit>::new_from_slice(kck).map_err(|e| {
-            WifiError::new(ErrorKind::HandshakeFailed, e.to_string())
+            CoreError::new(CoreErrorKind::HandshakeFailed, e.to_string())
         })?;
     mac.update(data);
     let tag = mac.finalize().into_bytes();
@@ -696,17 +699,17 @@ pub fn aes_cmac(
 pub fn aes_key_wrap(
     kek_bytes: &[u8; KEK_LEN],
     plain: &[u8],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, CoreError> {
     if plain.is_empty() || !plain.len().is_multiple_of(8) {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(CoreError::new(
+            CoreErrorKind::HandshakeFailed,
             "invalid key-wrap plaintext length",
         ));
     }
     let mut out = vec![0u8; plain.len() + 8];
     let kek = KwAes128::new(&(*kek_bytes).into());
     kek.wrap_key(plain, &mut out).map_err(|e| {
-        WifiError::new(ErrorKind::HandshakeFailed, format!("key wrap: {e}"))
+        CoreError::new(CoreErrorKind::HandshakeFailed, format!("key wrap: {e}"))
     })?;
     Ok(out)
 }
@@ -715,10 +718,10 @@ pub fn aes_key_wrap(
 pub fn aes_key_unwrap(
     kek_bytes: &[u8; KEK_LEN],
     wrapped: &[u8],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, CoreError> {
     if wrapped.len() < 16 || !wrapped.len().is_multiple_of(8) {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(CoreError::new(
+            CoreErrorKind::HandshakeFailed,
             "invalid wrapped key length",
         ));
     }
@@ -726,7 +729,10 @@ pub fn aes_key_unwrap(
     let mut out = vec![0u8; out_len];
     let kek = KwAes128::new(&(*kek_bytes).into());
     kek.unwrap_key(wrapped, &mut out).map_err(|e| {
-        WifiError::new(ErrorKind::HandshakeFailed, format!("key unwrap: {e}"))
+        CoreError::new(
+            CoreErrorKind::HandshakeFailed,
+            format!("key unwrap: {e}"),
+        )
     })?;
     Ok(out)
 }

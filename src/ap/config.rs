@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use shuli_core::{ErrorKind, WifiError};
+
+use crate::{ApError, ApErrorKind};
 
 /// Legacy rates in 100 kbit/s units, in the order used by hostapd.
 const LEGACY_RATES: [u16; 12] =
@@ -291,15 +292,15 @@ impl ApRadioConfig {
         self.band == ApRadioBand::Ghz6
     }
 
-    pub(crate) fn frequency(&self) -> Result<u32, WifiError> {
+    pub(crate) fn frequency(&self) -> Result<u32, ApError> {
         match self.band {
             ApRadioBand::Auto => {
                 crate::nl::channel_frequency(self.channel, &self.hw_mode)
             }
             ApRadioBand::Ghz2 => {
                 if !matches!(self.hw_mode.as_str(), "b" | "g") {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         "2.4 GHz band requires hw_mode b or g",
                     ));
                 }
@@ -307,8 +308,8 @@ impl ApRadioConfig {
             }
             ApRadioBand::Ghz5 => {
                 if self.hw_mode != "a" {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         "5 GHz band requires hw_mode a",
                     ));
                 }
@@ -316,14 +317,14 @@ impl ApRadioConfig {
             }
             ApRadioBand::Ghz6 => {
                 if self.hw_mode != "a" {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         "6 GHz band requires hw_mode a",
                     ));
                 }
                 if !(1..=233).contains(&self.channel) {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!("invalid 6 GHz channel {}", self.channel),
                     ));
                 }
@@ -333,14 +334,14 @@ impl ApRadioConfig {
     }
 
     /// Normalized two-letter regulatory country code.
-    pub(crate) fn country_code(&self) -> Result<Option<[u8; 2]>, WifiError> {
+    pub(crate) fn country_code(&self) -> Result<Option<[u8; 2]>, ApError> {
         let Some(country) = self.country.as_deref() else {
             return Ok(None);
         };
         let bytes = country.as_bytes();
         if bytes.len() != 2 || !bytes.iter().all(u8::is_ascii_alphabetic) {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("invalid country code {country:?}"),
             ));
         }
@@ -351,14 +352,14 @@ impl ApRadioConfig {
     }
 
     /// Effective supported and basic rate sets in 100 kbit/s units.
-    pub(crate) fn rate_sets(&self) -> Result<(Vec<u16>, Vec<u16>), WifiError> {
+    pub(crate) fn rate_sets(&self) -> Result<(Vec<u16>, Vec<u16>), ApError> {
         let default_supported: &[u16] = match self.hw_mode.as_str() {
             "a" => &LEGACY_RATES[4..],
             "b" => &LEGACY_RATES[..4],
             "g" => &LEGACY_RATES,
             other => {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!("unsupported hw_mode {other}"),
                 ));
             }
@@ -380,8 +381,8 @@ impl ApRadioConfig {
             "basic_rates",
         )?;
         if basic.iter().any(|rate| !supported.contains(rate)) {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 "basic_rates must be a subset of supported_rates",
             ));
         }
@@ -395,7 +396,7 @@ impl ApRadioConfig {
     /// the basic bit.
     pub(crate) fn encoded_rate_sets(
         &self,
-    ) -> Result<(Vec<u8>, Vec<u8>), WifiError> {
+    ) -> Result<(Vec<u8>, Vec<u8>), ApError> {
         let (supported_100kbps, basic_100kbps) = self.rate_sets()?;
         let mut supported = supported_100kbps
             .into_iter()
@@ -479,10 +480,10 @@ fn normalize_rates(
     rates: &[u16],
     hw_mode: &str,
     field: &str,
-) -> Result<Vec<u16>, WifiError> {
+) -> Result<Vec<u16>, ApError> {
     if rates.is_empty() {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(ApError::new(
+            ApErrorKind::InvalidConfig,
             format!("{field} must not be empty"),
         ));
     }
@@ -491,21 +492,21 @@ fn normalize_rates(
         let Some(index) =
             LEGACY_RATES.iter().position(|candidate| candidate == rate)
         else {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("invalid legacy rate {rate} in {field}"),
             ));
         };
         if seen[index] {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("duplicate rate {rate} in {field}"),
             ));
         }
         seen[index] = true;
         if !rate_allowed_in_mode(*rate, hw_mode) {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!(
                     "rate {rate} in {field} is not valid for hw_mode {hw_mode}"
                 ),
@@ -1415,16 +1416,16 @@ impl ApConfig {
     }
 
     /// Load and deserialize a YAML configuration file.
-    pub fn load(path: &Path) -> Result<Self, WifiError> {
+    pub fn load(path: &Path) -> Result<Self, ApError> {
         let content = std::fs::read_to_string(path).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("failed to read {}: {e}", path.display()),
             )
         })?;
         let config: Self = rmsd_yaml::from_str(&content).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("invalid YAML in {}: {e}", path.display()),
             )
         })?;
@@ -1433,95 +1434,95 @@ impl ApConfig {
     }
 
     /// Serialize this configuration to YAML (used by the tests).
-    pub fn to_yaml(&self) -> Result<String, WifiError> {
+    pub fn to_yaml(&self) -> Result<String, ApError> {
         rmsd_yaml::to_string(self).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("failed to serialize AP config: {e}"),
             )
         })
     }
 
     /// Validate configuration semantics and cross-field constraints.
-    pub fn validate(&self) -> Result<(), WifiError> {
+    pub fn validate(&self) -> Result<(), ApError> {
         if self.radios.is_empty() {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 "no radios configured",
             ));
         }
         let mut regulatory_country = None;
         for radio in &self.radios {
             if radio.beacon_int == 0 {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "beacon_int must be greater than zero",
                 ));
             }
             radio.frequency()?;
             if radio.require_ht && !radio.ieee80211n {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "require_ht requires ieee80211n",
                 ));
             }
             if radio.require_vht && !radio.ieee80211ac {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "require_vht requires ieee80211ac",
                 ));
             }
             if radio.require_he && !radio.ieee80211ax {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "require_he requires ieee80211ax",
                 ));
             }
             if radio.require_eht && !radio.ieee80211be {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "require_eht requires ieee80211be",
                 ));
             }
             if radio.ieee80211ac && !radio.ieee80211n {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211ac requires ieee80211n",
                 ));
             }
             if radio.ieee80211ax && !radio.ieee80211n && !radio.is_6ghz() {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211ax requires ieee80211n",
                 ));
             }
             if radio.is_6ghz() && !radio.ieee80211ax {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "6 GHz operation requires ieee80211ax",
                 ));
             }
             if radio.is_6ghz() && (radio.ieee80211n || radio.ieee80211ac) {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "6 GHz operation does not use HT or VHT",
                 ));
             }
             if radio.ieee80211be && !radio.ieee80211ax {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211be requires ieee80211ax",
                 ));
             }
             if radio.ieee80211n && radio.hw_mode == "b" {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211n is not valid with hw_mode b",
                 ));
             }
             if radio.ieee80211ac && radio.hw_mode != "a" {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211ac requires hw_mode a",
                 ));
             }
@@ -1530,70 +1531,70 @@ impl ApConfig {
                 && !radio.ieee80211ac
                 && !radio.is_6ghz()
             {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "80 MHz HE operation requires ieee80211ac",
                 ));
             }
             match radio.channel_width {
                 ApChannelWidth::Mhz20 => {
                     if radio.secondary_channel.is_some() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "secondary_channel requires 40 MHz operation",
                         ));
                     }
                     if radio.center_channel.is_some() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "center_channel requires 80 MHz operation",
                         ));
                     }
                 }
                 ApChannelWidth::Mhz40 => {
                     if !radio.ieee80211n && !radio.is_6ghz() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "40 MHz operation requires ieee80211n",
                         ));
                     }
                     if !matches!(radio.secondary_channel, Some(-1 | 1)) {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "40 MHz operation requires secondary_channel -1 \
                              or 1",
                         ));
                     }
                     if radio.center_channel.is_some() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "center_channel requires 80 MHz operation",
                         ));
                     }
                 }
                 ApChannelWidth::Mhz80 => {
                     if !radio.ieee80211ac && !radio.is_6ghz() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "80 MHz operation requires ieee80211ac",
                         ));
                     }
                     if radio.secondary_channel.is_some() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "80 MHz operation does not use secondary_channel",
                         ));
                     }
                     if radio.center_channel.is_none() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             "80 MHz operation requires center_channel",
                         ));
                     }
                 }
                 ApChannelWidth::Mhz160 | ApChannelWidth::Mhz320 => {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "{} MHz operation is not supported",
                             u16::from(radio.channel_width)
@@ -1602,8 +1603,8 @@ impl ApConfig {
                 }
             }
             if radio.bss.is_empty() {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "a radio has no BSS configured",
                 ));
             }
@@ -1613,8 +1614,8 @@ impl ApConfig {
                 regulatory_country
                     .is_some_and(|configured| configured != country)
             }) {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "all radios must use the same regulatory country",
                 ));
             }
@@ -1622,21 +1623,21 @@ impl ApConfig {
                 regulatory_country = country;
             }
             if radio.ieee80211d && country.is_none() {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211d requires country",
                 ));
             }
             if radio.ieee80211h && country.is_none() {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     "ieee80211h requires country",
                 ));
             }
             for (i, bss) in radio.bss.iter().enumerate() {
                 if bss.ssid.is_empty() || bss.ssid.len() > 32 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {:?} must contain between 1 and 32 bytes",
                             bss.ssid
@@ -1644,14 +1645,14 @@ impl ApConfig {
                     ));
                 }
                 if bss.dtim_period == 0 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!("SSID {} has dtim_period zero", bss.ssid),
                     ));
                 }
                 if bss.wmm_uapsd && !bss.wmm_enabled {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} enables wmm_uapsd without wmm_enabled",
                             bss.ssid
@@ -1659,8 +1660,8 @@ impl ApConfig {
                     ));
                 }
                 if (radio.ieee80211n || radio.ieee80211ax) && !bss.wmm_enabled {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} enables HT or HE without WMM",
                             bss.ssid
@@ -1668,8 +1669,8 @@ impl ApConfig {
                     ));
                 }
                 if bss.bridge.as_ref().is_some_and(String::is_empty) {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!("SSID {} has an empty bridge name", bss.ssid),
                     ));
                 }
@@ -1678,16 +1679,16 @@ impl ApConfig {
                     ("deny_mac_file", bss.deny_mac_file.as_ref()),
                 ] {
                     if path.is_some_and(|path| path.as_os_str().is_empty()) {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!("SSID {} has an empty {field}", bss.ssid),
                         ));
                     }
                 }
                 if let Some(path) = &bss.security.wpa_psk_file {
                     if path.as_os_str().is_empty() {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!(
                                 "SSID {} has an empty wpa_psk_file",
                                 bss.ssid
@@ -1700,8 +1701,8 @@ impl ApConfig {
                             | ApSecurityMode::Wpa2PskSha256
                             | ApSecurityMode::FtPsk
                     ) {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!(
                                 "SSID {} configures wpa_psk_file for non-PSK \
                                  security",
@@ -1716,8 +1717,8 @@ impl ApConfig {
                         ApSecurityMode::Wpa2Psk | ApSecurityMode::Wpa2PskSha256
                     )
                 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} enables okc outside a WPA2-PSK mode",
                             bss.ssid
@@ -1726,8 +1727,8 @@ impl ApConfig {
                 }
                 let security = &bss.security;
                 if !security.pairwise_cipher.is_pairwise() {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} has invalid pairwise_cipher {:?}",
                             bss.ssid, security.pairwise_cipher
@@ -1735,8 +1736,8 @@ impl ApConfig {
                     ));
                 }
                 if !security.group_cipher.is_group() {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} has invalid group_cipher {:?}",
                             bss.ssid, security.group_cipher
@@ -1744,8 +1745,8 @@ impl ApConfig {
                     ));
                 }
                 if !security.group_mgmt_cipher.is_group_mgmt() {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} has invalid group_mgmt_cipher {:?}",
                             bss.ssid, security.group_mgmt_cipher
@@ -1757,8 +1758,8 @@ impl ApConfig {
                     && (security.pairwise_cipher == ApCipher::Tkip
                         || security.group_cipher == ApCipher::Tkip)
                 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} cannot combine TKIP with management \
                              frame protection",
@@ -1774,8 +1775,8 @@ impl ApConfig {
                         | ApSecurityMode::FtSae
                 ) && security.pmf == ApPmf::Disabled
                 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} security mode {:?} requires PMF",
                             bss.ssid, security.mode
@@ -1785,8 +1786,8 @@ impl ApConfig {
                 if security.mode == ApSecurityMode::Wpa3Eap
                     && security.pmf != ApPmf::Required
                 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} WPA3-Enterprise requires PMF required",
                             bss.ssid
@@ -1796,8 +1797,8 @@ impl ApConfig {
                 if security.mode == ApSecurityMode::FtSae
                     && security.pmf != ApPmf::Required
                 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} FT-SAE requires PMF required",
                             bss.ssid
@@ -1805,8 +1806,8 @@ impl ApConfig {
                     ));
                 }
                 if security.ocv && security.pmf == ApPmf::Disabled {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} enables OCV without management frame \
                              protection",
@@ -1815,8 +1816,8 @@ impl ApConfig {
                     ));
                 }
                 if security.beacon_prot && security.pmf == ApPmf::Disabled {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} enables beacon protection without \
                              management frame protection",
@@ -1825,8 +1826,8 @@ impl ApConfig {
                     ));
                 }
                 if bss.max_num_sta > 2007 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} has max_num_sta {} outside 0..=2007",
                             bss.ssid, bss.max_num_sta
@@ -1834,16 +1835,16 @@ impl ApConfig {
                     ));
                 }
                 if bss.security.sae_groups.is_empty() {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!("SSID {} has no SAE groups", bss.ssid),
                     ));
                 }
                 let mut seen_sae_groups = std::collections::HashSet::new();
                 for group in &bss.security.sae_groups {
                     if !seen_sae_groups.insert(*group) {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!(
                                 "SSID {} has duplicate SAE group {group}",
                                 bss.ssid
@@ -1851,8 +1852,8 @@ impl ApConfig {
                         ));
                     }
                     if !SUPPORTED_SAE_GROUPS.contains(group) {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!(
                                 "SSID {} configures unsupported SAE group \
                                  {group}; supported groups: {}",
@@ -1869,8 +1870,8 @@ impl ApConfig {
                 if bss.security.mode == ApSecurityMode::Open
                     && bss.security.eap.is_some()
                 {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "SSID {} configures eap on an open BSS",
                             bss.ssid
@@ -1882,8 +1883,8 @@ impl ApConfig {
                     ApSecurityMode::Wpa2Eap | ApSecurityMode::Wpa3Eap
                 ) {
                     let Some(eap) = bss.security.eap.as_ref() else {
-                        return Err(WifiError::new(
-                            ErrorKind::InvalidConfig,
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
                             format!(
                                 "SSID {} uses an EAP AKM without an eap \
                                  section",
@@ -1899,8 +1900,8 @@ impl ApConfig {
                                 ("private_key", eap.private_key.as_str()),
                             ] {
                                 if value.is_empty() {
-                                    return Err(WifiError::new(
-                                        ErrorKind::InvalidConfig,
+                                    return Err(ApError::new(
+                                        ApErrorKind::InvalidConfig,
                                         format!(
                                             "SSID {} EAP-TLS needs {field}",
                                             bss.ssid
@@ -1911,8 +1912,8 @@ impl ApConfig {
                         }
                         ApEapMethod::Mschapv2 => {
                             if eap.users.is_none() {
-                                return Err(WifiError::new(
-                                    ErrorKind::InvalidConfig,
+                                return Err(ApError::new(
+                                    ApErrorKind::InvalidConfig,
                                     format!(
                                         "SSID {} EAP-MSCHAPv2 needs a user \
                                          file",
@@ -1922,8 +1923,8 @@ impl ApConfig {
                             }
                         }
                         ApEapMethod::Md5 => {
-                            return Err(WifiError::new(
-                                ErrorKind::InvalidConfig,
+                            return Err(ApError::new(
+                                ApErrorKind::InvalidConfig,
                                 format!(
                                     "SSID {} cannot use EAP-MD5 with a WPA \
                                      key-derivation AKM; use EAP-TLS or \
@@ -1935,8 +1936,8 @@ impl ApConfig {
                     }
                 }
                 if i > 0 && bss.bssid.is_none() && bss.interface.is_none() {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(ApError::new(
+                        ApErrorKind::InvalidConfig,
                         format!(
                             "secondary BSS {} on SSID {} needs a BSSID or \
                              interface",

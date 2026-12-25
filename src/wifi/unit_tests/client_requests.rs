@@ -7,7 +7,7 @@ use wl_nl80211::{
 };
 
 use super::*;
-use crate::{ETH_ALEN, ErrorKind};
+use crate::{ETH_ALEN, WifiErrorKind};
 
 const SSID: &str = "Test-WIFI";
 const BSSID: [u8; ETH_ALEN] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
@@ -460,6 +460,6 @@ fn rejected_fullmac_connect_preserves_the_ssid_context() {
         ControlPortMode::RawEapol,
     )
     .expect_err("FT-PSK is rejected on FullMAC");
-    assert_eq!(err.kind, ErrorKind::NoSupport);
+    assert_eq!(err.kind, WifiErrorKind::NoSupport);
     assert_eq!(err.ssid.as_deref(), Some(SSID));
 }

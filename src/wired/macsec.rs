@@ -20,12 +20,11 @@ use rtnetlink::{
         MacsecCipherId, MacsecValidate,
     },
 };
-use shuli_core::{ErrorKind, WifiError};
 
-use crate::mka::KeyId;
+use crate::{WiredError, WiredErrorKind, mka::KeyId};
 
-fn macsec_err(msg: impl Into<String>) -> WifiError {
-    WifiError::new(ErrorKind::Io, msg)
+fn macsec_err(msg: impl Into<String>) -> WiredError {
+    WiredError::new(WiredErrorKind::Io, msg)
 }
 
 fn key_id(ki: &KeyId) -> NlMacSecSaKeyId {
@@ -167,7 +166,7 @@ fn validate_macsec_link(
 async fn link_by_name(
     handle: &rtnetlink::Handle,
     name: &str,
-) -> Result<Option<LinkMessage>, WifiError> {
+) -> Result<Option<LinkMessage>, WiredError> {
     let mut links = handle.link().dump().match_name(name.to_string()).execute();
     links
         .try_next()
@@ -190,7 +189,7 @@ impl MacsecDevice {
         sci: [u8; 8],
         replay_window: u32,
         encrypt: bool,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, WiredError> {
         let base_index = if_nametoindex(base_iface)?;
         let (rtnl, handle, _) = rtnetlink::new_connection()
             .map_err(|e| macsec_err(format!("rtnetlink connection: {e}")))?;
@@ -267,7 +266,7 @@ impl MacsecDevice {
     pub(crate) async fn remove_rx_sc(
         &mut self,
         peer_sci: &[u8; 8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         let sci = sci_be(peer_sci);
         if let Some(rx_scs) = self.desired.rx_sc.as_mut() {
             rx_scs.retain(|sc| sc.sci != sci);
@@ -279,7 +278,7 @@ impl MacsecDevice {
     pub(crate) async fn remove_tx_sa(
         &mut self,
         an: u8,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         let Some(tx_sas) = self.desired.tx_sa.as_mut() else {
             return Ok(());
         };
@@ -296,7 +295,7 @@ impl MacsecDevice {
         &mut self,
         peer_sci: &[u8; 8],
         an: u8,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         let sci = sci_be(peer_sci);
         let Some(rx_scs) = self.desired.rx_sc.as_mut() else {
             return Ok(());
@@ -316,14 +315,14 @@ impl MacsecDevice {
     }
 
     /// Remove every installed TX/RX SA, keeping the netdev.
-    pub(crate) async fn clear_sas(&mut self) -> Result<(), WifiError> {
+    pub(crate) async fn clear_sas(&mut self) -> Result<(), WiredError> {
         self.desired.tx_sa = Some(Vec::new());
         self.desired.rx_sc = Some(Vec::new());
         self.apply().await
     }
 
     /// Remove the MACsec netdev (and thereby all its SAs).
-    pub(crate) async fn remove(mut self) -> Result<(), WifiError> {
+    pub(crate) async fn remove(mut self) -> Result<(), WiredError> {
         let _ = self.clear_sas().await;
         self.rtnl
             .link()
@@ -335,7 +334,7 @@ impl MacsecDevice {
             })
     }
 
-    async fn apply(&mut self) -> Result<(), WifiError> {
+    async fn apply(&mut self) -> Result<(), WiredError> {
         self.macsec
             .apply(self.desired.clone())
             .execute()
@@ -344,7 +343,7 @@ impl MacsecDevice {
     }
 
     /// Select `an` as the transmit encoding SA.
-    async fn set_encoding_sa(&mut self, an: u8) -> Result<(), WifiError> {
+    async fn set_encoding_sa(&mut self, an: u8) -> Result<(), WiredError> {
         let msg = LinkMessageBuilder::<LinkUnspec>::new_with_info_kind(
             InfoKind::Macsec,
         )
@@ -366,7 +365,7 @@ impl MacsecDevice {
         ki: &KeyId,
         sak: &[u8],
         active: bool,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         let key_id = key_id(ki);
         let mut replace = false;
         let same_key = {
@@ -419,7 +418,7 @@ impl MacsecDevice {
     pub(crate) async fn set_tx_sa_active(
         &mut self,
         an: u8,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if let Some(tx_sa) = self.desired.tx_sa.as_mut()
             && let Some(sa) = tx_sa.iter_mut().find(|sa| sa.an == an)
         {
@@ -436,7 +435,7 @@ impl MacsecDevice {
         an: u8,
         ki: &KeyId,
         sak: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         let sci = sci_be(peer_sci);
         let key_id = key_id(ki);
         let index = {
@@ -490,12 +489,12 @@ fn libc_if_nametoindex(name: &str) -> Option<u32> {
     (index != 0).then_some(index)
 }
 
-fn if_nametoindex(name: &str) -> Result<u32, WifiError> {
+fn if_nametoindex(name: &str) -> Result<u32, WiredError> {
     libc_if_nametoindex(name)
         .ok_or_else(|| macsec_err(format!("interface {name} not found")))
 }
 
-async fn wait_ifindex(name: &str) -> Result<u32, WifiError> {
+async fn wait_ifindex(name: &str) -> Result<u32, WiredError> {
     for _ in 0..40 {
         if let Some(index) = libc_if_nametoindex(name) {
             return Ok(index);

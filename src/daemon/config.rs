@@ -12,7 +12,8 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shuli_core::{ErrorKind, WifiError};
+
+use crate::error::{DaemonError, DaemonErrorKind};
 
 /// Top-level daemon configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,21 +226,21 @@ fn default_true() -> bool {
     true
 }
 
-fn parse_hex(field: &str, value: &str) -> Result<Vec<u8>, WifiError> {
+fn parse_hex(field: &str, value: &str) -> Result<Vec<u8>, DaemonError> {
     let cleaned: String = value
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && *c != ':')
         .collect();
     let digits = cleaned.as_bytes();
     if !digits.len().is_multiple_of(2) {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(DaemonError::new(
+            DaemonErrorKind::InvalidConfig,
             format!("{field} must contain an even number of hex digits"),
         ));
     }
     if !digits.iter().all(u8::is_ascii_hexdigit) {
-        return Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        return Err(DaemonError::new(
+            DaemonErrorKind::InvalidConfig,
             format!("invalid hex in {field}"),
         ));
     }
@@ -251,8 +252,8 @@ fn parse_hex(field: &str, value: &str) -> Result<Vec<u8>, WifiError> {
             let pair = std::str::from_utf8(pair)
                 .expect("ASCII hex digits are valid UTF-8");
             u8::from_str_radix(pair, 16).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                DaemonError::new(
+                    DaemonErrorKind::InvalidConfig,
                     format!("invalid hex in {field}: {e}"),
                 )
             })
@@ -263,22 +264,22 @@ fn parse_hex(field: &str, value: &str) -> Result<Vec<u8>, WifiError> {
 impl MacsecEntry {
     pub(crate) fn to_lib(
         &self,
-    ) -> Result<shuli_wired::MacsecConfig, WifiError> {
+    ) -> Result<shuli_wired::MacsecConfig, DaemonError> {
         if self.eap_cak_bits != 128 {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 "macsec.eap_cak_bits is only valid with 'eap'",
             ));
         }
         let cak = self.cak.as_deref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 "macsec.cak is required without 'eap'",
             )
         })?;
         let ckn = self.ckn.as_deref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 "macsec.ckn is required without 'eap'",
             )
         })?;
@@ -297,10 +298,10 @@ impl MacsecEntry {
 
     pub(crate) fn to_eap_lib(
         &self,
-    ) -> Result<shuli_wired::MacsecEapConfig, WifiError> {
+    ) -> Result<shuli_wired::MacsecEapConfig, DaemonError> {
         if self.cak.is_some() || self.ckn.is_some() {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(DaemonError::new(
+                DaemonErrorKind::InvalidConfig,
                 "macsec.cak and macsec.ckn must be omitted with 'eap'",
             ));
         }
@@ -535,7 +536,7 @@ fn default_dpd_retries() -> u8 {
 }
 
 impl IpsecEntry {
-    fn validate_entry(&self) -> Result<(), WifiError> {
+    fn validate_entry(&self) -> Result<(), DaemonError> {
         if self.name.trim().is_empty() {
             return Err(ipsec_config_error("ipsec name is required"));
         }
@@ -565,11 +566,11 @@ impl IpsecEntry {
         Ok(())
     }
 
-    fn local_ip(&self) -> Result<Option<std::net::IpAddr>, WifiError> {
+    fn local_ip(&self) -> Result<Option<std::net::IpAddr>, DaemonError> {
         parse_optional_ip("ipsec.local.address", self.local.address.as_deref())
     }
 
-    fn child_mode(&self) -> Result<shuli_ipsec::IpsecChildMode, WifiError> {
+    fn child_mode(&self) -> Result<shuli_ipsec::IpsecChildMode, DaemonError> {
         match self.child_mode.as_str() {
             "tunnel" => Ok(shuli_ipsec::IpsecChildMode::Tunnel),
             "transport" => Ok(shuli_ipsec::IpsecChildMode::Transport),
@@ -580,7 +581,9 @@ impl IpsecEntry {
         }
     }
 
-    pub(crate) fn to_lib(&self) -> Result<shuli_ipsec::IpsecConfig, WifiError> {
+    pub(crate) fn to_lib(
+        &self,
+    ) -> Result<shuli_ipsec::IpsecConfig, DaemonError> {
         self.validate_entry()?;
         let local_ip = self.local_ip()?;
         let local_identity = match self.local.identity.as_deref() {
@@ -641,7 +644,7 @@ impl IpsecEntry {
 }
 
 impl IpsecPeerEntry {
-    fn remote_ip(&self) -> Result<Option<std::net::IpAddr>, WifiError> {
+    fn remote_ip(&self) -> Result<Option<std::net::IpAddr>, DaemonError> {
         parse_optional_ip(
             "ipsec.remote.address",
             self.remote.address.as_deref(),
@@ -650,7 +653,7 @@ impl IpsecPeerEntry {
 
     fn selector_pair(
         &self,
-    ) -> Result<shuli_ipsec::IpsecTrafficSelectorPair, WifiError> {
+    ) -> Result<shuli_ipsec::IpsecTrafficSelectorPair, DaemonError> {
         let local = self
             .selectors
             .local
@@ -674,7 +677,7 @@ impl IpsecPeerEntry {
     fn to_lib(
         &self,
         _local_ip: Option<std::net::IpAddr>,
-    ) -> Result<shuli_ipsec::IpsecPeerConfig, WifiError> {
+    ) -> Result<shuli_ipsec::IpsecPeerConfig, DaemonError> {
         let remote_ip = self.remote_ip()?;
         let remote_identity = match self.remote.identity.as_deref() {
             Some(identity) => identity.parse().map_err(ipsec_error)?,
@@ -694,7 +697,7 @@ impl IpsecPeerEntry {
 }
 
 impl IpsecAuthEntry {
-    fn validate(&self) -> Result<(), WifiError> {
+    fn validate(&self) -> Result<(), DaemonError> {
         let count = usize::from(self.psk.is_some())
             + usize::from(self.certificate.is_some())
             + usize::from(self.eap_tls.is_some());
@@ -719,7 +722,7 @@ impl IpsecAuthEntry {
         Ok(())
     }
 
-    fn to_lib(&self) -> Result<shuli_ipsec::IpsecAuthConfig, WifiError> {
+    fn to_lib(&self) -> Result<shuli_ipsec::IpsecAuthConfig, DaemonError> {
         self.validate()?;
         if let Some(psk) = &self.psk {
             return Ok(shuli_ipsec::IpsecAuthConfig::Psk(
@@ -763,7 +766,7 @@ impl IpsecAuthEntry {
 
 fn parse_topology(
     value: &str,
-) -> Result<shuli_ipsec::IpsecTopology, WifiError> {
+) -> Result<shuli_ipsec::IpsecTopology, DaemonError> {
     match value {
         "point-to-point" => Ok(shuli_ipsec::IpsecTopology::PointToPoint),
         "ad-hoc" => Ok(shuli_ipsec::IpsecTopology::AdHoc),
@@ -774,7 +777,9 @@ fn parse_topology(
     }
 }
 
-fn parse_child_lifetime(value: u64) -> Result<std::time::Duration, WifiError> {
+fn parse_child_lifetime(
+    value: u64,
+) -> Result<std::time::Duration, DaemonError> {
     if value == 0 {
         return Err(ipsec_config_error(
             "ipsec child_lifetime must be greater than zero",
@@ -786,7 +791,7 @@ fn parse_child_lifetime(value: u64) -> Result<std::time::Duration, WifiError> {
 fn parse_optional_ip(
     field: &str,
     value: Option<&str>,
-) -> Result<Option<std::net::IpAddr>, WifiError> {
+) -> Result<Option<std::net::IpAddr>, DaemonError> {
     value
         .map(|value| {
             value.parse().map_err(|e| {
@@ -798,7 +803,7 @@ fn parse_optional_ip(
 
 fn parse_selector(
     value: &str,
-) -> Result<shuli_ipsec::IpsecTrafficSelector, WifiError> {
+) -> Result<shuli_ipsec::IpsecTrafficSelector, DaemonError> {
     let value = value.trim();
     let (address, prefix) = match value.split_once('/') {
         Some((address, prefix)) => {
@@ -823,26 +828,26 @@ fn parse_selector(
     Ok(shuli_ipsec::IpsecTrafficSelector::net(network))
 }
 
-fn ipsec_config_error(message: impl Into<String>) -> WifiError {
-    WifiError::new(ErrorKind::InvalidConfig, message.into())
+fn ipsec_config_error(message: impl Into<String>) -> DaemonError {
+    DaemonError::new(DaemonErrorKind::InvalidConfig, message.into())
 }
 
-fn ipsec_error(error: shuli_ipsec::IpsecError) -> WifiError {
-    WifiError::new(ErrorKind::InvalidConfig, error.to_string())
+fn ipsec_error(error: shuli_ipsec::IpsecError) -> DaemonError {
+    DaemonError::new(DaemonErrorKind::InvalidConfig, error.to_string())
 }
 
 impl ShuliConfig {
-    pub(crate) fn load(path: &Path) -> Result<Self, WifiError> {
+    pub(crate) fn load(path: &Path) -> Result<Self, DaemonError> {
         if !path.exists() {
-            return Err(WifiError::new(
-                ErrorKind::ConfigNotFound,
+            return Err(DaemonError::new(
+                DaemonErrorKind::ConfigNotFound,
                 path.display().to_string(),
             ));
         }
         let content = fs::read_to_string(path)?;
         let config: ShuliConfig =
             rmsd_yaml::from_str(&content).map_err(|e| {
-                WifiError::new(ErrorKind::InvalidConfig, e.to_string())
+                DaemonError::new(DaemonErrorKind::InvalidConfig, e.to_string())
             })?;
         config.validate()?;
         Ok(config)
@@ -850,7 +855,7 @@ impl ShuliConfig {
 
     /// Reject invalid wired configuration at load time instead of
     /// failing every reconnect attempt.
-    fn validate(&self) -> Result<(), WifiError> {
+    fn validate(&self) -> Result<(), DaemonError> {
         for entry in &self.ipsecs {
             entry.validate_entry()?;
         }
@@ -860,8 +865,8 @@ impl ShuliConfig {
                     macsec.to_eap_lib()?;
                 }
                 (None, None) => {
-                    return Err(WifiError::new(
-                        ErrorKind::InvalidConfig,
+                    return Err(DaemonError::new(
+                        DaemonErrorKind::InvalidConfig,
                         format!(
                             "ethernet {}: 'eap' or 'macsec' is required",
                             entry.name
@@ -880,7 +885,7 @@ impl ShuliConfig {
     /// Build the library configuration for all IPsec connections.
     pub(crate) fn ipsec_configs(
         &self,
-    ) -> Result<Vec<shuli_ipsec::IpsecConfig>, WifiError> {
+    ) -> Result<Vec<shuli_ipsec::IpsecConfig>, DaemonError> {
         self.ipsecs.iter().map(IpsecEntry::to_lib).collect()
     }
 

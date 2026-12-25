@@ -397,7 +397,7 @@ pub(crate) struct ScanEngine {
     /// supported by shuli")`). Set by
     /// `collect_scan_candidates()`; when the scan finds no joinable
     /// candidate, `process_scan_results()` surfaces it as
-    /// [`crate::ErrorKind::NoSupport`] instead of `SsidNotFound` so the
+    /// [`crate::WifiErrorKind::NoSupport`] instead of `SsidNotFound` so the
     /// API user can tell "AP present but unsupported" from "AP absent".
     pub(crate) unsupported_security: Option<(String, String)>,
 }

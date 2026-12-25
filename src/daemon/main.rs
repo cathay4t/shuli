@@ -5,6 +5,7 @@
 mod config;
 mod dhcp;
 mod discovery;
+mod error;
 mod ip;
 mod ipsec;
 mod network;
@@ -23,6 +24,8 @@ use tokio::{
     signal::unix::{SignalKind, signal as unix_signal},
     sync::mpsc,
 };
+
+use crate::error::{DaemonError, DaemonErrorKind};
 
 const DEFAULT_CONFIG: &str = "/etc/shuli/config.yml";
 
@@ -46,7 +49,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
+async fn run(config_path: &Path) -> Result<(), DaemonError> {
     let shuli_config = config::ShuliConfig::load(config_path)?;
     let wifis = &shuli_config.wifis;
     let ipsec_configs = shuli_config.ipsec_configs()?;
@@ -54,8 +57,8 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
         && shuli_config.ethernets.is_empty()
         && ipsec_configs.is_empty()
     {
-        return Err(shuli_core::WifiError::new(
-            shuli_core::ErrorKind::InvalidConfig,
+        return Err(DaemonError::new(
+            DaemonErrorKind::InvalidConfig,
             "no wifis, ethernets, or ipsecs in config",
         ));
     }
@@ -114,8 +117,8 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
         None => None,
     };
     let mut sigterm = unix_signal(SignalKind::terminate()).map_err(|e| {
-        shuli_core::WifiError::new(
-            shuli_core::ErrorKind::ConnectFailed,
+        DaemonError::new(
+            DaemonErrorKind::ConnectFailed,
             format!("failed to register SIGTERM handler: {e}"),
         )
     })?;
@@ -183,7 +186,7 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
     }
 
     let mut any_connected = false;
-    let mut task_err: Option<shuli_core::WifiError> = None;
+    let mut task_err: Option<DaemonError> = None;
     for result in results {
         match result {
             Ok(Ok(connected)) => any_connected |= connected,
@@ -201,8 +204,8 @@ async fn run(config_path: &Path) -> Result<(), shuli_core::WifiError> {
         Ok(())
     } else {
         Err(task_err.unwrap_or_else(|| {
-            shuli_core::WifiError::new(
-                shuli_core::ErrorKind::ConnectFailed,
+            DaemonError::new(
+                DaemonErrorKind::ConnectFailed,
                 "shutdown before connection established",
             )
         }))
@@ -313,7 +316,7 @@ async fn run_wifi_interfaces(
     groups: Vec<(String, Vec<config::WifiEntry>)>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     resume_rx: tokio::sync::watch::Receiver<u64>,
-) -> Result<bool, shuli_core::WifiError> {
+) -> Result<bool, DaemonError> {
     let mut source = WifiClientEventSource::new(client);
     let outcome = runtime::run_wifi_interfaces(
         &mut source,
@@ -334,8 +337,7 @@ async fn run_wifi_interfaces(
 async fn prepare_wifi_groups(
     wifis: &[config::WifiEntry],
     discovery: &dyn discovery::InterfaceDiscovery,
-) -> Result<Option<Vec<(String, Vec<config::WifiEntry>)>>, shuli_core::WifiError>
-{
+) -> Result<Option<Vec<(String, Vec<config::WifiEntry>)>>, DaemonError> {
     if wifis.is_empty() {
         return Ok(None);
     }
@@ -358,7 +360,7 @@ async fn apply_network_config(
     dns_cfg: Option<&config::DnsConfig>,
     ipv4: Option<&config::IpConfig>,
     ipv6: Option<&config::IpConfig>,
-) -> Result<Option<dhcp::DhcpV4Session>, shuli_core::WifiError> {
+) -> Result<Option<dhcp::DhcpV4Session>, DaemonError> {
     let mut dns = dns_cfg.cloned();
     let mut dhcp_session = None;
 
@@ -409,7 +411,7 @@ async fn shutdown_dhcp_session(session: &mut Option<dhcp::DhcpV4Session>) {
 /// the MACsec netdev for MKA.
 fn wired_auth_and_ip_iface(
     entry: &config::EthernetEntry,
-) -> Result<(shuli_wired::WiredAuth, String), shuli_core::WifiError> {
+) -> Result<(shuli_wired::WiredAuth, String), DaemonError> {
     match (&entry.eap, &entry.macsec) {
         (Some(eap), Some(macsec)) => {
             let macsec = macsec.to_eap_lib()?;
@@ -422,8 +424,8 @@ fn wired_auth_and_ip_iface(
                 iface,
             ))
         }
-        (None, None) => Err(shuli_core::WifiError::new(
-            shuli_core::ErrorKind::InvalidConfig,
+        (None, None) => Err(DaemonError::new(
+            DaemonErrorKind::InvalidConfig,
             format!("ethernet {}: 'eap' or 'macsec' is required", entry.name),
         )),
         (Some(eap), None) => Ok((
@@ -444,7 +446,7 @@ fn wired_auth_and_ip_iface(
 async fn run_wired_interface(
     entry: &config::EthernetEntry,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<bool, shuli_core::WifiError> {
+) -> Result<bool, DaemonError> {
     let (auth, ip_iface) = wired_auth_and_ip_iface(entry)?;
     let is_macsec = matches!(
         &auth,

@@ -4,7 +4,7 @@
 //! EAPOL type-0 framing, and the peer state machine.
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     eap::{
         CODE_FAILURE, CODE_REQUEST, CODE_RESPONSE, CODE_SUCCESS, EapAction,
         EapMethod, EapPacket, EapPeer, MSK_LEN, TYPE_IDENTITY, TYPE_NAK,
@@ -136,7 +136,7 @@ impl EapMethod for FakeMethod {
         &mut self,
         identifier: u8,
         body: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         self.done = true;
         let mut response = vec![identifier];
         response.extend_from_slice(body);
@@ -207,7 +207,7 @@ fn test_peer_rejects_request_without_type() {
         body: Vec::new(),
     };
     let err = peer.handle_packet(&malformed);
-    assert_eq!(err.unwrap_err().kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.unwrap_err().kind, CoreErrorKind::HandshakeFailed);
 }
 
 struct CountingMethod {
@@ -223,7 +223,7 @@ impl EapMethod for CountingMethod {
         &mut self,
         identifier: u8,
         _body: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         self.calls += 1;
         Ok(vec![identifier, self.calls as u8])
     }

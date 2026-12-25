@@ -7,7 +7,7 @@ use wl_nl80211::{
 };
 
 use super::{ControlPortMode, MAX_SCHED_SCAN_SSIDS, MlmeMode};
-use crate::{ErrorKind, WifiError};
+use crate::{WifiError, WifiErrorKind};
 
 /// Connection-mode capabilities probed from one wiphy.
 pub(crate) struct WiphyMlmeCaps {
@@ -97,7 +97,7 @@ pub(crate) async fn wiphy_mlme_caps(
 
     let mlme = mlme_mode_from_commands(commands.as_deref()).map_err(|()| {
         WifiError::new(
-            ErrorKind::NoSupport,
+            WifiErrorKind::NoSupport,
             format!(
                 "wiphy {wiphy_idx} supports neither \
                  NL80211_CMD_AUTHENTICATE/ASSOCIATE (SoftMAC) nor \

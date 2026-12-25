@@ -7,7 +7,7 @@
 //! userspace over the interface's control port.
 
 use super::{MlmeMode, WifiIface, request::connect_request_plan};
-use crate::{ErrorKind, WifiError};
+use crate::{WifiError, WifiErrorKind};
 
 impl WifiIface {
     /// Send `NL80211_CMD_CONNECT` for the selected BSS.
@@ -16,7 +16,7 @@ impl WifiIface {
     ) -> Result<(), WifiError> {
         if self.caps.mlme != MlmeMode::FullMac {
             return Err(WifiError::new(
-                ErrorKind::Config,
+                WifiErrorKind::Config,
                 "send_out_connect_request called in SoftMAC mode",
             ));
         }

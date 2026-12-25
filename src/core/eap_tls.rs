@@ -16,7 +16,7 @@ use rustls::{
 };
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     config::EapConfig,
     eap::{EapMethod, MSK_LEN, TYPE_TLS},
 };
@@ -41,15 +41,15 @@ pub fn build_tls_message(data: &[u8]) -> Vec<u8> {
 }
 
 /// Parse an EAP-TLS message body into (flags, TLS data).
-pub fn parse_tls_message(body: &[u8]) -> Result<(u8, &[u8]), WifiError> {
+pub fn parse_tls_message(body: &[u8]) -> Result<(u8, &[u8]), CoreError> {
     if body.is_empty() {
         return Ok((0, &[]));
     }
     let flags = body[0];
     let data = if flags & EAP_TLS_FLAG_L != 0 {
         if body.len() < 5 {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "EAP-TLS message with L bit but no length field",
             ));
         }
@@ -78,7 +78,7 @@ pub(crate) fn client_config(
     ca_der: &[CertificateDer<'static>],
     cert_chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
-) -> Result<Arc<ClientConfig>, WifiError> {
+) -> Result<Arc<ClientConfig>, CoreError> {
     let mut roots = RootCertStore::empty();
     for cert in ca_der {
         roots.add(cert.clone()).map_err(tls_err)?;
@@ -96,7 +96,7 @@ pub(crate) fn client_config(
 #[cfg(test)]
 pub(crate) fn cert_from_pem(
     pem: &str,
-) -> Result<CertificateDer<'static>, WifiError> {
+) -> Result<CertificateDer<'static>, CoreError> {
     CertificateDer::from_pem_slice(pem.as_bytes()).map_err(tls_err)
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn cert_from_pem(
 /// bundles).
 pub(crate) fn certs_from_pem(
     pem: &str,
-) -> Result<Vec<CertificateDer<'static>>, WifiError> {
+) -> Result<Vec<CertificateDer<'static>>, CoreError> {
     CertificateDer::pem_slice_iter(pem.as_bytes())
         .map(|certificate| certificate.map_err(tls_err))
         .collect()
@@ -113,12 +113,12 @@ pub(crate) fn certs_from_pem(
 /// Parse a PEM private key.
 pub(crate) fn key_from_pem(
     pem: &str,
-) -> Result<PrivateKeyDer<'static>, WifiError> {
+) -> Result<PrivateKeyDer<'static>, CoreError> {
     PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(tls_err)
 }
 
-fn tls_err(e: impl std::fmt::Display) -> WifiError {
-    WifiError::new(ErrorKind::HandshakeFailed, format!("EAP-TLS: {e}"))
+fn tls_err(e: impl std::fmt::Display) -> CoreError {
+    CoreError::new(CoreErrorKind::HandshakeFailed, format!("EAP-TLS: {e}"))
 }
 
 /// Immutable EAP-TLS client configuration, parsed once from the
@@ -138,33 +138,36 @@ pub struct EapTlsConfig {
 impl EapTlsConfig {
     /// Read the PEM files named by `config` and build the rustls client
     /// configuration.
-    pub fn from_config(config: &EapConfig) -> Result<Self, WifiError> {
+    pub fn from_config(config: &EapConfig) -> Result<Self, CoreError> {
         let read_pem = |path: &std::path::Path, what: &str| {
             std::fs::read_to_string(path).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                CoreError::new(
+                    CoreErrorKind::InvalidConfig,
                     format!("read {what} {}: {e}", path.display()),
                 )
             })
         };
         let ca_path = config.ca_cert.as_ref().ok_or_else(|| {
-            WifiError::new(ErrorKind::InvalidConfig, "EAP: ca_cert required")
+            CoreError::new(
+                CoreErrorKind::InvalidConfig,
+                "EAP: ca_cert required",
+            )
         })?;
         let client_cert = config.client_cert.as_ref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            CoreError::new(
+                CoreErrorKind::InvalidConfig,
                 "EAP-TLS: client_cert required",
             )
         })?;
         let client_key = config.client_key.as_ref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            CoreError::new(
+                CoreErrorKind::InvalidConfig,
                 "EAP-TLS: client_key required",
             )
         })?;
         let server_name = config.server_name.as_deref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            CoreError::new(
+                CoreErrorKind::InvalidConfig,
                 "EAP-TLS: server_name required",
             )
         })?;
@@ -184,7 +187,7 @@ impl EapTlsConfig {
         client_cert_pem: &str,
         client_key_pem: &str,
         server_name: &str,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         let ca = certs_from_pem(ca_pem)?;
         let cert = certs_from_pem(client_cert_pem)?;
         let key = key_from_pem(client_key_pem)?;
@@ -197,7 +200,7 @@ impl EapTlsConfig {
     pub(crate) fn new(
         config: Arc<ClientConfig>,
         server_name: &str,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         ServerName::try_from(server_name.to_string()).map_err(tls_err)?;
         Ok(Self {
             config,
@@ -207,7 +210,7 @@ impl EapTlsConfig {
 
     /// Create a fresh method (TLS connection state) from this
     /// configuration.
-    pub fn new_method(&self) -> Result<EapTlsMethod, WifiError> {
+    pub fn new_method(&self) -> Result<EapTlsMethod, CoreError> {
         EapTlsMethod::new(self.config.clone(), &self.server_name)
     }
 }
@@ -241,7 +244,7 @@ impl EapTlsMethod {
     pub(crate) fn new(
         config: Arc<ClientConfig>,
         server_name: &str,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, CoreError> {
         let server_name =
             ServerName::try_from(server_name.to_string()).map_err(tls_err)?;
         Ok(Self {
@@ -315,7 +318,7 @@ impl EapTlsMethod {
     /// Prefer [`EapTlsConfig::from_config`] when the same configuration
     /// is used for more than one connection: this convenience method
     /// re-reads and re-parses the files on every call.
-    pub fn from_config(config: &EapConfig) -> Result<Self, WifiError> {
+    pub fn from_config(config: &EapConfig) -> Result<Self, CoreError> {
         EapTlsConfig::from_config(config)?.new_method()
     }
 }
@@ -329,7 +332,7 @@ impl EapMethod for EapTlsMethod {
         &mut self,
         _identifier: u8,
         body: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, CoreError> {
         let (flags, data) = parse_tls_message(body)?;
 
         // The Start flag creates the TLS connection and answers with
@@ -344,8 +347,8 @@ impl EapMethod for EapTlsMethod {
             );
         }
         let Some(conn) = self.conn.as_mut() else {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "EAP-TLS data received before Start",
             ));
         };
@@ -363,24 +366,24 @@ impl EapMethod for EapTlsMethod {
         // TLS once all fragments arrived.
         if flags & EAP_TLS_FLAG_L != 0 {
             if body.len() < 5 {
-                return Err(WifiError::new(
-                    ErrorKind::HandshakeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
                     "EAP-TLS message with L bit but no length field",
                 ));
             }
             let len =
                 u32::from_be_bytes(body[1..5].try_into().unwrap()) as usize;
             if len > 65_535 {
-                return Err(WifiError::new(
-                    ErrorKind::HandshakeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
                     "EAP-TLS message length exceeds the reassembly limit",
                 ));
             }
             if let Some(expected) = self.rx_expected_len
                 && expected as usize != len
             {
-                return Err(WifiError::new(
-                    ErrorKind::HandshakeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
                     "EAP-TLS fragments announce different lengths",
                 ));
             }
@@ -393,8 +396,8 @@ impl EapMethod for EapTlsMethod {
         if self.rx_fragments.len() + data.len() > limit {
             self.rx_fragments.clear();
             self.rx_expected_len = None;
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "EAP-TLS fragment exceeds the announced message length",
             ));
         }
@@ -409,8 +412,8 @@ impl EapMethod for EapTlsMethod {
             if flags & EAP_TLS_FLAG_M == 0 {
                 self.rx_fragments.clear();
                 self.rx_expected_len = None;
-                return Err(WifiError::new(
-                    ErrorKind::HandshakeFailed,
+                return Err(CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
                     "short EAP-TLS message did not reach its announced                      length",
                 ));
             }

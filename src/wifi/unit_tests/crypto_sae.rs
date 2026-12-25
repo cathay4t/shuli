@@ -9,7 +9,10 @@ use shuli_core::{
     parse_anti_clogging_token,
 };
 
-use crate::auth::{AuthAction, AuthMethod};
+use crate::{
+    WifiErrorKind,
+    auth::{AuthAction, AuthMethod},
+};
 
 fn affine_x_bytes(point: &AffinePoint) -> [u8; 32] {
     let mut bytes = [0u8; 32];
@@ -213,13 +216,13 @@ fn test_sae_pk_status_127_fails_cleanly() {
         Err(e) => e,
         Ok(_) => panic!("expected a SAE-PK failure"),
     };
-    assert_eq!(err.kind, crate::ErrorKind::AuthFailed);
+    assert_eq!(err.kind, WifiErrorKind::AuthFailed);
     assert!(err.to_string().contains("SAE-PK"));
 }
 
 /// hostapd rejects a wrong-password SAE confirm with IEEE status 15
 /// (challenge failure); that must be reported as
-/// `ErrorKind::WrongPassword`, not a generic auth failure.
+/// `WifiErrorKind::WrongPassword`, not a generic auth failure.
 #[test]
 fn test_sae_status_15_reports_wrong_password() {
     let (mac_sta, mac_ap) = test_macs();
@@ -237,7 +240,7 @@ fn test_sae_status_15_reports_wrong_password() {
         Err(e) => e,
         Ok(_) => panic!("expected a wrong-password failure"),
     };
-    assert_eq!(err.kind, crate::ErrorKind::WrongPassword);
+    assert_eq!(err.kind, WifiErrorKind::WrongPassword);
     assert!(err.to_string().contains("wrong password"));
 }
 
@@ -372,7 +375,7 @@ fn test_reflected_commit_is_rejected() {
     let err = sae
         .process_commit(&scalar, &element)
         .expect_err("reflected commit must be rejected");
-    assert_eq!(err.kind, crate::ErrorKind::SaeFailed);
+    assert_eq!(err.kind, shuli_core::CoreErrorKind::SaeFailed);
     assert_eq!(sae.pmk(), None);
 }
 
@@ -535,7 +538,7 @@ fn test_sae_wrong_password_confirm_mismatch() {
     let err = supp
         .process_confirm(&ap_confirm_body)
         .expect_err("wrong password must fail the SAE confirm");
-    assert_eq!(err.kind, crate::ErrorKind::WrongPassword);
+    assert_eq!(err.kind, shuli_core::CoreErrorKind::WrongPassword);
     assert!(
         err.to_string().contains("wrong password"),
         "unexpected error: {err}"

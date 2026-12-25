@@ -6,7 +6,7 @@ use super::*;
 use crate::{config, prepare_wifi_groups};
 
 struct FakeDiscovery {
-    result: Result<String, WifiError>,
+    result: Result<String, DaemonError>,
     calls: Arc<Mutex<Vec<Option<String>>>>,
 }
 
@@ -14,7 +14,7 @@ impl InterfaceDiscovery for FakeDiscovery {
     fn resolve<'a>(
         &'a self,
         interface: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<String, WifiError>> {
+    ) -> BoxFuture<'a, Result<String, DaemonError>> {
         Box::pin(async move {
             self.calls
                 .lock()
@@ -72,7 +72,10 @@ async fn any_interfaces_are_resolved_once() {
 async fn explicit_interfaces_skip_discovery() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let discovery = FakeDiscovery {
-        result: Err(WifiError::new(ErrorKind::InterfaceNotFound, "not used")),
+        result: Err(DaemonError::new(
+            DaemonErrorKind::InterfaceNotFound,
+            "not used",
+        )),
         calls: calls.clone(),
     };
     let wifis = vec![entry("Home", Some("wlan3"))];
@@ -88,8 +91,8 @@ async fn explicit_interfaces_skip_discovery() {
 async fn discovery_errors_are_not_hidden() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let discovery = FakeDiscovery {
-        result: Err(WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        result: Err(DaemonError::new(
+            DaemonErrorKind::InterfaceNotFound,
             "no wifi interface found",
         )),
         calls,
@@ -97,7 +100,7 @@ async fn discovery_errors_are_not_hidden() {
     let error = prepare_wifi_groups(&[entry("Home", None)], &discovery)
         .await
         .unwrap_err();
-    assert_eq!(error.kind, ErrorKind::InterfaceNotFound);
+    assert_eq!(error.kind, DaemonErrorKind::InterfaceNotFound);
 }
 
 #[tokio::test]

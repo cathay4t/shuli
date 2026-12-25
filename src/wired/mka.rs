@@ -13,10 +13,10 @@ use std::{
 use aes::{Aes128, Aes256};
 use aes_kw::{KwAes128, KwAes256};
 use cmac::{Cmac, KeyInit, Mac};
-use shuli_core::{ErrorKind, WifiError};
 use tokio::io::unix::AsyncFd;
 
 use crate::{
+    WiredError, WiredErrorKind,
     eap::{
         EapolFrame, PAE_GROUP_ADDR, open_eapol_socket, recv_eapol_frame_full,
         send_eapol_frame,
@@ -109,11 +109,11 @@ pub(crate) struct MkaPdu {
     pub(crate) dist_sak: Option<DistSak>,
 }
 
-fn mka_err(msg: impl Into<String>) -> WifiError {
-    WifiError::new(ErrorKind::HandshakeFailed, msg)
+fn mka_err(msg: impl Into<String>) -> WiredError {
+    WiredError::new(WiredErrorKind::HandshakeFailed, msg)
 }
 
-fn cmac_aes(key: &[u8], msg: &[u8]) -> Result<[u8; 16], WifiError> {
+fn cmac_aes(key: &[u8], msg: &[u8]) -> Result<[u8; 16], WiredError> {
     let tag = match key.len() {
         16 => {
             let mut mac = <Cmac<Aes128> as KeyInit>::new_from_slice(key)
@@ -141,7 +141,7 @@ pub(crate) fn aes_kdf(
     label: &[u8],
     context: &[u8],
     out: &mut [u8],
-) -> Result<(), WifiError> {
+) -> Result<(), WiredError> {
     let length_bits = u16::try_from(out.len() * 8)
         .map_err(|_| mka_err("KDF output too long"))?;
     let mut offset = 0;
@@ -174,14 +174,20 @@ fn keyid_from_ckn(ckn: &[u8]) -> [u8; 16] {
 }
 
 /// KEK = KDF(CAK, "IEEE8021 KEK", CKN[0..16], CAK length).
-pub(crate) fn derive_kek(cak: &[u8], ckn: &[u8]) -> Result<Vec<u8>, WifiError> {
+pub(crate) fn derive_kek(
+    cak: &[u8],
+    ckn: &[u8],
+) -> Result<Vec<u8>, WiredError> {
     let mut out = vec![0u8; cak.len()];
     aes_kdf(cak, b"IEEE8021 KEK", &keyid_from_ckn(ckn), &mut out)?;
     Ok(out)
 }
 
 /// ICK = KDF(CAK, "IEEE8021 ICK", CKN[0..16], CAK length).
-pub(crate) fn derive_ick(cak: &[u8], ckn: &[u8]) -> Result<Vec<u8>, WifiError> {
+pub(crate) fn derive_ick(
+    cak: &[u8],
+    ckn: &[u8],
+) -> Result<Vec<u8>, WiredError> {
     let mut out = vec![0u8; cak.len()];
     aes_kdf(cak, b"IEEE8021 ICK", &keyid_from_ckn(ckn), &mut out)?;
     Ok(out)
@@ -193,7 +199,7 @@ pub(crate) fn derive_eap_cak(
     msk: &[u8],
     mac1: &[u8; 6],
     mac2: &[u8; 6],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, WiredError> {
     derive_eap_cak_len(msk, mac1, mac2, 16)
 }
 
@@ -203,7 +209,7 @@ pub(crate) fn derive_eap_cak_len(
     mac1: &[u8; 6],
     mac2: &[u8; 6],
     cak_len: usize,
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, WiredError> {
     if !matches!(cak_len, 16 | 32) {
         return Err(mka_err(format!(
             "EAP CAK must be 16 or 32 octets, got {cak_len}"
@@ -232,7 +238,7 @@ pub(crate) fn derive_eap_ckn(
     session_id: &[u8],
     mac1: &[u8; 6],
     mac2: &[u8; 6],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, WiredError> {
     if msk.len() < 16 {
         return Err(mka_err("EAP MSK shorter than 16 octets"));
     }
@@ -254,7 +260,7 @@ pub(crate) fn derive_eap_ckn(
 pub(crate) fn wrap_key(
     kek: &[u8],
     plaintext: &[u8],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, WiredError> {
     let mut out = vec![0u8; plaintext.len() + 8];
     match kek.len() {
         16 => {
@@ -275,7 +281,7 @@ pub(crate) fn wrap_key(
 pub(crate) fn unwrap_key(
     kek: &[u8],
     wrapped: &[u8],
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, WiredError> {
     if wrapped.len() < 16 || !wrapped.len().is_multiple_of(8) {
         return Err(mka_err("invalid wrapped key length"));
     }
@@ -301,7 +307,7 @@ pub(crate) fn compute_icv(
     da: &[u8; 6],
     sa: &[u8; 6],
     eapol: &[u8],
-) -> Result<[u8; ICV_LEN], WifiError> {
+) -> Result<[u8; ICV_LEN], WiredError> {
     let mut msg = Vec::with_capacity(12 + 2 + eapol.len());
     msg.extend_from_slice(da);
     msg.extend_from_slice(sa);
@@ -355,7 +361,7 @@ impl MkaPdu {
         da: &[u8; 6],
         sa: &[u8; 6],
         ick: &[u8],
-    ) -> Result<Option<Self>, WifiError> {
+    ) -> Result<Option<Self>, WiredError> {
         if eapol.len() < 4 || eapol[1] != EAPOL_TYPE_MKA {
             return Ok(None);
         }
@@ -380,7 +386,7 @@ impl MkaPdu {
         let _ = Self::parse_body(body);
     }
 
-    fn parse_body(body: &[u8]) -> Result<Self, WifiError> {
+    fn parse_body(body: &[u8]) -> Result<Self, WiredError> {
         if body.len() < 32 {
             return Err(mka_err("MKPDU too short"));
         }
@@ -528,7 +534,7 @@ impl MkaPdu {
         da: &[u8; 6],
         sa: &[u8; 6],
         ick: &[u8],
-    ) -> Result<Vec<u8>, WifiError> {
+    ) -> Result<Vec<u8>, WiredError> {
         let mut body = Vec::new();
         let ckn_len = self.basic.ckn.len();
         let basic_len = 28 + ckn_len;
@@ -711,7 +717,7 @@ impl MacsecConfig {
     }
 
     /// Validate the CAK/CKN sizes.
-    pub fn validate(&self) -> Result<(), WifiError> {
+    pub fn validate(&self) -> Result<(), WiredError> {
         if !matches!(self.cak.len(), 16 | 32) {
             return Err(mka_err(format!(
                 "MKA CAK must be 16 or 32 octets, got {}",
@@ -840,7 +846,7 @@ impl MacsecEapConfig {
     }
 
     /// Validate the EAP-derived CAK length.
-    pub fn validate(&self) -> Result<(), WifiError> {
+    pub fn validate(&self) -> Result<(), WiredError> {
         if !matches!(self.cak_bits, 128 | 256) {
             return Err(mka_err(format!(
                 "EAP-derived MACsec CAK must be 128 or 256 bits, got {}",
@@ -892,12 +898,12 @@ struct Peer {
 pub(crate) trait MkaIo {
     fn mac(&self) -> [u8; 6];
     fn now(&self) -> Instant;
-    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WifiError>;
-    fn send(&mut self, payload: &[u8]) -> Result<(), WifiError>;
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WiredError>;
+    fn send(&mut self, payload: &[u8]) -> Result<(), WiredError>;
     async fn receive(
         &mut self,
         timeout: Duration,
-    ) -> Result<Option<EapolFrame>, WifiError>;
+    ) -> Result<Option<EapolFrame>, WiredError>;
     async fn ensure_macsec(
         &mut self,
         base_iface: &str,
@@ -905,31 +911,31 @@ pub(crate) trait MkaIo {
         sci: [u8; 8],
         replay_window: u32,
         encrypt: bool,
-    ) -> Result<(), WifiError>;
-    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WifiError>;
-    async fn clear_sas(&mut self) -> Result<(), WifiError>;
+    ) -> Result<(), WiredError>;
+    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WiredError>;
+    async fn clear_sas(&mut self) -> Result<(), WiredError>;
     async fn install_tx_sa(
         &mut self,
         an: u8,
         ki: &KeyId,
         sak: &[u8],
         active: bool,
-    ) -> Result<(), WifiError>;
+    ) -> Result<(), WiredError>;
     async fn install_rx_sa(
         &mut self,
         sci: &[u8; 8],
         an: u8,
         ki: &KeyId,
         sak: &[u8],
-    ) -> Result<(), WifiError>;
-    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WifiError>;
-    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WifiError>;
+    ) -> Result<(), WiredError>;
+    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WiredError>;
+    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WiredError>;
     async fn remove_rx_sa(
         &mut self,
         sci: &[u8; 8],
         an: u8,
-    ) -> Result<(), WifiError>;
-    async fn shutdown(&mut self) -> Result<(), WifiError>;
+    ) -> Result<(), WiredError>;
+    async fn shutdown(&mut self) -> Result<(), WiredError>;
 }
 
 /// Production MKA I/O: a raw EAPOL socket and the kernel MACsec device.
@@ -941,7 +947,7 @@ pub(crate) struct MkaNetIo {
     macsec: Option<MacsecDevice>,
 }
 impl MkaNetIo {
-    pub(crate) fn open(iface_name: &str) -> Result<Self, WifiError> {
+    pub(crate) fn open(iface_name: &str) -> Result<Self, WiredError> {
         let (fd, if_index, mac) = open_eapol_socket(iface_name)?;
         let cloned_fd = fd
             .try_clone()
@@ -968,18 +974,18 @@ impl MkaIo for MkaNetIo {
         Instant::now()
     }
 
-    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WifiError> {
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<(), WiredError> {
         getrandom::fill(out).map_err(|e| mka_err(format!("random bytes: {e}")))
     }
 
-    fn send(&mut self, payload: &[u8]) -> Result<(), WifiError> {
+    fn send(&mut self, payload: &[u8]) -> Result<(), WiredError> {
         send_eapol_frame(self.fd.as_raw_fd(), self.if_index, &self.mac, payload)
     }
 
     async fn receive(
         &mut self,
         timeout: Duration,
-    ) -> Result<Option<EapolFrame>, WifiError> {
+    ) -> Result<Option<EapolFrame>, WiredError> {
         let readable =
             tokio::time::timeout(timeout, self.async_fd.readable()).await;
         let mut guard = match readable {
@@ -1005,7 +1011,7 @@ impl MkaIo for MkaNetIo {
         sci: [u8; 8],
         replay_window: u32,
         encrypt: bool,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if self.macsec.is_some() {
             return Ok(());
         }
@@ -1017,14 +1023,14 @@ impl MkaIo for MkaNetIo {
         Ok(())
     }
 
-    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WifiError> {
+    async fn remove_rx_sc(&mut self, sci: &[u8; 8]) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.remove_rx_sc(sci).await?;
         }
         Ok(())
     }
 
-    async fn clear_sas(&mut self) -> Result<(), WifiError> {
+    async fn clear_sas(&mut self) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.clear_sas().await?;
         }
@@ -1037,7 +1043,7 @@ impl MkaIo for MkaNetIo {
         ki: &KeyId,
         sak: &[u8],
         active: bool,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.install_tx_sa(an, ki, sak, active).await?;
         }
@@ -1050,21 +1056,21 @@ impl MkaIo for MkaNetIo {
         an: u8,
         ki: &KeyId,
         sak: &[u8],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.install_rx_sa(sci, an, ki, sak).await?;
         }
         Ok(())
     }
 
-    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WifiError> {
+    async fn set_tx_sa_active(&mut self, an: u8) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.set_tx_sa_active(an).await?;
         }
         Ok(())
     }
 
-    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WifiError> {
+    async fn remove_tx_sa(&mut self, an: u8) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.remove_tx_sa(an).await?;
         }
@@ -1075,14 +1081,14 @@ impl MkaIo for MkaNetIo {
         &mut self,
         sci: &[u8; 8],
         an: u8,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.as_mut() {
             dev.remove_rx_sa(sci, an).await?;
         }
         Ok(())
     }
 
-    async fn shutdown(&mut self) -> Result<(), WifiError> {
+    async fn shutdown(&mut self) -> Result<(), WiredError> {
         if let Some(dev) = self.macsec.take() {
             dev.remove().await?;
         }
@@ -1211,7 +1217,7 @@ impl MkaSession<MkaNetIo> {
     pub(crate) fn new(
         iface_name: &str,
         config: &MacsecConfig,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, WiredError> {
         let io = MkaNetIo::open(iface_name)?;
         Self::new_with_io(iface_name, config, io)
     }
@@ -1221,7 +1227,7 @@ impl<I: MkaIo> MkaSession<I> {
         iface_name: &str,
         config: &MacsecConfig,
         mut io: I,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, WiredError> {
         config.validate()?;
         let kek = derive_kek(&config.cak, &config.ckn)?;
         let ick = derive_ick(&config.cak, &config.ckn)?;
@@ -1273,7 +1279,7 @@ impl<I: MkaIo> MkaSession<I> {
         sci
     }
 
-    pub(crate) async fn run(&mut self) -> Result<bool, WifiError> {
+    pub(crate) async fn run(&mut self) -> Result<bool, WiredError> {
         self.ensure_macsec().await?;
         self.remove_expired_peers().await?;
         self.drop_unsecure_sak().await?;
@@ -1301,7 +1307,7 @@ impl<I: MkaIo> MkaSession<I> {
         Ok(self.secured())
     }
 
-    async fn ensure_macsec(&mut self) -> Result<(), WifiError> {
+    async fn ensure_macsec(&mut self) -> Result<(), WiredError> {
         let sci = self.actor_sci();
         self.io
             .ensure_macsec(
@@ -1321,7 +1327,7 @@ impl<I: MkaIo> MkaSession<I> {
     async fn handle_frame(
         &mut self,
         frame: crate::eap::EapolFrame,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if frame.payload.len() < 4 || frame.payload[1] != EAPOL_TYPE_MKA {
             return Ok(());
         }
@@ -1617,7 +1623,9 @@ impl<I: MkaIo> MkaSession<I> {
     }
 
     /// Install the current SAK's RX SA for every live peer missing one.
-    async fn install_rx_sas_for_live_peers(&mut self) -> Result<(), WifiError> {
+    async fn install_rx_sas_for_live_peers(
+        &mut self,
+    ) -> Result<(), WiredError> {
         let (Some(ki), Some(sak)) = (self.lki, self.sak.clone()) else {
             return Ok(());
         };
@@ -1689,7 +1697,7 @@ impl<I: MkaIo> MkaSession<I> {
     }
 
     /// Drop expired peers and remove their RX secure channels.
-    async fn remove_expired_peers(&mut self) -> Result<(), WifiError> {
+    async fn remove_expired_peers(&mut self) -> Result<(), WiredError> {
         for sci in self.expire_peers() {
             self.io.remove_rx_sc(&sci).await?;
         }
@@ -1706,7 +1714,7 @@ impl<I: MkaIo> MkaSession<I> {
     }
 
     /// Remove the previous SAK once every live peer uses the latest one.
-    async fn retire_old_sak(&mut self) -> Result<(), WifiError> {
+    async fn retire_old_sak(&mut self) -> Result<(), WiredError> {
         if self.is_key_server && !self.all_live_peers_rx_ready() {
             return Ok(());
         }
@@ -1747,7 +1755,7 @@ impl<I: MkaIo> MkaSession<I> {
 
     /// Once the last live peer is gone the association is no longer
     /// alive: stop claiming Connected and drop the installed SAs.
-    async fn drop_unsecure_sak(&mut self) -> Result<(), WifiError> {
+    async fn drop_unsecure_sak(&mut self) -> Result<(), WiredError> {
         if self.lki.is_none() || self.has_live_peer() {
             return Ok(());
         }
@@ -1773,7 +1781,7 @@ impl<I: MkaIo> MkaSession<I> {
     }
 
     /// Remove the MACsec netdev and its SAs.
-    pub(crate) async fn shutdown(&mut self) -> Result<(), WifiError> {
+    pub(crate) async fn shutdown(&mut self) -> Result<(), WiredError> {
         self.io.shutdown().await
     }
 
@@ -1832,7 +1840,7 @@ impl<I: MkaIo> MkaSession<I> {
         }
     }
 
-    async fn ensure_sak(&mut self) -> Result<(), WifiError> {
+    async fn ensure_sak(&mut self) -> Result<(), WiredError> {
         if !self.is_key_server || !self.has_live_peer() {
             return Ok(());
         }
@@ -1903,11 +1911,11 @@ impl<I: MkaIo> MkaSession<I> {
         Ok(())
     }
 
-    async fn activate_tx_sa(&mut self) -> Result<(), WifiError> {
+    async fn activate_tx_sa(&mut self) -> Result<(), WiredError> {
         self.io.set_tx_sa_active(self.lan).await
     }
 
-    async fn send_mkpdu(&mut self) -> Result<(), WifiError> {
+    async fn send_mkpdu(&mut self) -> Result<(), WiredError> {
         let live_peers = ordered_live_peers(&self.peers);
         let mut potential_peers: Vec<PeerId> = self
             .peers

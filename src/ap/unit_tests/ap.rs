@@ -2,9 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use shuli_core::{
-    ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, ErrorKind, WifiError, rsne_set_ocvc,
-};
+use shuli_core::{ELEMENT_ID_FTIE, ELEMENT_ID_MDIE, rsne_set_ocvc};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -28,6 +26,7 @@ use super::{
     validate_peer_security,
 };
 use crate::{
+    ApError, ApErrorKind,
     config::{
         ApEapMethod, ApEapServerConfig, ApIgnoreBroadcastSsid,
         ApSecurityConfig, ApSecurityMode,
@@ -635,19 +634,19 @@ impl ApIo for FakeIo {
         &mut self,
         if_index: u32,
         attributes: Vec<Nl80211Attr>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         self.starts.push((if_index, attributes.len()));
         if self.start_fail {
-            Err(WifiError::new(ErrorKind::Io, "scripted START_AP failure"))
+            Err(ApError::new(ApErrorKind::Io, "scripted START_AP failure"))
         } else {
             Ok(())
         }
     }
 
-    async fn stop_ap(&mut self, if_index: u32) -> Result<(), WifiError> {
+    async fn stop_ap(&mut self, if_index: u32) -> Result<(), ApError> {
         self.stops.push(if_index);
         if self.stop_fail {
-            Err(WifiError::new(ErrorKind::Io, "scripted STOP_AP failure"))
+            Err(ApError::new(ApErrorKind::Io, "scripted STOP_AP failure"))
         } else {
             Ok(())
         }
@@ -658,10 +657,10 @@ impl ApIo for FakeIo {
         _if_index: u32,
         _policy: u32,
         _macs: &[[u8; 6]],
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), ApError> {
         self.acl_calls += 1;
         if self.acl_fail {
-            Err(WifiError::new(ErrorKind::NoSupport, "scripted ACL failure"))
+            Err(ApError::new(ApErrorKind::NoSupport, "scripted ACL failure"))
         } else {
             Ok(())
         }

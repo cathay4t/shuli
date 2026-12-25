@@ -4,16 +4,18 @@
 
 mod client;
 mod eap;
+mod error;
 mod macsec;
 mod mka;
 
 #[cfg(all(test, feature = "wired-integration-tests"))]
 mod integration_tests;
 
-pub use shuli_core::{EapConfig, ErrorKind, WifiError};
+pub use shuli_core::EapConfig;
 
 pub use self::{
     client::{WiredAuth, WiredClient, WiredState},
+    error::{WiredError, WiredErrorKind},
     mka::{DEFAULT_MACSEC_IFACE, MacsecConfig, MacsecEapConfig},
 };
 

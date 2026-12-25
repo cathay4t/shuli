@@ -9,7 +9,7 @@ use wl_nl80211::{
     Nl80211Error, Nl80211Handle, Nl80211ScanFlags,
 };
 
-use crate::{ETH_ALEN, ErrorKind, WifiError};
+use crate::{ETH_ALEN, WifiError, WifiErrorKind};
 
 /// Convert an ACK-only nl80211 request result into [`WifiError`].
 pub(crate) async fn drain_request(
@@ -52,8 +52,9 @@ impl ShuliNl80211Connection {
     /// the interface metadata. Used by the standalone [`WifiClient::scan`]
     /// path, which must not share the client's multicast event socket.
     pub(crate) async fn new(iface_name: &str) -> Result<Self, WifiError> {
-        let (conn, handle, _) = wl_nl80211::new_connection()
-            .map_err(|e| WifiError::new(ErrorKind::Nl80211, e.to_string()))?;
+        let (conn, handle, _) = wl_nl80211::new_connection().map_err(|e| {
+            WifiError::new(WifiErrorKind::Nl80211, e.to_string())
+        })?;
         tokio::spawn(conn);
         let conn_handle = handle.connection();
         let (if_index, mac, wiphy_index) =
@@ -486,7 +487,7 @@ async fn get_if_index_and_mac(
                 return match wiphy {
                     Some(w) => Ok((index, mac, w)),
                     None => Err(WifiError::new(
-                        ErrorKind::Nl80211,
+                        WifiErrorKind::Nl80211,
                         format!(
                             "interface {ifname}: wiphy index missing from \
                              netlink message: {msg:?}",
@@ -495,7 +496,7 @@ async fn get_if_index_and_mac(
                 };
             } else {
                 return Err(WifiError::new(
-                    ErrorKind::InterfaceNotFound,
+                    WifiErrorKind::InterfaceNotFound,
                     format!(
                         "interface {ifname}: index or mac not found in \
                          netlink message: {msg:?}",
@@ -505,7 +506,7 @@ async fn get_if_index_and_mac(
         }
     }
     Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
+        WifiErrorKind::InterfaceNotFound,
         format!("interface {ifname} not found"),
     ))
 }

@@ -11,7 +11,7 @@ use sha1::Sha1;
 use subtle::ConstantTimeEq;
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     eap::{MSK_LEN, TYPE_MSCHAPV2},
     eap_server::{EapServerMethod, EapServerMethodAction},
 };
@@ -107,7 +107,7 @@ impl EapServerMethod for EapMschapv2Server {
         &mut self,
         identifier: u8,
         body: &[u8],
-    ) -> Result<EapServerMethodAction, WifiError> {
+    ) -> Result<EapServerMethodAction, CoreError> {
         match self.state {
             State::ChallengeSent => {
                 self.handle_challenge_response(identifier, body)
@@ -117,14 +117,14 @@ impl EapServerMethod for EapMschapv2Server {
                     self.state = State::Done;
                     Ok(EapServerMethodAction::Complete)
                 } else {
-                    Err(WifiError::new(
-                        ErrorKind::HandshakeFailed,
+                    Err(CoreError::new(
+                        CoreErrorKind::HandshakeFailed,
                         "EAP-MSCHAPv2 peer rejected the success request",
                     ))
                 }
             }
-            _ => Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            _ => Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "unexpected EAP-MSCHAPv2 response",
             )),
         }
@@ -140,14 +140,14 @@ impl EapMschapv2Server {
         &mut self,
         identifier: u8,
         body: &[u8],
-    ) -> Result<EapServerMethodAction, WifiError> {
+    ) -> Result<EapServerMethodAction, CoreError> {
         if body.len() < 54
             || body[0] != OP_RESPONSE
             || body[1] != self.challenge_id
             || body[4] != 49
         {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "malformed EAP-MSCHAPv2 response",
             ));
         }
@@ -157,8 +157,8 @@ impl EapMschapv2Server {
         let name = std::str::from_utf8(&body[54..]).unwrap_or_default();
         let username = if name.is_empty() {
             self.identity.as_deref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::HandshakeFailed,
+                CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
                     "EAP-MSCHAPv2 response without an identity",
                 )
             })?
@@ -166,8 +166,8 @@ impl EapMschapv2Server {
             name
         };
         let password = self.users.get(username).ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::HandshakeFailed,
+            CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!("unknown EAP-MSCHAPv2 user {username:?}"),
             )
         })?;
@@ -179,8 +179,8 @@ impl EapMschapv2Server {
         );
         let expected = challenge_response(&challenge, &nt_hash);
         if !bool::from(expected.ct_eq(&nt_response)) {
-            return Err(WifiError::new(
-                ErrorKind::WrongPassword,
+            return Err(CoreError::new(
+                CoreErrorKind::WrongPassword,
                 "EAP-MSCHAPv2 challenge response mismatch",
             ));
         }
@@ -495,7 +495,7 @@ mod error_tests {
             challenge_response(&challenge, &nt_password_hash("wrong"));
         let response = response_body(3, &peer, &nt_response, b"user");
         let err = wrong.handle_response(3, &response).unwrap_err();
-        assert_eq!(err.kind, ErrorKind::WrongPassword);
+        assert_eq!(err.kind, CoreErrorKind::WrongPassword);
     }
 
     #[test]

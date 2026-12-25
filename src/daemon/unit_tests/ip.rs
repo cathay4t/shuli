@@ -62,16 +62,16 @@ fn default_route_plan_respects_existing_priorities() {
 
 #[test]
 fn route_eexist_is_not_fatal() {
-    assert!(route_already_exists(&WifiError::new(
-        ErrorKind::Nl80211,
+    assert!(route_already_exists(&DaemonError::new(
+        DaemonErrorKind::Nl80211,
         "route add via 192.0.2.1: File exists"
     )));
-    assert!(route_already_exists(&WifiError::new(
-        ErrorKind::Nl80211,
+    assert!(route_already_exists(&DaemonError::new(
+        DaemonErrorKind::Nl80211,
         "route add: -EEXIST"
     )));
-    assert!(!route_already_exists(&WifiError::new(
-        ErrorKind::Nl80211,
+    assert!(!route_already_exists(&DaemonError::new(
+        DaemonErrorKind::Nl80211,
         "route add: Network is unreachable"
     )));
 }

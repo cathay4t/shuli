@@ -37,7 +37,7 @@ fn snapshot(
     id: u64,
     link: WifiLinkState,
     ssid: Option<&str>,
-    last_error: Option<ErrorKind>,
+    last_error: Option<DaemonErrorKind>,
 ) -> WifiSnapshot {
     WifiSnapshot {
         id,
@@ -148,7 +148,7 @@ fn failed_and_unavailable_states_report_the_failure_kind() {
     ] {
         let mut reconciler = WifiReconciler::default();
         let auth = reconciler.observe(
-            &snapshot(1, link, None, Some(ErrorKind::WrongPassword)),
+            &snapshot(1, link, None, Some(DaemonErrorKind::WrongPassword)),
             &groups,
         );
         assert_eq!(
@@ -158,7 +158,7 @@ fn failed_and_unavailable_states_report_the_failure_kind() {
             }]
         );
         let other = reconciler.observe(
-            &snapshot(1, link, None, Some(ErrorKind::ConnectFailed)),
+            &snapshot(1, link, None, Some(DaemonErrorKind::ConnectFailed)),
             &groups,
         );
         assert_eq!(
@@ -214,7 +214,7 @@ fn failed_ip_setup_uses_capped_exponential_backoff() {
     let mut reconciler = WifiReconciler::default();
     let start = Instant::now();
     reconciler.observe(&connected("Home"), &groups);
-    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    let error = DaemonError::new(DaemonErrorKind::ConnectFailed, "DHCP");
 
     reconciler.ip_result("wlan0", "Home", Err(&error), start);
     assert_eq!(
@@ -266,7 +266,7 @@ fn resume_expedites_a_pending_ip_retry() {
     let groups = group("Home");
     let mut reconciler = WifiReconciler::default();
     let now = Instant::now();
-    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    let error = DaemonError::new(DaemonErrorKind::ConnectFailed, "DHCP");
     reconciler.observe(&connected("Home"), &groups);
     reconciler.ip_result("wlan0", "Home", Err(&error), now);
 
@@ -284,7 +284,7 @@ fn ip_success_cancels_a_pending_retry() {
     let groups = group("Home");
     let mut reconciler = WifiReconciler::default();
     let now = Instant::now();
-    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    let error = DaemonError::new(DaemonErrorKind::ConnectFailed, "DHCP");
     reconciler.observe(&connected("Home"), &groups);
     reconciler.ip_result("wlan0", "Home", Err(&error), now);
     assert!(reconciler.next_retry_at().is_some());
@@ -299,7 +299,7 @@ fn dhcp_failure_clears_applied_state_and_schedules_retry() {
     let groups = group("Home");
     let mut reconciler = WifiReconciler::default();
     let now = Instant::now();
-    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    let error = DaemonError::new(DaemonErrorKind::ConnectFailed, "DHCP");
     reconciler.observe(&connected("Home"), &groups);
     reconciler.ip_result("wlan0", "Home", Ok(()), now);
     assert_eq!(reconciler.applied_ssid("wlan0"), Some("Home"));
@@ -330,7 +330,7 @@ fn retries_are_independent_per_interface() {
     ];
     let mut reconciler = WifiReconciler::default();
     let now = Instant::now();
-    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    let error = DaemonError::new(DaemonErrorKind::ConnectFailed, "DHCP");
     reconciler.observe(&connected("Home"), &groups);
     reconciler.observe(
         &WifiSnapshot {
@@ -412,7 +412,7 @@ fn transient_disconnect_keeps_the_applied_network_until_retries_exhaust() {
                 1,
                 WifiLinkState::Retrying,
                 None,
-                Some(ErrorKind::ConnectFailed),
+                Some(DaemonErrorKind::ConnectFailed),
             ),
             &groups,
         );
@@ -444,7 +444,7 @@ fn duplicate_retrying_snapshot_does_not_consume_the_retry_budget() {
                 1,
                 WifiLinkState::Retrying,
                 None,
-                Some(ErrorKind::ConnectFailed),
+                Some(DaemonErrorKind::ConnectFailed),
             ),
             &groups,
         );
@@ -472,7 +472,7 @@ fn successful_reconnect_resets_the_retry_budget() {
                         1,
                         WifiLinkState::Retrying,
                         None,
-                        Some(ErrorKind::ConnectFailed),
+                        Some(DaemonErrorKind::ConnectFailed),
                     ),
                     &groups,
                 )
@@ -499,7 +499,7 @@ fn successful_reconnect_resets_the_retry_budget() {
                         1,
                         WifiLinkState::Retrying,
                         None,
-                        Some(ErrorKind::ConnectFailed),
+                        Some(DaemonErrorKind::ConnectFailed),
                     ),
                     &groups,
                 )
@@ -517,7 +517,7 @@ fn successful_reconnect_resets_the_retry_budget() {
                     1,
                     WifiLinkState::Retrying,
                     None,
-                    Some(ErrorKind::ConnectFailed),
+                    Some(DaemonErrorKind::ConnectFailed),
                 ),
                 &groups,
             )
@@ -572,7 +572,7 @@ fn switching_ssid_queues_the_new_network_and_resets_backoff() {
         vec![("wlan0".to_string(), vec![entry("Home"), entry("Office")])];
     let mut reconciler = WifiReconciler::default();
     let now = Instant::now();
-    let error = shuli_core::WifiError::new(ErrorKind::ConnectFailed, "DHCP");
+    let error = DaemonError::new(DaemonErrorKind::ConnectFailed, "DHCP");
     reconciler.observe(&connected("Home"), &groups);
     reconciler.ip_result("wlan0", "Home", Err(&error), now);
     assert!(reconciler.next_retry_at().is_some());

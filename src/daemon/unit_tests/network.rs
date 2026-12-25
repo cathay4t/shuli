@@ -18,15 +18,15 @@ impl NetworkBackend for FakeBackend {
         &'a mut self,
         request: NetworkRequest<'a>,
         _updates: &'a mpsc::UnboundedSender<DhcpUpdate>,
-    ) -> BoxFuture<'a, Result<Self::Applied, WifiError>> {
+    ) -> BoxFuture<'a, Result<Self::Applied, DaemonError>> {
         Box::pin(async move {
             self.events
                 .lock()
                 .unwrap()
                 .push(format!("apply {} {}", request.interface, request.ssid));
             if self.fail_apply {
-                return Err(WifiError::new(
-                    ErrorKind::ConnectFailed,
+                return Err(DaemonError::new(
+                    DaemonErrorKind::ConnectFailed,
                     "apply failed",
                 ));
             }
@@ -38,14 +38,17 @@ impl NetworkBackend for FakeBackend {
         &'a mut self,
         interface: &'a str,
         applied: Self::Applied,
-    ) -> BoxFuture<'a, Result<(), WifiError>> {
+    ) -> BoxFuture<'a, Result<(), DaemonError>> {
         Box::pin(async move {
             self.events
                 .lock()
                 .unwrap()
                 .push(format!("cleanup {interface} {applied}"));
             if self.fail_cleanup {
-                return Err(WifiError::new(ErrorKind::Io, "cleanup failed"));
+                return Err(DaemonError::new(
+                    DaemonErrorKind::Io,
+                    "cleanup failed",
+                ));
             }
             Ok(())
         })
@@ -55,7 +58,7 @@ impl NetworkBackend for FakeBackend {
         &mut self,
         interface: &str,
         _dns: Option<DnsConfig>,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), DaemonError> {
         self.events.lock().unwrap().push(format!("dns {interface}"));
         Ok(())
     }

@@ -63,11 +63,11 @@ fn eap_requests_wait_until_association_reaches_userspace() {
 fn explicit_rejection_errors_preserve_the_status_code() {
     let status = Ieee80211StatusCode::AssocDeniedListenIntervalTooLarge;
     let auth = authentication_rejection_error(status);
-    assert_eq!(auth.kind, ErrorKind::AuthFailed);
+    assert_eq!(auth.kind, WifiErrorKind::AuthFailed);
     assert!(auth.msg.contains("assoc_denied_listen_interval_too_large"));
 
     let assoc = association_rejection_error(status);
-    assert_eq!(assoc.kind, ErrorKind::ConnectFailed);
+    assert_eq!(assoc.kind, WifiErrorKind::ConnectFailed);
     assert!(assoc.msg.contains("assoc_denied_listen_interval_too_large"));
 }
 

@@ -15,7 +15,6 @@ use std::{
     pin::Pin,
 };
 
-use shuli_core::{ErrorKind, WifiError};
 use shuli_ipsec::{
     IpsecChildMode, IpsecChildSaHandle, IpsecClient, IpsecConfig, IpsecEvent,
     IpsecLease, IpsecTrafficSelector, XfrmInstallSpec, XfrmInstalledChildSa,
@@ -23,7 +22,10 @@ use shuli_ipsec::{
 };
 use tokio::sync::watch;
 
-use crate::config::DnsConfig;
+use crate::{
+    config::DnsConfig,
+    error::{DaemonError, DaemonErrorKind},
+};
 
 struct Applied {
     installed: XfrmInstalledChildSa,
@@ -35,16 +37,18 @@ struct Applied {
 pub(crate) fn run_ipsec(
     configs: Vec<IpsecConfig>,
     shutdown_rx: watch::Receiver<bool>,
-) -> Pin<Box<dyn Future<Output = Result<bool, WifiError>> + Send + 'static>> {
+) -> Pin<Box<dyn Future<Output = Result<bool, DaemonError>> + Send + 'static>> {
     Box::pin(async move {
         let mut shutdown_rx = shutdown_rx;
         let config_map: HashMap<String, IpsecConfig> = configs
             .iter()
             .map(|config| (config.name.clone(), config.clone()))
             .collect();
-        let mut client =
-            IpsecClient::init(configs).await.map_err(ipsec_error)?;
-        let mut manager = XfrmManager::new().await.map_err(ipsec_error)?;
+        let mut client = IpsecClient::init(configs)
+            .await
+            .map_err(DaemonError::from)?;
+        let mut manager =
+            XfrmManager::new().await.map_err(DaemonError::from)?;
         let mut applied: HashMap<(String, usize), Applied> = HashMap::new();
         let mut connected = false;
 
@@ -145,7 +149,7 @@ async fn apply_child(
     config: &IpsecConfig,
     child: &IpsecChildSaHandle,
     lease: &IpsecLease,
-) -> Result<Applied, WifiError> {
+) -> Result<Applied, DaemonError> {
     let mode = config.child.mode;
     let interface = if mode == IpsecChildMode::Tunnel {
         let spec = XfrmInterfaceSpec {
@@ -153,7 +157,12 @@ async fn apply_child(
             if_id: Some(lease.if_id),
             underlay_interface: config.xfrm.underlay_interface.clone(),
         };
-        Some(manager.ensure_interface(&spec).await.map_err(ipsec_error)?)
+        Some(
+            manager
+                .ensure_interface(&spec)
+                .await
+                .map_err(DaemonError::from)?,
+        )
     } else {
         None
     };
@@ -192,7 +201,7 @@ async fn apply_child(
     let installed = manager
         .install(child, &install)
         .await
-        .map_err(ipsec_error)?;
+        .map_err(DaemonError::from)?;
 
     let mut routes = Vec::new();
     let setup = async {
@@ -206,7 +215,7 @@ async fn apply_child(
                 }
             }
         }
-        Ok::<(), WifiError>(())
+        Ok::<(), DaemonError>(())
     }
     .await;
     if let Err(error) = setup {
@@ -226,7 +235,7 @@ async fn apply_child(
 }
 
 /// Source address the kernel would use to reach `remote`.
-fn route_source_ip(remote: IpAddr) -> Result<IpAddr, WifiError> {
+fn route_source_ip(remote: IpAddr) -> Result<IpAddr, DaemonError> {
     let bind = if remote.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -249,7 +258,7 @@ async fn remove_child(
     applied: Applied,
     remove_interface: bool,
     keep_routes: &[(IpAddr, u8, u32)],
-) -> Result<(), WifiError> {
+) -> Result<(), DaemonError> {
     if let Err(error) = manager.remove(&applied.installed).await {
         log::warn!("remove IPsec Child SA: {error}");
     }
@@ -269,7 +278,7 @@ async fn remove_child(
 async fn apply_link_addresses(
     interface: &XfrmInterface,
     lease: &IpsecLease,
-) -> Result<(), WifiError> {
+) -> Result<(), DaemonError> {
     let (conn, handle, _) =
         rtnetlink::new_connection().map_err(netlink_error)?;
     tokio::spawn(conn);
@@ -307,7 +316,7 @@ fn routes_to_remove(
 async fn add_route(
     if_index: u32,
     selector: &IpsecTrafficSelector,
-) -> Result<Option<(IpAddr, u8, u32)>, WifiError> {
+) -> Result<Option<(IpAddr, u8, u32)>, DaemonError> {
     let network = shuli_ipsec::IpsecIpNet::from(*selector);
     if network.prefix_len() == 0 {
         // Do not hijack the system default route; multi-selector
@@ -381,24 +390,12 @@ async fn remove_routes(if_index: u32, routes: &[(IpAddr, u8, u32)]) {
     }
 }
 
-fn ipsec_error(error: shuli_ipsec::IpsecError) -> WifiError {
-    let kind = match error.kind {
-        shuli_ipsec::IpsecErrorKind::Config => ErrorKind::InvalidConfig,
-        shuli_ipsec::IpsecErrorKind::Authentication
-        | shuli_ipsec::IpsecErrorKind::Identity => ErrorKind::AuthFailed,
-        shuli_ipsec::IpsecErrorKind::Timeout => ErrorKind::ConnectFailed,
-        shuli_ipsec::IpsecErrorKind::Io => ErrorKind::Io,
-        _ => ErrorKind::ConnectFailed,
-    };
-    WifiError::new(kind, error.to_string())
+fn ipsec_config_error(message: impl Into<String>) -> DaemonError {
+    DaemonError::new(DaemonErrorKind::InvalidConfig, message.into())
 }
 
-fn ipsec_config_error(message: impl Into<String>) -> WifiError {
-    WifiError::new(ErrorKind::InvalidConfig, message.into())
-}
-
-fn netlink_error(error: impl std::fmt::Display) -> WifiError {
-    WifiError::new(ErrorKind::Nl80211, error.to_string())
+fn netlink_error(error: impl std::fmt::Display) -> DaemonError {
+    DaemonError::new(DaemonErrorKind::Nl80211, error.to_string())
 }
 
 #[cfg(test)]

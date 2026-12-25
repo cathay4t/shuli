@@ -21,7 +21,7 @@ use wl_nl80211::{
 
 use super::{ControlPortMode, MlmeMode};
 use crate::{
-    ETH_ALEN, ErrorKind, WifiError, WifiSecurityType,
+    ETH_ALEN, WifiError, WifiErrorKind, WifiSecurityType,
     nl80211::extract_rsn_from_ies,
 };
 
@@ -176,8 +176,11 @@ pub(crate) fn connect_request_plan(
     control_port: ControlPortMode,
 ) -> Result<ConnectRequestPlan, WifiError> {
     if let Some(reason) = fullmac_security_rejection(security) {
-        return Err(WifiError::new(ErrorKind::NoSupport, reason.to_string())
-            .with_ssid(ssid.to_string()));
+        return Err(WifiError::new(
+            WifiErrorKind::NoSupport,
+            reason.to_string(),
+        )
+        .with_ssid(ssid.to_string()));
     }
 
     let ie = if security == WifiSecurityType::Open {

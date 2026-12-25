@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use futures_util::TryStreamExt;
 use netlink_packet_core::Emitable;
-use shuli_core::{ErrorKind, WifiError};
 use wl_nl80211::{
     Ieee80211EhtMacCapInfo, Ieee80211EhtMcsNssSupp, Ieee80211EhtPhyCapInfo,
     Ieee80211EhtPpeThres, Ieee80211He6GhzCapa, Ieee80211HeMacCapInfo,
@@ -19,6 +18,7 @@ use wl_nl80211::{
 };
 
 use crate::{
+    ApError, ApErrorKind,
     config::{ApChannelWidth, ApRadioBand, ApRadioConfig},
     ies, nl,
 };
@@ -65,10 +65,7 @@ pub(crate) struct EhtCapability {
 }
 
 impl EhtCapability {
-    fn body(
-        &self,
-        he_phy: &Ieee80211HePhyCapInfo,
-    ) -> Result<Vec<u8>, WifiError> {
+    fn body(&self, he_phy: &Ieee80211HePhyCapInfo) -> Result<Vec<u8>, ApError> {
         let mut out = Vec::new();
         self.mac.emit(&mut out).map_err(encode_error)?;
         self.phy.emit(&mut out).map_err(encode_error)?;
@@ -116,7 +113,7 @@ fn eht_ppe_len(header: u16) -> usize {
 }
 
 impl HeCapability {
-    fn body(&self) -> Result<Vec<u8>, WifiError> {
+    fn body(&self) -> Result<Vec<u8>, ApError> {
         let mut out = Vec::new();
         self.mac.emit(&mut out).map_err(encode_error)?;
         self.phy.emit(&mut out).map_err(encode_error)?;
@@ -192,7 +189,7 @@ impl PhyIes {
         radio: &ApRadioConfig,
         frequency_mhz: u32,
         capabilities: &BandCapabilities,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, ApError> {
         if radio.is_6ghz() {
             return Self::new_6ghz(radio, frequency_mhz, capabilities);
         }
@@ -200,8 +197,8 @@ impl PhyIes {
             return Ok(Self::default());
         }
         let ht = capabilities.ht.as_ref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::NoSupport,
+            ApError::new(
+                ApErrorKind::NoSupport,
                 format!(
                     "the selected wiphy band does not support HT: {:?}",
                     capabilities
@@ -209,14 +206,14 @@ impl PhyIes {
             )
         })?;
         if capabilities.frequency.disabled || capabilities.frequency.no_ir {
-            return Err(WifiError::new(
-                ErrorKind::NoSupport,
+            return Err(ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected channel does not permit AP beaconing",
             ));
         }
         if capabilities.frequency.radar && !radio.ieee80211h {
-            return Err(WifiError::new(
-                ErrorKind::NoSupport,
+            return Err(ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected channel requires DFS; enable ieee80211h",
             ));
         }
@@ -224,30 +221,30 @@ impl PhyIes {
             (ApChannelWidth::Mhz40, Some(-1))
                 if capabilities.frequency.no_ht40_minus =>
             {
-                return Err(WifiError::new(
-                    ErrorKind::NoSupport,
+                return Err(ApError::new(
+                    ApErrorKind::NoSupport,
                     "the selected channel does not support HT40-",
                 ));
             }
             (ApChannelWidth::Mhz40, Some(1))
                 if capabilities.frequency.no_ht40_plus =>
             {
-                return Err(WifiError::new(
-                    ErrorKind::NoSupport,
+                return Err(ApError::new(
+                    ApErrorKind::NoSupport,
                     "the selected channel does not support HT40+",
                 ));
             }
             (ApChannelWidth::Mhz80, _) if capabilities.frequency.no_80mhz => {
-                return Err(WifiError::new(
-                    ErrorKind::NoSupport,
+                return Err(ApError::new(
+                    ApErrorKind::NoSupport,
                     "the selected channel does not support 80 MHz",
                 ));
             }
             _ => {}
         }
         if radio.ieee80211ax && capabilities.frequency.no_he {
-            return Err(WifiError::new(
-                ErrorKind::NoSupport,
+            return Err(ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected channel does not support HE",
             ));
         }
@@ -279,8 +276,8 @@ impl PhyIes {
         let (vht_capability, vht_operation, channel_type, channel_width) =
             if radio.ieee80211ac {
                 let vht = capabilities.vht.as_ref().ok_or_else(|| {
-                    WifiError::new(
-                        ErrorKind::NoSupport,
+                    ApError::new(
+                        ApErrorKind::NoSupport,
                         "the selected wiphy band does not support VHT",
                     )
                 })?;
@@ -337,8 +334,8 @@ impl PhyIes {
             };
         let (he_capability, he_operation) = if radio.ieee80211ax {
             let he = capabilities.he.as_ref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::NoSupport,
+                ApError::new(
+                    ApErrorKind::NoSupport,
                     "the selected wiphy band does not support HE AP mode",
                 )
             })?;
@@ -348,14 +345,14 @@ impl PhyIes {
         };
         let (eht_capability, eht_operation) = if radio.ieee80211be {
             let he = capabilities.he.as_ref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::NoSupport,
+                ApError::new(
+                    ApErrorKind::NoSupport,
                     "EHT requires HE AP capabilities",
                 )
             })?;
             let eht = capabilities.eht.as_ref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::NoSupport,
+                ApError::new(
+                    ApErrorKind::NoSupport,
                     format!(
                         "the selected wiphy band does not support EHT AP \
                          mode: {capabilities:?}"
@@ -402,40 +399,40 @@ impl PhyIes {
         radio: &ApRadioConfig,
         frequency_mhz: u32,
         capabilities: &BandCapabilities,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, ApError> {
         if capabilities.frequency.disabled
             || capabilities.frequency.no_ir
             || capabilities.frequency.no_he
         {
-            return Err(WifiError::new(
-                ErrorKind::NoSupport,
+            return Err(ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected 6 GHz channel does not permit HE beaconing",
             ));
         }
         if capabilities.frequency.radar && !radio.ieee80211h {
-            return Err(WifiError::new(
-                ErrorKind::NoSupport,
+            return Err(ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected 6 GHz channel unexpectedly requires DFS",
             ));
         }
         if radio.channel_width == ApChannelWidth::Mhz80
             && capabilities.frequency.no_80mhz
         {
-            return Err(WifiError::new(
-                ErrorKind::NoSupport,
+            return Err(ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected 6 GHz channel does not support 80 MHz",
             ));
         }
         let he = capabilities.he.as_ref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::NoSupport,
+            ApError::new(
+                ApErrorKind::NoSupport,
                 "the selected 6 GHz band has no HE AP capabilities",
             )
         })?;
         let band_capability =
             capabilities.he_6ghz.as_ref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::NoSupport,
+                ApError::new(
+                    ApErrorKind::NoSupport,
                     "the selected wiphy has no HE 6 GHz capability",
                 )
             })?;
@@ -449,8 +446,8 @@ impl PhyIes {
         };
         let (eht_capability, eht_operation) = if radio.ieee80211be {
             let eht = capabilities.eht.as_ref().ok_or_else(|| {
-                WifiError::new(
-                    ErrorKind::NoSupport,
+                ApError::new(
+                    ApErrorKind::NoSupport,
                     "the selected 6 GHz band has no EHT AP capabilities",
                 )
             })?;
@@ -543,7 +540,7 @@ pub(crate) async fn select_acs_channel(
     radio: &ApRadioConfig,
     interface: Option<&str>,
     excluded_freqs: &[u32],
-) -> Result<AcsSelection, WifiError> {
+) -> Result<AcsSelection, ApError> {
     let target_kind = match radio.band {
         ApRadioBand::Ghz2 => Nl80211BandType::Band2GHz,
         ApRadioBand::Ghz5 => Nl80211BandType::Band5GHz,
@@ -655,8 +652,8 @@ pub(crate) async fn select_acs_channel(
     };
     let selected =
         preferred_acs_candidate(&candidates, &surveys).ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::NoSupport,
+            ApError::new(
+                ApErrorKind::NoSupport,
                 format!(
                     "ACS found no usable channel in {:?} for {:?}",
                     target_kind, radio.channel_width
@@ -715,7 +712,7 @@ fn preferred_acs_candidate(
 async fn survey_interference(
     handle: &mut Nl80211Handle,
     interface: &str,
-) -> Result<HashMap<u32, f64>, WifiError> {
+) -> Result<HashMap<u32, f64>, ApError> {
     let if_index = nl::if_index(interface)?;
     let mut dump = handle
         .survey()
@@ -857,7 +854,7 @@ pub(crate) async fn read_band_capabilities(
     handle: &mut Nl80211Handle,
     wiphy: u32,
     freq: u32,
-) -> Result<BandCapabilities, WifiError> {
+) -> Result<BandCapabilities, ApError> {
     let mut dump = handle.wiphy().get().execute().await;
     let mut matching_wiphy = false;
     let mut bands: Vec<Nl80211Band> = Vec::new();
@@ -900,13 +897,13 @@ pub(crate) async fn read_band_capabilities(
         return Ok(capabilities);
     }
     if !bands.is_empty() {
-        return Err(WifiError::new(
-            ErrorKind::NoSupport,
+        return Err(ApError::new(
+            ApErrorKind::NoSupport,
             format!("wiphy {wiphy} does not support {freq} MHz"),
         ));
     }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
+    Err(ApError::new(
+        ApErrorKind::InterfaceNotFound,
         format!("wiphy {wiphy} has no band capabilities"),
     ))
 }
@@ -962,7 +959,7 @@ fn band_supports_frequency(band: &wl_nl80211::Nl80211Band, freq: u32) -> bool {
 fn band_capabilities(
     band: &wl_nl80211::Nl80211Band,
     freq: u32,
-) -> Result<BandCapabilities, WifiError> {
+) -> Result<BandCapabilities, ApError> {
     let mut capabilities = BandCapabilities::default();
     let mut ht_caps = None;
     let mut ht_mcs = None;
@@ -1086,9 +1083,9 @@ fn band_capabilities(
     Ok(capabilities)
 }
 
-fn encode_error(error: netlink_packet_core::EncodeError) -> WifiError {
-    WifiError::new(
-        ErrorKind::Nl80211,
+fn encode_error(error: netlink_packet_core::EncodeError) -> ApError {
+    ApError::new(
+        ApErrorKind::Nl80211,
         format!("failed to encode PHY capability: {error}"),
     )
 }
@@ -1100,7 +1097,7 @@ fn extended_ie(extension_id: u8, body: &[u8]) -> Vec<u8> {
     ies::ie(EID_EXTENSION, &value)
 }
 
-fn he_capability_ie(capability: &HeCapability) -> Result<Vec<u8>, WifiError> {
+fn he_capability_ie(capability: &HeCapability) -> Result<Vec<u8>, ApError> {
     Ok(extended_ie(EXT_ID_HE_CAPABILITY, &capability.body()?))
 }
 

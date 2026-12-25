@@ -9,7 +9,7 @@ use shuli_core::{
 };
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
-use crate::{ErrorKind, WifiError};
+use crate::{WifiError, WifiErrorKind};
 
 /// The OCI of a 20 MHz STA: operating class, channel, segment 0.
 fn oci(operating_class: u8, channel: u8) -> Ieee80211Oci {
@@ -24,7 +24,7 @@ fn aes_key_wrap(
     let mut out = vec![0u8; out_len];
     let kek = KwAes128::new(&(*kek_bytes).into());
     kek.wrap_key(plaintext, &mut out).map_err(|e| {
-        WifiError::new(ErrorKind::HandshakeFailed, format!("key wrap: {e}"))
+        WifiError::new(WifiErrorKind::HandshakeFailed, format!("key wrap: {e}"))
     })?;
     Ok(out)
 }
@@ -488,7 +488,7 @@ fn run_msg1_msg3(
     Ieee80211EapolKeyFrame::set_mic(&mut msg3, &msg3_mic);
 
     let parsed = Ieee80211EapolKeyFrame::parse(&msg3).unwrap();
-    state.process_message_3(&parsed)
+    Ok(state.process_message_3(&parsed)?)
 }
 
 #[test]
@@ -546,7 +546,7 @@ fn test_msg3_rsne_downgrade_rejected() {
     // The attacker downgraded the RSNE in Message 3 (no MFP bits).
     let downgraded = vec![0x30, 0x02, 0x00, 0x00];
     let err = run_msg1_msg3(&mut state, &downgraded).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, WifiErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("RSNE downgrade"));
 }
 
@@ -566,7 +566,7 @@ fn test_msg3_rsnxe_downgrade_rejected() {
     );
     // Message 3 carries the beacon RSNE but drops the RSNXE.
     let err = run_msg1_msg3(&mut state, &ap_rsne).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, WifiErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("RSNXE downgrade"));
 }
 
@@ -697,7 +697,7 @@ fn test_duplicate_msg1_reuses_snonce_and_msg2() {
     let valid = build_msg3(&state, 1, &[0x11u8; 32], false);
     state.process_message_3(&valid).unwrap();
     let err = state.process_message_1(&[0x11u8; 32], 1, 0).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, shuli_core::CoreErrorKind::HandshakeFailed);
 }
 
 #[test]
@@ -726,7 +726,7 @@ fn test_bad_msg3_mic_does_not_advance_replay_counter() {
     let valid = build_msg3(&state, 2, &anonce, false);
     state.process_message_3(&valid).unwrap();
     let err = state.process_message_3(&valid).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, shuli_core::CoreErrorKind::HandshakeFailed);
 }
 
 #[test]
@@ -949,7 +949,7 @@ fn test_ocv_oci_in_msg2_and_msg3_verification() {
     Ieee80211EapolKeyFrame::set_mic(&mut msg3, &msg3_mic);
     let parsed3 = Ieee80211EapolKeyFrame::parse(&msg3).unwrap();
     let err = state2.process_message_3(&parsed3).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, shuli_core::CoreErrorKind::HandshakeFailed);
     assert!(
         err.to_string().contains("no OCI"),
         "unexpected error: {err}"
@@ -1034,12 +1034,12 @@ fn test_extended_key_id_handshake() {
     // Invalid Key ID 2: rejected.
     let key_data = vec![0xDD, 6, 0x00, 0x0F, 0xAC, 10, 2, 0];
     let err = run(key_data).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, WifiErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("invalid Extended Key ID"));
 
     // Missing Key ID KDE: rejected under Extended Key ID.
     let err = run(Vec::new()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::HandshakeFailed);
+    assert_eq!(err.kind, WifiErrorKind::HandshakeFailed);
     assert!(err.to_string().contains("without a Key ID KDE"));
 }
 

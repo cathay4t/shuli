@@ -18,12 +18,12 @@ use wl_nl80211::{
 
 use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
-    AuthMethod, ControlPortMode, ErrorKind, FastReconnect, FourWayCompletion,
+    AuthMethod, ControlPortMode, FastReconnect, FourWayCompletion,
     Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MlmeMode,
     Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
     Nl80211RekeyOffload, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, WifiError,
-    WifiEvent, WifiIface, WifiMicAlg, WifiOweAuth, WifiSecurityType, WifiState,
-    association_result_applies,
+    WifiErrorKind, WifiEvent, WifiIface, WifiMicAlg, WifiOweAuth,
+    WifiSecurityType, WifiState, association_result_applies,
     control_port::{
         ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
     },
@@ -317,14 +317,14 @@ fn pmksa_rejected_by_deauth(
 
 fn authentication_rejection_error(status: Ieee80211StatusCode) -> WifiError {
     WifiError::new(
-        ErrorKind::AuthFailed,
+        WifiErrorKind::AuthFailed,
         format!("authentication rejected by AP: status={status}"),
     )
 }
 
 fn association_rejection_error(status: Ieee80211StatusCode) -> WifiError {
     WifiError::new(
-        ErrorKind::ConnectFailed,
+        WifiErrorKind::ConnectFailed,
         format!("association rejected by AP: status={status}"),
     )
 }
@@ -840,12 +840,12 @@ impl WifiIface {
                     log::warn!("AUTHENTICATE failed: status={status}");
                     let err = if status == Ieee80211StatusCode::ChallengeFail {
                         WifiError::new(
-                            ErrorKind::WrongPassword,
+                            WifiErrorKind::WrongPassword,
                             "wrong password (SAE confirm rejected by AP)",
                         )
                     } else {
                         WifiError::new(
-                            ErrorKind::AuthFailed,
+                            WifiErrorKind::AuthFailed,
                             format!(
                                 "SAE authentication failed: status={status}"
                             ),
@@ -1767,7 +1767,7 @@ impl WifiIface {
         let Some(password) = self.link.network.password.as_deref() else {
             log::warn!("no password for HnP SAE restart");
             self.fail_auth(WifiError::new(
-                ErrorKind::InvalidConfig,
+                WifiErrorKind::InvalidConfig,
                 "no password for HnP SAE restart",
             ));
             return;
@@ -2710,7 +2710,7 @@ impl WifiIface {
                 let Some(msk) = peer.msk() else {
                     log::warn!("EAP-Success without an MSK");
                     self.fail_auth(WifiError::new(
-                        ErrorKind::AuthFailed,
+                        WifiErrorKind::AuthFailed,
                         "EAP-Success without an MSK",
                     ));
                     return;
@@ -2726,7 +2726,7 @@ impl WifiIface {
             Ok(EapAction::Failure) => {
                 log::warn!("EAP failure");
                 self.fail_auth(WifiError::new(
-                    ErrorKind::AuthFailed,
+                    WifiErrorKind::AuthFailed,
                     "EAP authentication failed: check the configured EAP \
                      credentials",
                 ));
@@ -2736,7 +2736,7 @@ impl WifiIface {
             Err(e) => {
                 log::warn!("EAP error: {e}");
                 self.fail_auth(WifiError::new(
-                    ErrorKind::AuthFailed,
+                    WifiErrorKind::AuthFailed,
                     format!("EAP authentication failed: {e}"),
                 ));
             }

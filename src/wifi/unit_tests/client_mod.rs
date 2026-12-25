@@ -46,7 +46,7 @@ fn prev_auth_deauth_is_fatal_only_during_psk_4way() {
 fn fatal_disconnect_error_reports_wrong_password() {
     let err =
         fatal_disconnect_error(Some(Ieee80211ReasonCode::PrevAuthNotValid));
-    assert_eq!(err.kind, crate::ErrorKind::WrongPassword);
+    assert_eq!(err.kind, crate::WifiErrorKind::WrongPassword);
     assert!(
         err.to_string().contains("password is wrong"),
         "unexpected error: {err}"
@@ -54,7 +54,7 @@ fn fatal_disconnect_error_reports_wrong_password() {
 
     let err =
         fatal_disconnect_error(Some(Ieee80211ReasonCode::Ieee8021xFailed));
-    assert_eq!(err.kind, crate::ErrorKind::AuthFailed);
+    assert_eq!(err.kind, crate::WifiErrorKind::AuthFailed);
 }
 
 #[test]

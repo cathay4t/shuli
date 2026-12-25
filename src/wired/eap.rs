@@ -16,9 +16,11 @@ use std::{
 
 use shuli_core::{
     EapAction, EapConfig, EapPacket, EapPeer, EapTlsConfig, EapolEapFrame,
-    ErrorKind, MSK_LEN, WifiError,
+    MSK_LEN,
 };
 use tokio::io::unix::AsyncFd;
+
+use crate::{WiredError, WiredErrorKind};
 
 /// PAE group address used for EAPOL on wired links (802.1X-2010).
 pub(crate) const PAE_GROUP_ADDR: [u8; 6] = [0x01, 0x80, 0xc2, 0x00, 0x00, 0x03];
@@ -30,7 +32,7 @@ const EAP_RETRY_SECS: u64 = 2;
 const EAP_MAX_RETRIES: u8 = 3;
 const EAP_REAUTH_POLL_SECS: u64 = 1;
 
-type EapPeerFactory = Box<dyn Fn() -> Result<EapPeer, WifiError> + Send>;
+type EapPeerFactory = Box<dyn Fn() -> Result<EapPeer, WiredError> + Send>;
 
 /// Effect of feeding one EAPOL frame into [`EapSession`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +83,7 @@ impl EapSession {
     pub(crate) fn new(
         identity: &str,
         config: &EapTlsConfig,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, WiredError> {
         let identity = identity.to_string();
         let config = config.clone();
         let factory: EapPeerFactory = Box::new(move || {
@@ -94,7 +96,7 @@ impl EapSession {
 
     pub(crate) fn with_factory(
         peer_factory: EapPeerFactory,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, WiredError> {
         let peer = peer_factory()?;
         Ok(Self {
             peer,
@@ -119,7 +121,7 @@ impl EapSession {
         self.peer.session_id()
     }
 
-    fn reset_peer(&mut self) -> Result<(), WifiError> {
+    fn reset_peer(&mut self) -> Result<(), WiredError> {
         self.peer = (self.peer_factory)()?;
         Ok(())
     }
@@ -140,7 +142,7 @@ impl EapSession {
         &mut self,
         frame: &[u8],
         now: Instant,
-    ) -> Result<EapHandle, WifiError> {
+    ) -> Result<EapHandle, WiredError> {
         let Some(eapol) = EapolEapFrame::parse(frame) else {
             log::debug!("ignoring non-EAP EAPOL frame ({} bytes)", frame.len());
             return Ok(EapHandle::None);
@@ -176,8 +178,8 @@ impl EapSession {
             }
             EapAction::Success => {
                 if self.peer.msk().is_none() {
-                    return Err(WifiError::new(
-                        ErrorKind::HandshakeFailed,
+                    return Err(WiredError::new(
+                        WiredErrorKind::HandshakeFailed,
                         "EAP-Success without an MSK",
                     ));
                 }
@@ -252,7 +254,7 @@ impl EapSession {
     }
 
     /// The link came back: build a fresh peer and restart authentication.
-    pub(crate) fn link_up(&mut self) -> Result<(), WifiError> {
+    pub(crate) fn link_up(&mut self) -> Result<(), WiredError> {
         self.reset_peer()?;
         self.state = EapState::Init;
         self.last_payload = None;
@@ -263,7 +265,7 @@ impl EapSession {
     }
 
     /// Drop all authentication state and prepare for a fresh exchange.
-    pub(crate) fn reauthenticate(&mut self) -> Result<(), WifiError> {
+    pub(crate) fn reauthenticate(&mut self) -> Result<(), WiredError> {
         self.link_up()
     }
 }
@@ -281,14 +283,17 @@ pub struct EapClient {
 impl EapClient {
     /// Open the raw EAPOL socket on `iface_name` and prepare the EAP
     /// peer with the given credentials.
-    pub fn init(iface_name: &str, eap: &EapConfig) -> Result<Self, WifiError> {
+    pub fn init(iface_name: &str, eap: &EapConfig) -> Result<Self, WiredError> {
         let (fd, if_index, mac) = open_eapol_socket(iface_name)?;
         // SAFETY: the cloned `OwnedFd` stays open and keeps the same
         // descriptor for the entire lifetime of the `AsyncFd`.
         let cloned_fd = fd.try_clone().map_err(io_err)?;
         let async_fd =
             unsafe { AsyncFd::register(cloned_fd) }.map_err(|e| {
-                WifiError::new(ErrorKind::Io, format!("EAPOL socket: {e}"))
+                WiredError::new(
+                    WiredErrorKind::Io,
+                    format!("EAPOL socket: {e}"),
+                )
             })?;
 
         let tls_config = EapTlsConfig::from_config(eap)?;
@@ -305,7 +310,7 @@ impl EapClient {
     }
 
     /// Advance the wired authentication flow by one step.
-    pub async fn run(&mut self) -> Result<EapState, WifiError> {
+    pub async fn run(&mut self) -> Result<EapState, WiredError> {
         match self.session.state() {
             EapState::Init => {
                 // Kick the authenticator into sending the Identity
@@ -349,20 +354,20 @@ impl EapClient {
         }
     }
 
-    fn send_payload(&self, payload: &[u8]) -> Result<(), WifiError> {
+    fn send_payload(&self, payload: &[u8]) -> Result<(), WiredError> {
         send_eapol_frame(self.fd.as_raw_fd(), self.if_index, &self.mac, payload)
     }
 
     async fn recv_payload(
         &mut self,
         wait: Duration,
-    ) -> Result<Option<EapolFrame>, WifiError> {
+    ) -> Result<Option<EapolFrame>, WiredError> {
         let timed = tokio::time::timeout(wait, self.async_fd.readable()).await;
         let mut guard = match timed {
             Ok(Ok(guard)) => guard,
             Ok(Err(e)) => {
-                return Err(WifiError::new(
-                    ErrorKind::Io,
+                return Err(WiredError::new(
+                    WiredErrorKind::Io,
                     format!("EAPOL socket: {e:?}"),
                 ));
             }
@@ -383,7 +388,7 @@ impl EapClient {
         &mut self,
         frame: &EapolFrame,
         now: Instant,
-    ) -> Result<(), WifiError> {
+    ) -> Result<(), WiredError> {
         if frame.src != self.mac && frame.src[0] & 1 == 0 {
             self.peer_mac = Some(frame.src);
         }
@@ -416,12 +421,12 @@ impl EapClient {
         self.session.state()
     }
 
-    pub(crate) fn link_up(&mut self) -> Result<EapState, WifiError> {
+    pub(crate) fn link_up(&mut self) -> Result<EapState, WiredError> {
         self.session.link_up()?;
         Ok(self.session.state())
     }
 
-    pub(crate) fn reauthenticate(&mut self) -> Result<EapState, WifiError> {
+    pub(crate) fn reauthenticate(&mut self) -> Result<EapState, WiredError> {
         self.session.reauthenticate()?;
         Ok(self.session.state())
     }
@@ -432,7 +437,7 @@ impl EapClient {
 /// test authenticator.
 pub(crate) fn open_eapol_socket(
     iface_name: &str,
-) -> Result<(OwnedFd, u32, [u8; 6]), WifiError> {
+) -> Result<(OwnedFd, u32, [u8; 6]), WiredError> {
     let if_index = read_sysfs_u32(iface_name, "ifindex")?;
     let mac = read_sysfs_mac(iface_name)?;
     let fd = create_eapol_socket(if_index)?;
@@ -446,7 +451,7 @@ pub(crate) fn send_eapol_frame(
     if_index: u32,
     src_mac: &[u8; 6],
     payload: &[u8],
-) -> Result<(), WifiError> {
+) -> Result<(), WiredError> {
     let mut frame = Vec::with_capacity(14 + payload.len());
     frame.extend_from_slice(&PAE_GROUP_ADDR);
     frame.extend_from_slice(src_mac);
@@ -477,7 +482,7 @@ pub(crate) fn send_eapol_frame(
     Ok(())
 }
 
-fn create_eapol_socket(if_index: u32) -> Result<OwnedFd, WifiError> {
+fn create_eapol_socket(if_index: u32) -> Result<OwnedFd, WiredError> {
     let fd = unsafe {
         libc::socket(
             libc::AF_PACKET,
@@ -550,42 +555,42 @@ pub(crate) fn recv_eapol_frame(fd: RawFd) -> io::Result<Vec<u8>> {
         .unwrap_or_default())
 }
 
-fn read_sysfs_u32(iface: &str, file: &str) -> Result<u32, WifiError> {
+fn read_sysfs_u32(iface: &str, file: &str) -> Result<u32, WiredError> {
     let path = format!("/sys/class/net/{iface}/{file}");
     let value = fs::read_to_string(&path).map_err(|e| {
-        WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        WiredError::new(
+            WiredErrorKind::InterfaceNotFound,
             format!("read {path}: {e}"),
         )
     })?;
     value.trim().parse().map_err(|e| {
-        WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        WiredError::new(
+            WiredErrorKind::InterfaceNotFound,
             format!("parse {path}: {e}"),
         )
     })
 }
 
-fn read_sysfs_mac(iface: &str) -> Result<[u8; 6], WifiError> {
+fn read_sysfs_mac(iface: &str) -> Result<[u8; 6], WiredError> {
     let path = format!("/sys/class/net/{iface}/address");
     let value = fs::read_to_string(&path).map_err(|e| {
-        WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        WiredError::new(
+            WiredErrorKind::InterfaceNotFound,
             format!("read {path}: {e}"),
         )
     })?;
     let parts: Vec<&str> = value.trim().split(':').collect();
     if parts.len() != 6 {
-        return Err(WifiError::new(
-            ErrorKind::InterfaceNotFound,
+        return Err(WiredError::new(
+            WiredErrorKind::InterfaceNotFound,
             format!("invalid MAC in {path}: {value:?}"),
         ));
     }
     let mut mac = [0u8; 6];
     for (i, part) in parts.iter().enumerate() {
         mac[i] = u8::from_str_radix(part, 16).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InterfaceNotFound,
+            WiredError::new(
+                WiredErrorKind::InterfaceNotFound,
                 format!("invalid MAC octet {part:?} in {path}: {e}"),
             )
         })?;
@@ -593,8 +598,8 @@ fn read_sysfs_mac(iface: &str) -> Result<[u8; 6], WifiError> {
     Ok(mac)
 }
 
-fn io_err(e: io::Error) -> WifiError {
-    WifiError::new(ErrorKind::Io, e.to_string())
+fn io_err(e: io::Error) -> WiredError {
+    WiredError::new(WiredErrorKind::Io, e.to_string())
 }
 
 #[cfg(test)]

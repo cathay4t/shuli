@@ -4,12 +4,12 @@
 
 use std::{future::Future, pin::Pin, time::Instant};
 
-use shuli_core::WifiError;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
     config::WifiEntry,
     dhcp::DhcpUpdate,
+    error::DaemonError,
     network::{NetworkBackend, NetworkManager, NetworkRequest},
     state::{WifiAction, WifiReconciler, WifiSnapshot, WifiWarning},
 };
@@ -49,7 +49,7 @@ pub(crate) async fn run_wifi_interfaces<S, B>(
     mut resume_rx: watch::Receiver<u64>,
     mut reconciler: WifiReconciler,
     mut networks: NetworkManager<B>,
-) -> Result<WifiRuntimeOutcome<B>, WifiError>
+) -> Result<WifiRuntimeOutcome<B>, DaemonError>
 where
     S: WifiEventSource,
     B: NetworkBackend,

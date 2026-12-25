@@ -12,7 +12,7 @@ use md5::{Digest, Md5};
 use subtle::ConstantTimeEq;
 
 use crate::{
-    ErrorKind, WifiError,
+    CoreError, CoreErrorKind,
     eap::{MSK_LEN, TYPE_MD5},
     eap_server::{EapServerMethod, EapServerMethodAction},
 };
@@ -80,28 +80,28 @@ impl EapServerMethod for EapMd5Server {
         &mut self,
         identifier: u8,
         body: &[u8],
-    ) -> Result<EapServerMethodAction, WifiError> {
+    ) -> Result<EapServerMethodAction, CoreError> {
         if !self.started || self.done {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "unexpected EAP-MD5 response",
             ));
         }
         if body.len() < 1 + CHALLENGE_LEN || body[0] as usize != CHALLENGE_LEN {
-            return Err(WifiError::new(
-                ErrorKind::HandshakeFailed,
+            return Err(CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "malformed EAP-MD5 response",
             ));
         }
         let username = self.identity.as_deref().ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::HandshakeFailed,
+            CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 "EAP-MD5 response without an identity",
             )
         })?;
         let password = self.users.get(username).ok_or_else(|| {
-            WifiError::new(
-                ErrorKind::HandshakeFailed,
+            CoreError::new(
+                CoreErrorKind::HandshakeFailed,
                 format!("unknown EAP-MD5 user {username:?}"),
             )
         })?;
@@ -111,8 +111,8 @@ impl EapServerMethod for EapMd5Server {
         hash.update(self.challenge);
         let expected: [u8; CHALLENGE_LEN] = hash.finalize().into();
         if !bool::from(expected.ct_eq(&body[1..1 + CHALLENGE_LEN])) {
-            return Err(WifiError::new(
-                ErrorKind::WrongPassword,
+            return Err(CoreError::new(
+                CoreErrorKind::WrongPassword,
                 "EAP-MD5 challenge response mismatch",
             ));
         }
@@ -257,6 +257,6 @@ mod error_tests {
         let mut response = vec![CHALLENGE_LEN as u8];
         response.extend_from_slice(&digest(3, b"wrong", challenge));
         let err = wrong.handle_response(3, &response).unwrap_err();
-        assert_eq!(err.kind, ErrorKind::WrongPassword);
+        assert_eq!(err.kind, CoreErrorKind::WrongPassword);
     }
 }

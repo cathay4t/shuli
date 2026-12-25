@@ -17,13 +17,16 @@ use std::{
 };
 
 use mozim::{DhcpError, DhcpV4Client, DhcpV4Config, DhcpV4Lease, DhcpV4State};
-use shuli_core::{ErrorKind, WifiError};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
 
-use crate::{config::DnsConfig, ip::IpResource};
+use crate::{
+    config::DnsConfig,
+    error::{DaemonError, DaemonErrorKind},
+    ip::IpResource,
+};
 
 const DHCP_TIMEOUT_SEC: u32 = 30;
 /// Requested DHCPv4 options. Options 121 and 249 are deliberately absent:
@@ -42,7 +45,7 @@ pub(crate) enum DhcpUpdate {
     Failed {
         interface: String,
         ssid: String,
-        error: WifiError,
+        error: DaemonError,
     },
 }
 
@@ -110,7 +113,7 @@ trait DhcpLeaseApplier: Send {
         &'a mut self,
         interface: &'a str,
         lease: &'a DhcpV4Lease,
-    ) -> BoxFuture<'a, Result<Vec<IpResource>, WifiError>>;
+    ) -> BoxFuture<'a, Result<Vec<IpResource>, DaemonError>>;
 
     fn remove<'a>(
         &'a mut self,
@@ -132,7 +135,7 @@ impl DhcpLeaseApplier for SystemDhcpApplier {
         &'a mut self,
         interface: &'a str,
         lease: &'a DhcpV4Lease,
-    ) -> BoxFuture<'a, Result<Vec<IpResource>, WifiError>> {
+    ) -> BoxFuture<'a, Result<Vec<IpResource>, DaemonError>> {
         Box::pin(apply_dhcpv4_lease(interface, lease))
     }
 
@@ -150,7 +153,7 @@ pub(crate) async fn run_dhcpv4(
     iface_name: &str,
     ssid: &str,
     updates: mpsc::UnboundedSender<DhcpUpdate>,
-) -> Result<DhcpV4Result, WifiError> {
+) -> Result<DhcpV4Result, DaemonError> {
     log::info!("Starting DHCPv4 on {iface_name}");
 
     let mut dhcp_config = DhcpV4Config::new(iface_name);
@@ -159,8 +162,8 @@ pub(crate) async fn run_dhcpv4(
 
     let mut dhcp_client =
         DhcpV4Client::init(dhcp_config, None).await.map_err(|e| {
-            WifiError::new(
-                ErrorKind::ConnectFailed,
+            DaemonError::new(
+                DaemonErrorKind::ConnectFailed,
                 format!("DHCPv4 init on {iface_name}: {e}"),
             )
         })?;
@@ -179,8 +182,8 @@ pub(crate) async fn run_dhcpv4(
                 log::debug!("DHCPv4 state: {state:?}");
             }
             Err(e) => {
-                return Err(WifiError::new(
-                    ErrorKind::ConnectFailed,
+                return Err(DaemonError::new(
+                    DaemonErrorKind::ConnectFailed,
                     format!("DHCPv4 failed on {iface_name}: {e}"),
                 ));
             }
@@ -294,8 +297,8 @@ async fn run_lease_session<C, A>(
                     }
                 }
                 Err(error) => {
-                    let error = WifiError::new(
-                        ErrorKind::ConnectFailed,
+                    let error = DaemonError::new(
+                        DaemonErrorKind::ConnectFailed,
                         format!("DHCPv4 failed on {interface}: {error}"),
                     );
                     log::warn!("{error}");
@@ -335,7 +338,7 @@ fn send_failure(
     updates: &mpsc::UnboundedSender<DhcpUpdate>,
     interface: &str,
     ssid: &str,
-    error: WifiError,
+    error: DaemonError,
 ) {
     let _ = updates.send(DhcpUpdate::Failed {
         interface: interface.to_string(),
@@ -371,9 +374,9 @@ impl From<&DhcpV4Lease> for DhcpResourcePlan {
 async fn apply_dhcpv4_lease(
     iface_name: &str,
     lease: &DhcpV4Lease,
-) -> Result<Vec<IpResource>, WifiError> {
+) -> Result<Vec<IpResource>, DaemonError> {
     let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("rtnetlink: {e}"))
+        DaemonError::new(DaemonErrorKind::Nl80211, format!("rtnetlink: {e}"))
     })?;
     tokio::spawn(conn);
 
@@ -392,8 +395,8 @@ async fn apply_dhcpv4_lease(
         .execute()
         .await
         .map_err(|e| {
-            WifiError::new(
-                ErrorKind::Nl80211,
+            DaemonError::new(
+                DaemonErrorKind::Nl80211,
                 format!("DHCP addr add {}: {e}", lease.yiaddr),
             )
         })?;
@@ -469,20 +472,20 @@ fn warn_ignored_classless_routes(interface: &str, lease: &DhcpV4Lease) {
 
 /// Enable IPv6 Router Advertisement (SLAAC) on the interface by
 /// setting accept_ra=2 and re-enabling IPv6.
-pub(crate) fn enable_ipv6_ra(iface_name: &str) -> Result<(), WifiError> {
+pub(crate) fn enable_ipv6_ra(iface_name: &str) -> Result<(), DaemonError> {
     let base = format!("/proc/sys/net/ipv6/conf/{iface_name}");
     // Re-enable IPv6 (flip disable_ipv6 1 -> 0).
     std::fs::write(format!("{base}/disable_ipv6"), "1").ok();
     std::fs::write(format!("{base}/disable_ipv6"), "0").map_err(|e| {
-        WifiError::new(
-            ErrorKind::Io,
+        DaemonError::new(
+            DaemonErrorKind::Io,
             format!("enable IPv6 on {iface_name}: {e}"),
         )
     })?;
     // accept_ra=2: accept RA even when forwarding is enabled.
     std::fs::write(format!("{base}/accept_ra"), "2").map_err(|e| {
-        WifiError::new(
-            ErrorKind::Io,
+        DaemonError::new(
+            DaemonErrorKind::Io,
             format!("set accept_ra on {iface_name}: {e}"),
         )
     })?;
@@ -493,7 +496,7 @@ pub(crate) fn enable_ipv6_ra(iface_name: &str) -> Result<(), WifiError> {
 async fn resolve_if_index(
     handle: &rtnetlink::Handle,
     iface_name: &str,
-) -> Result<u32, WifiError> {
+) -> Result<u32, DaemonError> {
     use futures_util::TryStreamExt;
     let mut links = handle
         .link()
@@ -501,12 +504,12 @@ async fn resolve_if_index(
         .match_name(iface_name.to_string())
         .execute();
     if let Some(msg) = links.try_next().await.map_err(|e| {
-        WifiError::new(ErrorKind::Nl80211, format!("link get: {e}"))
+        DaemonError::new(DaemonErrorKind::Nl80211, format!("link get: {e}"))
     })? {
         return Ok(msg.header.index);
     }
-    Err(WifiError::new(
-        ErrorKind::InterfaceNotFound,
+    Err(DaemonError::new(
+        DaemonErrorKind::InterfaceNotFound,
         format!("interface {iface_name} not found"),
     ))
 }

@@ -29,7 +29,7 @@ mod wifi_wire;
 #[cfg(test)]
 mod unit_tests;
 
-pub use self::error::{ErrorKind, WifiError};
+pub use self::error::{CoreError, CoreErrorKind};
 #[cfg(feature = "eap")]
 pub use self::{
     config::EapConfig, eap::*, eap_md5_server::*, eap_mschapv2_server::*,

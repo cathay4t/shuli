@@ -6,14 +6,17 @@ use std::{collections::HashMap, path::Path};
 
 use netlink_packet_core::Parseable;
 use shuli_core::{
-    EapolKeyFrameExt, ErrorKind, WifiError, WifiMicAlg, WifiPmkR1, aes_cmac,
-    aes_key_wrap, build_oci_kde, derive_ft_ptk, hmac_sha1_mic, hmac_sha256_mic,
-    kdf, pbkdf2_pmk, prf_sha1, verify_oci,
+    EapolKeyFrameExt, WifiMicAlg, WifiPmkR1, aes_cmac, aes_key_wrap,
+    build_oci_kde, derive_ft_ptk, hmac_sha1_mic, hmac_sha256_mic, kdf,
+    pbkdf2_pmk, prf_sha1, verify_oci,
 };
 use subtle::ConstantTimeEq;
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
 
-use crate::config::{ApBssConfig, ApCipher, ApSecurityMode};
+use crate::{
+    ApError, ApErrorKind,
+    config::{ApBssConfig, ApCipher, ApSecurityMode},
+};
 
 const KEY_INFO_PAIRWISE: u16 = 0x0008;
 const KEY_INFO_INSTALL: u16 = 0x0040;
@@ -123,16 +126,16 @@ pub(crate) fn psk_pmk(
     psk_to_pmk(passphrase, ssid).ok()
 }
 
-fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], WifiError> {
+fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], ApError> {
     if psk.len() == 64 && psk.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut pmk = [0u8; 32];
         for (i, chunk) in psk.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let text = std::str::from_utf8(chunk).map_err(|e| {
-                WifiError::new(ErrorKind::InvalidConfig, e.to_string())
+                ApError::new(ApErrorKind::InvalidConfig, e.to_string())
             })?;
             pmk[i] = u8::from_str_radix(text, 16).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!("invalid hexadecimal PSK: {e}"),
                 )
             })?;
@@ -143,8 +146,8 @@ fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], WifiError> {
     {
         Ok(pbkdf2_pmk(psk, ssid))
     } else {
-        Err(WifiError::new(
-            ErrorKind::InvalidConfig,
+        Err(ApError::new(
+            ApErrorKind::InvalidConfig,
             "PSK must be 8..=63 printable ASCII characters or 64 hex digits",
         ))
     }
@@ -156,10 +159,10 @@ pub(crate) struct PskFile {
 }
 
 impl PskFile {
-    pub(crate) fn load(path: &Path, ssid: &str) -> Result<Self, WifiError> {
+    pub(crate) fn load(path: &Path, ssid: &str) -> Result<Self, ApError> {
         let text = std::fs::read_to_string(path).map_err(|e| {
-            WifiError::new(
-                ErrorKind::InvalidConfig,
+            ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("failed to read wpa_psk_file {}: {e}", path.display()),
             )
         })?;
@@ -171,8 +174,8 @@ impl PskFile {
             }
             let fields: Vec<&str> = line.split_whitespace().collect();
             if fields.len() != 2 {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!(
                         "{}:{}: expected `MAC PSK`",
                         path.display(),
@@ -181,20 +184,20 @@ impl PskFile {
                 ));
             }
             let mac = parse_mac(fields[0]).map_err(|e| {
-                WifiError::new(
-                    ErrorKind::InvalidConfig,
+                ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!("{}:{}: {e}", path.display(), index + 1),
                 )
             })?;
             let pmk = psk_to_pmk(fields[1], ssid).map_err(|e| {
-                WifiError::new(
+                ApError::new(
                     e.kind,
                     format!("{}:{}: {}", path.display(), index + 1, e.msg),
                 )
             })?;
             if entries.insert(mac, pmk).is_some() {
-                return Err(WifiError::new(
-                    ErrorKind::InvalidConfig,
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
                     format!(
                         "{}:{}: duplicate MAC {}",
                         path.display(),
@@ -205,8 +208,8 @@ impl PskFile {
             }
         }
         if entries.is_empty() {
-            return Err(WifiError::new(
-                ErrorKind::InvalidConfig,
+            return Err(ApError::new(
+                ApErrorKind::InvalidConfig,
                 format!("wpa_psk_file {} has no entries", path.display()),
             ));
         }
@@ -407,7 +410,7 @@ impl StaHandshake {
         auth: &PskAuth,
         bssid: [u8; 6],
         sta: [u8; 6],
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, ApError> {
         Self::new_with_replay(auth, bssid, sta, 1)
     }
 
@@ -416,7 +419,7 @@ impl StaHandshake {
         bssid: [u8; 6],
         sta: [u8; 6],
         replay: u64,
-    ) -> Result<Self, WifiError> {
+    ) -> Result<Self, ApError> {
         let _ = (bssid, sta);
         let mut anonce = [0u8; 32];
         getrandom::fill(&mut anonce).expect("RNG");
@@ -512,13 +515,13 @@ fn compute_mic(
     alg: WifiMicAlg,
     kck: &[u8; 16],
     pdu: &[u8],
-) -> Result<[u8; 16], WifiError> {
+) -> Result<[u8; 16], ApError> {
     match alg {
-        WifiMicAlg::AesCmac => aes_cmac(kck, pdu),
+        WifiMicAlg::AesCmac => Ok(aes_cmac(kck, pdu)?),
         WifiMicAlg::HmacSha1 => Ok(hmac_sha1_mic(kck, pdu)),
         WifiMicAlg::HmacSha256 => Ok(hmac_sha256_mic(kck, pdu)),
-        _ => Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        _ => Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "unsupported MIC algorithm",
         )),
     }
@@ -648,10 +651,10 @@ fn group_key_data(auth: &PskAuth) -> Vec<u8> {
     pad_key_data(plain)
 }
 
-fn ptk_parts(ptk: &[u8]) -> Result<([u8; KCK_LEN], [u8; KEK_LEN]), WifiError> {
+fn ptk_parts(ptk: &[u8]) -> Result<([u8; KCK_LEN], [u8; KEK_LEN]), ApError> {
     if ptk.len() < KCK_LEN + KEK_LEN {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "installed PTK is too short",
         ));
     }
@@ -667,7 +670,7 @@ pub(crate) fn build_group_msg1(
     auth: &PskAuth,
     ptk: &[u8],
     replay: u64,
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, ApError> {
     let (kck, kek) = ptk_parts(ptk)?;
     let key_data = aes_key_wrap(&kek, &group_key_data(auth))?;
     let key_info = KEY_INFO_ACK
@@ -694,21 +697,21 @@ pub(crate) fn process_group_msg2(
     ptk: &[u8],
     replay: u64,
     frame: &Ieee80211EapolKeyFrame,
-) -> Result<(), WifiError> {
+) -> Result<(), ApError> {
     if frame.is_pairwise()
         || !frame.has_mic()
         || !frame.is_secure()
         || frame.has_ack()
         || frame.is_encrypted_data()
     {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "Group Message 2 has invalid key info",
         ));
     }
     if frame.replay_counter != replay {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             format!(
                 "Group Message 2 replay counter {} does not match {replay}",
                 frame.replay_counter
@@ -721,8 +724,8 @@ pub(crate) fn process_group_msg2(
     let (kck, _) = ptk_parts(ptk)?;
     let expected = compute_mic(auth.mic_alg, &kck, &frame.pdu_zero_mic())?;
     if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "Group Message 2 MIC mismatch",
         ));
     }
@@ -736,16 +739,16 @@ pub(crate) fn process_msg2(
     bssid: [u8; 6],
     sta: [u8; 6],
     frame: &Ieee80211EapolKeyFrame,
-) -> Result<Vec<u8>, WifiError> {
+) -> Result<Vec<u8>, ApError> {
     if !frame.is_pairwise() || !frame.has_mic() || frame.has_ack() {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "Message 2 has invalid key info",
         ));
     }
     if frame.desc_version() != auth.desc_version {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             format!(
                 "Message 2 descriptor version {} does not match {}",
                 frame.desc_version(),
@@ -759,8 +762,8 @@ pub(crate) fn process_msg2(
     let duplicate =
         state.snonce == Some(frame.key_nonce) && state.msg3.is_some();
     if !duplicate && frame.replay_counter != state.replay {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             format!(
                 "Message 2 replay counter {} does not match {}",
                 frame.replay_counter, state.replay
@@ -780,8 +783,8 @@ pub(crate) fn process_msg2(
     let (kck, kek) = ptk_parts(&ptk)?;
     let expected = compute_mic(auth.mic_alg, &kck, &frame.pdu_zero_mic())?;
     if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "Message 2 MIC mismatch",
         ));
     }
@@ -831,16 +834,16 @@ pub(crate) fn process_msg4(
     auth: &PskAuth,
     state: &mut StaHandshake,
     frame: &Ieee80211EapolKeyFrame,
-) -> Result<bool, WifiError> {
+) -> Result<bool, ApError> {
     if !frame.is_pairwise() || !frame.has_mic() || frame.has_ack() {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "Message 4 has invalid key info",
         ));
     }
     if frame.replay_counter != state.replay {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             format!(
                 "Message 4 replay counter {} does not match {}",
                 frame.replay_counter, state.replay
@@ -850,14 +853,14 @@ pub(crate) fn process_msg4(
     let kck: [u8; 16] = state
         .kck()
         .ok_or_else(|| {
-            WifiError::new(ErrorKind::HandshakeFailed, "PTK not derived")
+            ApError::new(ApErrorKind::HandshakeFailed, "PTK not derived")
         })?
         .try_into()
         .expect("KCK is 16 octets");
     let expected = compute_mic(auth.mic_alg, &kck, &frame.pdu_zero_mic())?;
     if !bool::from(expected.as_slice().ct_eq(frame.key_mic.as_slice())) {
-        return Err(WifiError::new(
-            ErrorKind::HandshakeFailed,
+        return Err(ApError::new(
+            ApErrorKind::HandshakeFailed,
             "Message 4 MIC mismatch",
         ));
     }

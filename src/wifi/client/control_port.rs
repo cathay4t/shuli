@@ -21,7 +21,7 @@ use tokio::{io::unix::AsyncFd, task::JoinHandle};
 use wl_nl80211::Ieee80211EapolKeyFrame;
 
 use super::{WifiEventSender, WifiState};
-use crate::{ETH_ALEN, ErrorKind, WifiError};
+use crate::{ETH_ALEN, WifiError, WifiErrorKind};
 
 const ETH_P_PAE: u16 = 0x888E;
 
@@ -276,7 +276,7 @@ fn decode_pae_datagram(
 }
 
 fn io_err(what: &str, e: io::Error) -> WifiError {
-    WifiError::new(ErrorKind::Io, format!("{what}: {e}"))
+    WifiError::new(WifiErrorKind::Io, format!("{what}: {e}"))
 }
 
 #[cfg(test)]
