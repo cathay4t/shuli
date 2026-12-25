@@ -10,7 +10,7 @@ mod mka;
 #[cfg(all(test, feature = "wired-integration-tests"))]
 mod integration_tests;
 
-pub use shuli_core::EapConfig;
+pub use shuli_core::{EapConfig, ErrorKind, WifiError};
 
 pub use self::{
     client::{WiredAuth, WiredClient, WiredState},

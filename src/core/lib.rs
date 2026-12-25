@@ -45,5 +45,3 @@ pub use self::{
     eap_tls_server::{EapTlsServer, EapTlsServerConfig},
 };
 
-/// Alias for callers that prefer a transport-neutral error name.
-pub type Error = WifiError;

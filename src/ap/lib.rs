@@ -20,6 +20,8 @@ mod pmksa;
 mod sa_query;
 mod wpa;
 
+pub use shuli_core::{ErrorKind, WifiError};
+
 pub use self::{
     ap::{ApDaemon, run_daemon},
     config::{
