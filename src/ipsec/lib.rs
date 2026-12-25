@@ -13,11 +13,11 @@
 //! DNS configuration; that remains the job of shulid or nipart.
 
 mod client;
-pub mod config;
+mod config;
 mod error;
 mod identity;
-pub mod ikev2;
-pub mod xfrm;
+mod ikev2;
+mod xfrm;
 
 #[cfg(test)]
 mod unit_tests;
@@ -40,17 +40,17 @@ pub use self::{
         IpsecLease, IpsecState,
     },
     config::{
-        AuthConfig, CertificateConfig, ChildConfig, ChildMode, DhGroup,
-        DpdConfig, EapTlsConfig, EncryptionAlgorithm, IkeConfig, IkeProposal,
-        IntegrityAlgorithm, IpNet, IpsecConfig, LocalConfig, PeerConfig,
-        PrfAlgorithm, ProposalSet, RekeyConfig, RemoteConfig, Secret, Topology,
-        TrafficSelector, TrafficSelectorPair, XfrmConfig,
+        AuthConfig, CertificateConfig, ChildConfig, ChildMode, ChildProposal,
+        DhGroup, DpdConfig, EapTlsConfig, EncryptionAlgorithm, IkeConfig,
+        IkeProposal, IntegrityAlgorithm, IpNet, IpsecConfig, LocalConfig,
+        PeerConfig, PrfAlgorithm, ProposalSet, RekeyConfig, RemoteConfig,
+        Secret, Topology, TrafficSelector, TrafficSelectorPair, XfrmConfig,
     },
     error::{IpsecError, IpsecErrorKind},
     identity::Identity,
     xfrm::{
-        InstallSpec, InstalledChildSa, XfrmInterface, XfrmInterfaceSpec,
-        XfrmManager,
+        InstallSpec, InstalledChildSa, XfrmEvent, XfrmInterface,
+        XfrmInterfaceSpec, XfrmManager,
     },
 };
 
@@ -61,5 +61,10 @@ pub mod fuzzing {
 
     pub fn fragment(data: &[u8]) {
         let _ = crate::ikev2::crypto::decode_fragment(data);
+    }
+
+    pub fn ikev2(data: &[u8]) {
+        let _ = crate::ikev2::codec::Message::decode(data);
+        let _ = crate::ikev2::codec::IkeHeader::decode(data);
     }
 }

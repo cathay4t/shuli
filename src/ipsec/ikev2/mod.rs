@@ -2,10 +2,12 @@
 
 //! Native IKEv2 implementation.
 
-pub mod codec;
+#[allow(dead_code)]
+pub(crate) mod codec;
 pub(crate) mod crypto;
 pub(crate) mod engine;
-pub mod proposal;
+#[allow(dead_code)]
+pub(crate) mod proposal;
 pub(crate) mod sa;
 pub(crate) mod transport;
 
