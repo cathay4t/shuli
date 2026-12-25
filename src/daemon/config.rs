@@ -546,7 +546,7 @@ impl IpsecEntry {
             )));
         }
         let topology = parse_topology(&self.topology)?;
-        if topology == shuli_ipsec::Topology::PointToPoint
+        if topology == shuli_ipsec::IpsecTopology::PointToPoint
             && self.peers.len() != 1
         {
             return Err(ipsec_config_error(format!(
@@ -569,10 +569,10 @@ impl IpsecEntry {
         parse_optional_ip("ipsec.local.address", self.local.address.as_deref())
     }
 
-    fn child_mode(&self) -> Result<shuli_ipsec::ChildMode, WifiError> {
+    fn child_mode(&self) -> Result<shuli_ipsec::IpsecChildMode, WifiError> {
         match self.child_mode.as_str() {
-            "tunnel" => Ok(shuli_ipsec::ChildMode::Tunnel),
-            "transport" => Ok(shuli_ipsec::ChildMode::Transport),
+            "tunnel" => Ok(shuli_ipsec::IpsecChildMode::Tunnel),
+            "transport" => Ok(shuli_ipsec::IpsecChildMode::Transport),
             other => Err(ipsec_config_error(format!(
                 "ipsec {}: invalid child mode {other:?}",
                 self.name
@@ -586,8 +586,10 @@ impl IpsecEntry {
         let local_identity = match self.local.identity.as_deref() {
             Some(identity) => identity.parse().map_err(ipsec_error)?,
             None => match local_ip {
-                Some(address) => shuli_ipsec::Identity::Ip(address),
-                None => shuli_ipsec::Identity::Fqdn("localhost".to_string()),
+                Some(address) => shuli_ipsec::IpsecIdentity::Ip(address),
+                None => {
+                    shuli_ipsec::IpsecIdentity::Fqdn("localhost".to_string())
+                }
             },
         };
         let peers = self
@@ -595,7 +597,7 @@ impl IpsecEntry {
             .iter()
             .map(|peer| peer.to_lib(local_ip))
             .collect::<Result<Vec<_>, _>>()?;
-        let local = shuli_ipsec::LocalConfig::new(local_identity)
+        let local = shuli_ipsec::IpsecLocalConfig::new(local_identity)
             .with_address(local_ip)
             .with_interface(self.local.interface.clone())
             .with_port(self.local.port)
@@ -605,9 +607,9 @@ impl IpsecEntry {
         let config =
             shuli_ipsec::IpsecConfig::new(self.name.clone(), local, peers)
                 .with_topology(parse_topology(&self.topology)?)
-                .with_ike(shuli_ipsec::IkeConfig::default())
+                .with_ike(shuli_ipsec::IpsecIkeConfig::default())
                 .with_child(
-                    shuli_ipsec::ChildConfig::default()
+                    shuli_ipsec::IpsecChildConfig::default()
                         .with_mode(self.child_mode()?)
                         .with_lifetime(std::time::Duration::from_secs(
                             self.child_lifetime,
@@ -626,8 +628,8 @@ impl IpsecEntry {
                         )
                         .with_esn(false),
                 )
-                .with_rekey(shuli_ipsec::RekeyConfig::default())
-                .with_dpd(shuli_ipsec::DpdConfig::new(
+                .with_rekey(shuli_ipsec::IpsecRekeyConfig::default())
+                .with_dpd(shuli_ipsec::IpsecDpdConfig::new(
                     std::time::Duration::from_secs(self.dpd.interval),
                     std::time::Duration::from_secs(self.dpd.timeout),
                     self.dpd.retries,
@@ -648,7 +650,7 @@ impl IpsecPeerEntry {
 
     fn selector_pair(
         &self,
-    ) -> Result<shuli_ipsec::TrafficSelectorPair, WifiError> {
+    ) -> Result<shuli_ipsec::IpsecTrafficSelectorPair, WifiError> {
         let local = self
             .selectors
             .local
@@ -666,23 +668,23 @@ impl IpsecPeerEntry {
                 "ipsec peer requires local and remote selectors",
             ));
         }
-        Ok(shuli_ipsec::TrafficSelectorPair::new(local, remote))
+        Ok(shuli_ipsec::IpsecTrafficSelectorPair::new(local, remote))
     }
 
     fn to_lib(
         &self,
         _local_ip: Option<std::net::IpAddr>,
-    ) -> Result<shuli_ipsec::PeerConfig, WifiError> {
+    ) -> Result<shuli_ipsec::IpsecPeerConfig, WifiError> {
         let remote_ip = self.remote_ip()?;
         let remote_identity = match self.remote.identity.as_deref() {
             Some(identity) => identity.parse().map_err(ipsec_error)?,
             None => match remote_ip {
-                Some(address) => shuli_ipsec::Identity::Ip(address),
-                None => shuli_ipsec::Identity::Any,
+                Some(address) => shuli_ipsec::IpsecIdentity::Ip(address),
+                None => shuli_ipsec::IpsecIdentity::Any,
             },
         };
-        Ok(shuli_ipsec::PeerConfig::new(
-            shuli_ipsec::RemoteConfig::new(remote_identity)
+        Ok(shuli_ipsec::IpsecPeerConfig::new(
+            shuli_ipsec::IpsecRemoteConfig::new(remote_identity)
                 .with_address(remote_ip)
                 .with_port(self.remote.port),
             self.selector_pair()?,
@@ -717,16 +719,16 @@ impl IpsecAuthEntry {
         Ok(())
     }
 
-    fn to_lib(&self) -> Result<shuli_ipsec::AuthConfig, WifiError> {
+    fn to_lib(&self) -> Result<shuli_ipsec::IpsecAuthConfig, WifiError> {
         self.validate()?;
         if let Some(psk) = &self.psk {
-            return Ok(shuli_ipsec::AuthConfig::Psk(
-                shuli_ipsec::Secret::from(psk.as_str()),
+            return Ok(shuli_ipsec::IpsecAuthConfig::Psk(
+                shuli_ipsec::IpsecSecret::from(psk.as_str()),
             ));
         }
         if let Some(eap) = &self.eap_tls {
-            return Ok(shuli_ipsec::AuthConfig::EapTls(
-                shuli_ipsec::EapTlsConfig::new(eap.identity.clone())
+            return Ok(shuli_ipsec::IpsecAuthConfig::EapTls(
+                shuli_ipsec::IpsecEapTlsConfig::new(eap.identity.clone())
                     .with_ca_cert(eap.ca_cert.as_ref().map(PathBuf::from))
                     .with_client_cert(
                         eap.client_cert.as_ref().map(PathBuf::from),
@@ -749,8 +751,8 @@ impl IpsecAuthEntry {
             certificates.push(read(path)?);
         }
         let private_key = read(&certificate.private_key)?;
-        Ok(shuli_ipsec::AuthConfig::Certificate(
-            shuli_ipsec::CertificateConfig::new(
+        Ok(shuli_ipsec::IpsecAuthConfig::Certificate(
+            shuli_ipsec::IpsecCertificateConfig::new(
                 ca_certificates,
                 certificates,
                 private_key,
@@ -759,11 +761,13 @@ impl IpsecAuthEntry {
     }
 }
 
-fn parse_topology(value: &str) -> Result<shuli_ipsec::Topology, WifiError> {
+fn parse_topology(
+    value: &str,
+) -> Result<shuli_ipsec::IpsecTopology, WifiError> {
     match value {
-        "point-to-point" => Ok(shuli_ipsec::Topology::PointToPoint),
-        "ad-hoc" => Ok(shuli_ipsec::Topology::AdHoc),
-        "site-to-site" => Ok(shuli_ipsec::Topology::SiteToSite),
+        "point-to-point" => Ok(shuli_ipsec::IpsecTopology::PointToPoint),
+        "ad-hoc" => Ok(shuli_ipsec::IpsecTopology::AdHoc),
+        "site-to-site" => Ok(shuli_ipsec::IpsecTopology::SiteToSite),
         other => Err(ipsec_config_error(format!(
             "invalid ipsec topology {other:?}"
         ))),
@@ -794,7 +798,7 @@ fn parse_optional_ip(
 
 fn parse_selector(
     value: &str,
-) -> Result<shuli_ipsec::TrafficSelector, WifiError> {
+) -> Result<shuli_ipsec::IpsecTrafficSelector, WifiError> {
     let value = value.trim();
     let (address, prefix) = match value.split_once('/') {
         Some((address, prefix)) => {
@@ -815,8 +819,8 @@ fn parse_selector(
         }
     };
     let network =
-        shuli_ipsec::IpNet::new(address, prefix).map_err(ipsec_error)?;
-    Ok(shuli_ipsec::TrafficSelector::net(network))
+        shuli_ipsec::IpsecIpNet::new(address, prefix).map_err(ipsec_error)?;
+    Ok(shuli_ipsec::IpsecTrafficSelector::net(network))
 }
 
 fn ipsec_config_error(message: impl Into<String>) -> WifiError {

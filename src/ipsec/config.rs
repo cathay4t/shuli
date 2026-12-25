@@ -16,14 +16,14 @@ use std::{
 
 use zeroize::Zeroizing;
 
-use crate::{error::IpsecError, identity::Identity};
+use crate::{error::IpsecError, identity::IpsecIdentity};
 
 /// Network topology of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub enum Topology {
+pub enum IpsecTopology {
     /// One local endpoint and one remote endpoint.
     #[default]
     PointToPoint,
@@ -33,7 +33,7 @@ pub enum Topology {
     SiteToSite,
 }
 
-impl fmt::Display for Topology {
+impl fmt::Display for IpsecTopology {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PointToPoint => f.write_str("point-to-point"),
@@ -48,7 +48,7 @@ impl fmt::Display for Topology {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub enum ChildMode {
+pub enum IpsecChildMode {
     /// ESP transport mode (host-to-host only).
     Transport,
     /// ESP tunnel mode, normally used with an XFRM interface.
@@ -367,12 +367,12 @@ impl<T: Copy> From<&[T]> for ProposalSet<T> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct IkeConfig {
+pub struct IpsecIkeConfig {
     pub proposals: ProposalSet<IkeProposal>,
     pub lifetime: Duration,
 }
 
-impl IkeConfig {
+impl IpsecIkeConfig {
     /// Create an IKE configuration with explicit proposals and lifetime.
     pub fn new(
         proposals: ProposalSet<IkeProposal>,
@@ -398,7 +398,7 @@ impl IkeConfig {
     }
 }
 
-impl Default for IkeConfig {
+impl Default for IpsecIkeConfig {
     fn default() -> Self {
         Self {
             proposals: ProposalSet::new(vec![
@@ -437,20 +437,20 @@ impl Default for IkeConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct ChildConfig {
+pub struct IpsecChildConfig {
     pub proposals: ProposalSet<ChildProposal>,
-    pub mode: ChildMode,
+    pub mode: IpsecChildMode,
     pub lifetime: Duration,
     /// Replay window size in packets.
     pub replay_window: u32,
 }
 
-impl ChildConfig {
+impl IpsecChildConfig {
     /// Create a Child SA configuration with explicit proposals, mode,
     /// lifetime, and replay window.
     pub fn new(
         proposals: ProposalSet<ChildProposal>,
-        mode: ChildMode,
+        mode: IpsecChildMode,
         lifetime: Duration,
         replay_window: u32,
     ) -> Self {
@@ -470,7 +470,7 @@ impl ChildConfig {
         self
     }
 
-    pub fn with_mode(mut self, mode: ChildMode) -> Self {
+    pub fn with_mode(mut self, mode: IpsecChildMode) -> Self {
         self.mode = mode;
         self
     }
@@ -486,7 +486,7 @@ impl ChildConfig {
     }
 }
 
-impl Default for ChildConfig {
+impl Default for IpsecChildConfig {
     fn default() -> Self {
         Self {
             proposals: ProposalSet::new(vec![
@@ -515,7 +515,7 @@ impl Default for ChildConfig {
                     dh: DhGroup::Ecp256,
                 },
             ]),
-            mode: ChildMode::Tunnel,
+            mode: IpsecChildMode::Tunnel,
             lifetime: Duration::from_secs(60 * 60),
             replay_window: 512,
         }
@@ -527,7 +527,7 @@ impl Default for ChildConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct RekeyConfig {
+pub struct IpsecRekeyConfig {
     /// Start IKE SA rekey after this fraction of the negotiated
     /// lifetime has elapsed, in percent.
     pub ike_margin_percent: u8,
@@ -539,7 +539,7 @@ pub struct RekeyConfig {
     pub grace: Duration,
 }
 
-impl RekeyConfig {
+impl IpsecRekeyConfig {
     /// Create rekey timers with explicit margins and grace period.
     pub fn new(
         ike_margin_percent: u8,
@@ -569,7 +569,7 @@ impl RekeyConfig {
     }
 }
 
-impl Default for RekeyConfig {
+impl Default for IpsecRekeyConfig {
     fn default() -> Self {
         Self {
             ike_margin_percent: 90,
@@ -584,7 +584,7 @@ impl Default for RekeyConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct DpdConfig {
+pub struct IpsecDpdConfig {
     /// Idle interval between liveness checks.
     pub interval: Duration,
     /// Time to wait for the response.
@@ -595,7 +595,7 @@ pub struct DpdConfig {
     pub enabled: bool,
 }
 
-impl DpdConfig {
+impl IpsecDpdConfig {
     /// Create DPD settings with explicit timers and retry budget.
     pub fn new(
         interval: Duration,
@@ -632,7 +632,7 @@ impl DpdConfig {
     }
 }
 
-impl Default for DpdConfig {
+impl Default for IpsecDpdConfig {
     fn default() -> Self {
         Self {
             interval: Duration::from_secs(30),
@@ -725,16 +725,16 @@ impl XfrmConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub enum AuthConfig {
+pub enum IpsecAuthConfig {
     /// Pre-shared key, used with RFC 7296 PSK authentication.
-    Psk(Secret),
+    Psk(IpsecSecret),
     /// X.509 certificate authentication.
-    Certificate(CertificateConfig),
+    Certificate(IpsecCertificateConfig),
     /// EAP-TLS client authentication.
-    EapTls(EapTlsConfig),
+    EapTls(IpsecEapTlsConfig),
 }
 
-impl fmt::Debug for AuthConfig {
+impl fmt::Debug for IpsecAuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Psk(_) => f.write_str("Psk(<redacted>)"),
@@ -753,20 +753,20 @@ impl fmt::Debug for AuthConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct CertificateConfig {
+pub struct IpsecCertificateConfig {
     /// Trust anchors used to validate the peer certificate.
     pub ca_certificates: Vec<Vec<u8>>,
     /// Local certificate chain, leaf first.
     pub certificates: Vec<Vec<u8>>,
     /// Local PKCS#8 or SEC1 private key.
-    pub private_key: Secret,
+    pub private_key: IpsecSecret,
     /// Optional list of CA distinguished names acceptable to the peer.
     pub certificate_requests: Vec<Vec<u8>>,
 }
 
-impl fmt::Debug for CertificateConfig {
+impl fmt::Debug for IpsecCertificateConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CertificateConfig")
+        f.debug_struct("IpsecCertificateConfig")
             .field("ca_certificates", &self.ca_certificates.len())
             .field("certificates", &self.certificates.len())
             .field("private_key", &"<redacted>")
@@ -775,7 +775,7 @@ impl fmt::Debug for CertificateConfig {
     }
 }
 
-impl CertificateConfig {
+impl IpsecCertificateConfig {
     pub fn new(
         ca_certificates: Vec<Vec<u8>>,
         certificates: Vec<Vec<u8>>,
@@ -784,7 +784,7 @@ impl CertificateConfig {
         Self {
             ca_certificates,
             certificates,
-            private_key: Secret::new(private_key),
+            private_key: IpsecSecret::new(private_key),
             certificate_requests: Vec::new(),
         }
     }
@@ -800,7 +800,7 @@ impl CertificateConfig {
     }
 
     pub fn with_private_key(mut self, key: impl Into<Vec<u8>>) -> Self {
-        self.private_key = Secret::new(key);
+        self.private_key = IpsecSecret::new(key);
         self
     }
 
@@ -815,7 +815,7 @@ impl CertificateConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct EapTlsConfig {
+pub struct IpsecEapTlsConfig {
     /// Outer EAP identity.
     pub identity: String,
     /// PEM CA certificate used to validate the EAP server.
@@ -828,7 +828,7 @@ pub struct EapTlsConfig {
     pub server_name: Option<String>,
 }
 
-impl EapTlsConfig {
+impl IpsecEapTlsConfig {
     /// Create an EAP-TLS configuration with the outer identity.
     pub fn new(identity: impl Into<String>) -> Self {
         Self {
@@ -894,8 +894,8 @@ impl EapTlsConfig {
     }
 }
 
-impl From<&EapTlsConfig> for shuli_core::EapConfig {
-    fn from(value: &EapTlsConfig) -> Self {
+impl From<&IpsecEapTlsConfig> for shuli_core::EapConfig {
+    fn from(value: &IpsecEapTlsConfig) -> Self {
         value.to_core()
     }
 }
@@ -905,14 +905,14 @@ impl From<&EapTlsConfig> for shuli_core::EapConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct LocalConfig {
+pub struct IpsecLocalConfig {
     /// Local underlay address.  When absent, the kernel selects the
     /// source address for the outgoing IKE socket.
     pub address: Option<IpAddr>,
     /// Underlay interface reference.
     pub interface: Option<String>,
     /// IKE identity.
-    pub identity: Identity,
+    pub identity: IpsecIdentity,
     /// Local UDP port.  Defaults to 500.
     pub port: u16,
     /// Enable NAT-T (UDP 4500 encapsulation) when the peer supports it.
@@ -924,9 +924,9 @@ pub struct LocalConfig {
     pub request_dns: bool,
 }
 
-impl LocalConfig {
+impl IpsecLocalConfig {
     /// Create a local endpoint configuration with the given IKE identity.
-    pub fn new(identity: Identity) -> Self {
+    pub fn new(identity: IpsecIdentity) -> Self {
         Self {
             identity,
             ..Self::default()
@@ -946,7 +946,7 @@ impl LocalConfig {
         self
     }
 
-    pub fn with_identity(mut self, identity: Identity) -> Self {
+    pub fn with_identity(mut self, identity: IpsecIdentity) -> Self {
         self.identity = identity;
         self
     }
@@ -972,12 +972,12 @@ impl LocalConfig {
     }
 }
 
-impl Default for LocalConfig {
+impl Default for IpsecLocalConfig {
     fn default() -> Self {
         Self {
             address: None,
             interface: None,
-            identity: Identity::Fqdn("localhost".to_string()),
+            identity: IpsecIdentity::Fqdn("localhost".to_string()),
             port: 500,
             nat_t: true,
             request_inner_address: false,
@@ -991,20 +991,20 @@ impl Default for LocalConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct RemoteConfig {
+pub struct IpsecRemoteConfig {
     /// Remote underlay address.  `None` for a responder that learns the
     /// address from the peer identity, or for a peer that only
     /// initiates.
     pub address: Option<IpAddr>,
     /// Remote IKE identity.
-    pub identity: Identity,
+    pub identity: IpsecIdentity,
     /// Remote UDP port.  Defaults to 500.
     pub port: u16,
 }
 
-impl RemoteConfig {
+impl IpsecRemoteConfig {
     /// Create a remote endpoint configuration with the given IKE identity.
-    pub fn new(identity: Identity) -> Self {
+    pub fn new(identity: IpsecIdentity) -> Self {
         Self {
             identity,
             ..Self::default()
@@ -1016,7 +1016,7 @@ impl RemoteConfig {
         self
     }
 
-    pub fn with_identity(mut self, identity: Identity) -> Self {
+    pub fn with_identity(mut self, identity: IpsecIdentity) -> Self {
         self.identity = identity;
         self
     }
@@ -1027,11 +1027,11 @@ impl RemoteConfig {
     }
 }
 
-impl Default for RemoteConfig {
+impl Default for IpsecRemoteConfig {
     fn default() -> Self {
         Self {
             address: None,
-            identity: Identity::Fqdn("remote.example.org".to_string()),
+            identity: IpsecIdentity::Fqdn("remote.example.org".to_string()),
             port: 500,
         }
     }
@@ -1042,18 +1042,18 @@ impl Default for RemoteConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct PeerConfig {
-    pub remote: RemoteConfig,
-    pub selectors: TrafficSelectorPair,
-    pub auth: AuthConfig,
+pub struct IpsecPeerConfig {
+    pub remote: IpsecRemoteConfig,
+    pub selectors: IpsecTrafficSelectorPair,
+    pub auth: IpsecAuthConfig,
 }
 
-impl PeerConfig {
+impl IpsecPeerConfig {
     /// Create one peer configuration.
     pub fn new(
-        remote: RemoteConfig,
-        selectors: TrafficSelectorPair,
-        auth: AuthConfig,
+        remote: IpsecRemoteConfig,
+        selectors: IpsecTrafficSelectorPair,
+        auth: IpsecAuthConfig,
     ) -> Self {
         Self {
             remote,
@@ -1062,17 +1062,20 @@ impl PeerConfig {
         }
     }
 
-    pub fn with_remote(mut self, remote: RemoteConfig) -> Self {
+    pub fn with_remote(mut self, remote: IpsecRemoteConfig) -> Self {
         self.remote = remote;
         self
     }
 
-    pub fn with_selectors(mut self, selectors: TrafficSelectorPair) -> Self {
+    pub fn with_selectors(
+        mut self,
+        selectors: IpsecTrafficSelectorPair,
+    ) -> Self {
         self.selectors = selectors;
         self
     }
 
-    pub fn with_auth(mut self, auth: AuthConfig) -> Self {
+    pub fn with_auth(mut self, auth: IpsecAuthConfig) -> Self {
         self.auth = auth;
         self
     }
@@ -1083,25 +1086,25 @@ impl PeerConfig {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct TrafficSelectorPair {
-    pub local: Vec<TrafficSelector>,
-    pub remote: Vec<TrafficSelector>,
+pub struct IpsecTrafficSelectorPair {
+    pub local: Vec<IpsecTrafficSelector>,
+    pub remote: Vec<IpsecTrafficSelector>,
 }
 
-impl TrafficSelectorPair {
+impl IpsecTrafficSelectorPair {
     pub fn new(
-        local: Vec<TrafficSelector>,
-        remote: Vec<TrafficSelector>,
+        local: Vec<IpsecTrafficSelector>,
+        remote: Vec<IpsecTrafficSelector>,
     ) -> Self {
         Self { local, remote }
     }
 
-    pub fn with_local(mut self, local: Vec<TrafficSelector>) -> Self {
+    pub fn with_local(mut self, local: Vec<IpsecTrafficSelector>) -> Self {
         self.local = local;
         self
     }
 
-    pub fn with_remote(mut self, remote: Vec<TrafficSelector>) -> Self {
+    pub fn with_remote(mut self, remote: Vec<IpsecTrafficSelector>) -> Self {
         self.remote = remote;
         self
     }
@@ -1109,8 +1112,8 @@ impl TrafficSelectorPair {
     /// Host-to-host selector pair for `local` and `remote`.
     pub fn hosts(local: IpAddr, remote: IpAddr) -> Self {
         Self {
-            local: vec![TrafficSelector::host(local)],
-            remote: vec![TrafficSelector::host(remote)],
+            local: vec![IpsecTrafficSelector::host(local)],
+            remote: vec![IpsecTrafficSelector::host(remote)],
         }
     }
 
@@ -1157,7 +1160,7 @@ fn family(addr: IpAddr) -> u8 {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 #[non_exhaustive]
-pub struct TrafficSelector {
+pub struct IpsecTrafficSelector {
     pub start: IpAddr,
     pub end: IpAddr,
     pub protocol: u8,
@@ -1165,7 +1168,7 @@ pub struct TrafficSelector {
     pub end_port: u16,
 }
 
-impl TrafficSelector {
+impl IpsecTrafficSelector {
     /// Create a traffic selector with explicit bounds and protocol.
     pub fn new(
         start: IpAddr,
@@ -1216,7 +1219,7 @@ impl TrafficSelector {
     }
 
     /// A subnet with any protocol and port.
-    pub fn net(network: IpNet) -> Self {
+    pub fn net(network: IpsecIpNet) -> Self {
         Self {
             start: network.first(),
             end: network.last(),
@@ -1306,12 +1309,12 @@ impl TrafficSelector {
 /// An IP address with a prefix length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub struct IpNet {
+pub struct IpsecIpNet {
     address: IpAddr,
     prefix_len: u8,
 }
 
-impl IpNet {
+impl IpsecIpNet {
     pub fn new(address: IpAddr, prefix_len: u8) -> Result<Self, IpsecError> {
         let max = if address.is_ipv4() { 32 } else { 128 };
         if prefix_len > max {
@@ -1378,13 +1381,13 @@ impl IpNet {
     }
 }
 
-impl fmt::Display for IpNet {
+impl fmt::Display for IpsecIpNet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.address, self.prefix_len)
     }
 }
 
-impl FromStr for IpNet {
+impl FromStr for IpsecIpNet {
     type Err = IpsecError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -1401,8 +1404,8 @@ impl FromStr for IpNet {
     }
 }
 
-impl From<TrafficSelector> for IpNet {
-    fn from(value: TrafficSelector) -> Self {
+impl From<IpsecTrafficSelector> for IpsecIpNet {
+    fn from(value: IpsecTrafficSelector) -> Self {
         let prefix_len = common_prefix_len(&value.start, &value.end);
         Self {
             address: value.start,
@@ -1427,9 +1430,9 @@ fn common_prefix_len(start: &IpAddr, end: &IpAddr) -> u8 {
 
 /// A zeroizing secret.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Secret(Zeroizing<Vec<u8>>);
+pub struct IpsecSecret(Zeroizing<Vec<u8>>);
 
-impl Secret {
+impl IpsecSecret {
     pub fn new(value: impl Into<Vec<u8>>) -> Self {
         Self(Zeroizing::new(value.into()))
     }
@@ -1448,32 +1451,32 @@ impl Secret {
     }
 }
 
-impl fmt::Debug for Secret {
+impl fmt::Debug for IpsecSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(<redacted>)")
+        f.write_str("IpsecSecret(<redacted>)")
     }
 }
 
-impl From<&str> for Secret {
+impl From<&str> for IpsecSecret {
     fn from(value: &str) -> Self {
         Self::new(value.as_bytes().to_vec())
     }
 }
 
-impl From<String> for Secret {
+impl From<String> for IpsecSecret {
     fn from(value: String) -> Self {
         Self::new(value.into_bytes())
     }
 }
 
-impl From<&[u8]> for Secret {
+impl From<&[u8]> for IpsecSecret {
     fn from(value: &[u8]) -> Self {
         Self::new(value.to_vec())
     }
 }
 
 #[cfg(feature = "serde")]
-impl serde::Serialize for Secret {
+impl serde::Serialize for IpsecSecret {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
@@ -1483,7 +1486,7 @@ impl serde::Serialize for Secret {
 }
 
 #[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Secret {
+impl<'de> serde::Deserialize<'de> for IpsecSecret {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {
@@ -1499,57 +1502,57 @@ impl<'de> serde::Deserialize<'de> for Secret {
 #[non_exhaustive]
 pub struct IpsecConfig {
     pub name: String,
-    pub topology: Topology,
-    pub local: LocalConfig,
-    pub peers: Vec<PeerConfig>,
-    pub ike: IkeConfig,
-    pub child: ChildConfig,
+    pub topology: IpsecTopology,
+    pub local: IpsecLocalConfig,
+    pub peers: Vec<IpsecPeerConfig>,
+    pub ike: IpsecIkeConfig,
+    pub child: IpsecChildConfig,
     pub xfrm: XfrmConfig,
-    pub rekey: RekeyConfig,
-    pub dpd: DpdConfig,
+    pub rekey: IpsecRekeyConfig,
+    pub dpd: IpsecDpdConfig,
 }
 
 impl IpsecConfig {
     /// Create a connection with its name, local endpoint, and peers.
     pub fn new(
         name: impl Into<String>,
-        local: LocalConfig,
-        peers: Vec<PeerConfig>,
+        local: IpsecLocalConfig,
+        peers: Vec<IpsecPeerConfig>,
     ) -> Self {
         Self {
             name: name.into(),
-            topology: Topology::default(),
+            topology: IpsecTopology::default(),
             local,
             peers,
-            ike: IkeConfig::default(),
-            child: ChildConfig::default(),
+            ike: IpsecIkeConfig::default(),
+            child: IpsecChildConfig::default(),
             xfrm: XfrmConfig::default(),
-            rekey: RekeyConfig::default(),
-            dpd: DpdConfig::default(),
+            rekey: IpsecRekeyConfig::default(),
+            dpd: IpsecDpdConfig::default(),
         }
     }
 
-    pub fn with_topology(mut self, topology: Topology) -> Self {
+    pub fn with_topology(mut self, topology: IpsecTopology) -> Self {
         self.topology = topology;
         self
     }
 
-    pub fn with_local(mut self, local: LocalConfig) -> Self {
+    pub fn with_local(mut self, local: IpsecLocalConfig) -> Self {
         self.local = local;
         self
     }
 
-    pub fn with_peers(mut self, peers: Vec<PeerConfig>) -> Self {
+    pub fn with_peers(mut self, peers: Vec<IpsecPeerConfig>) -> Self {
         self.peers = peers;
         self
     }
 
-    pub fn with_ike(mut self, ike: IkeConfig) -> Self {
+    pub fn with_ike(mut self, ike: IpsecIkeConfig) -> Self {
         self.ike = ike;
         self
     }
 
-    pub fn with_child(mut self, child: ChildConfig) -> Self {
+    pub fn with_child(mut self, child: IpsecChildConfig) -> Self {
         self.child = child;
         self
     }
@@ -1559,12 +1562,12 @@ impl IpsecConfig {
         self
     }
 
-    pub fn with_rekey(mut self, rekey: RekeyConfig) -> Self {
+    pub fn with_rekey(mut self, rekey: IpsecRekeyConfig) -> Self {
         self.rekey = rekey;
         self
     }
 
-    pub fn with_dpd(mut self, dpd: DpdConfig) -> Self {
+    pub fn with_dpd(mut self, dpd: IpsecDpdConfig) -> Self {
         self.dpd = dpd;
         self
     }
@@ -1582,7 +1585,8 @@ impl IpsecConfig {
                 self.name
             )));
         }
-        if self.topology == Topology::PointToPoint && self.peers.len() != 1 {
+        if self.topology == IpsecTopology::PointToPoint && self.peers.len() != 1
+        {
             return Err(IpsecError::config(
                 "point-to-point connections require exactly one peer",
             ));
@@ -1613,7 +1617,7 @@ impl IpsecConfig {
                 ));
             }
         }
-        if self.child.mode == ChildMode::Transport
+        if self.child.mode == IpsecChildMode::Transport
             && self.peers.iter().any(|peer| {
                 peer.selectors.local.iter().any(|s| s.start != s.end)
             })
@@ -1625,10 +1629,10 @@ impl IpsecConfig {
         for peer in &self.peers {
             peer.selectors.validate()?;
             match &peer.auth {
-                AuthConfig::Psk(secret) if secret.is_empty() => {
+                IpsecAuthConfig::Psk(secret) if secret.is_empty() => {
                     return Err(IpsecError::config("PSK must not be empty"));
                 }
-                AuthConfig::Certificate(cert) => {
+                IpsecAuthConfig::Certificate(cert) => {
                     if cert.ca_certificates.is_empty() {
                         return Err(IpsecError::config(
                             "certificate authentication requires a CA \
@@ -1647,8 +1651,8 @@ impl IpsecConfig {
                         ));
                     }
                 }
-                AuthConfig::EapTls(eap) => eap.validate()?,
-                AuthConfig::Psk(_) => {}
+                IpsecAuthConfig::EapTls(eap) => eap.validate()?,
+                IpsecAuthConfig::Psk(_) => {}
             }
         }
         Ok(())

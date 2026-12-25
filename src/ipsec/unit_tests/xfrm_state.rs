@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use super::*;
 use crate::{
     InstallSpec,
-    config::{EncryptionAlgorithm, IpNet, TrafficSelector},
+    config::{EncryptionAlgorithm, IpsecIpNet, IpsecTrafficSelector},
 };
 
 fn child() -> ChildSaHandle {
@@ -16,12 +16,13 @@ fn child() -> ChildSaHandle {
         encryption: EncryptionAlgorithm::AesGcm16_256,
         integrity: None,
         esn: false,
-        mode: ChildMode::Tunnel,
-        local_selectors: vec![TrafficSelector::net(
-            IpNet::new(local, 24).unwrap(),
+        mode: IpsecChildMode::Tunnel,
+        local_selectors: vec![IpsecTrafficSelector::net(
+            IpsecIpNet::new(local, 24).unwrap(),
         )],
-        remote_selectors: vec![TrafficSelector::net(
-            IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1)), 24).unwrap(),
+        remote_selectors: vec![IpsecTrafficSelector::net(
+            IpsecIpNet::new(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1)), 24)
+                .unwrap(),
         )],
         outbound_key: zeroize::Zeroizing::new(vec![1; 36]),
         outbound_integrity_key: None,
@@ -30,7 +31,7 @@ fn child() -> ChildSaHandle {
     }
 }
 
-fn spec(mode: ChildMode) -> InstallSpec {
+fn spec(mode: IpsecChildMode) -> InstallSpec {
     InstallSpec {
         interface: None,
         if_id: 0,
@@ -51,7 +52,7 @@ fn spec(mode: ChildMode) -> InstallSpec {
 #[test]
 fn state_spis_and_tunnel_selectors_follow_ikev2_directions() {
     let child = child();
-    let outbound = build(&child, &spec(ChildMode::Tunnel), true).unwrap();
+    let outbound = build(&child, &spec(IpsecChildMode::Tunnel), true).unwrap();
     assert_eq!(outbound.user_sa_info.id.spi, child.remote_spi);
     assert_eq!(
         outbound.user_sa_info.selector.saddr,
@@ -64,7 +65,7 @@ fn state_spis_and_tunnel_selectors_follow_ikev2_directions() {
     assert_eq!(outbound.user_sa_info.selector.prefixlen_s, 24);
     assert_eq!(outbound.user_sa_info.selector.prefixlen_d, 24);
 
-    let inbound = build(&child, &spec(ChildMode::Tunnel), false).unwrap();
+    let inbound = build(&child, &spec(IpsecChildMode::Tunnel), false).unwrap();
     assert_eq!(inbound.user_sa_info.id.spi, child.local_spi);
     assert_eq!(
         inbound.user_sa_info.selector.saddr,
@@ -80,7 +81,7 @@ fn state_spis_and_tunnel_selectors_follow_ikev2_directions() {
 fn esn_state_sets_flag_and_zero_legacy_replay_window() {
     let mut child = child();
     child.esn = true;
-    let outbound = build(&child, &spec(ChildMode::Tunnel), true).unwrap();
+    let outbound = build(&child, &spec(IpsecChildMode::Tunnel), true).unwrap();
     assert_eq!(outbound.user_sa_info.replay_window, 0);
     assert!(outbound.user_sa_info.flags.contains(XfrmStateFlags::Esn));
     assert!(outbound.attributes.iter().any(|attr| matches!(
@@ -92,7 +93,8 @@ fn esn_state_sets_flag_and_zero_legacy_replay_window() {
 #[test]
 fn transport_state_selector_uses_underlay_addresses() {
     let child = child();
-    let outbound = build(&child, &spec(ChildMode::Transport), true).unwrap();
+    let outbound =
+        build(&child, &spec(IpsecChildMode::Transport), true).unwrap();
     assert_eq!(
         outbound.user_sa_info.selector.saddr,
         XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))

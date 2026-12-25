@@ -19,10 +19,11 @@ use std::{
 };
 
 use shuli_ipsec::{
-    AuthConfig, ChildConfig, DpdConfig, Identity, IkeConfig, InstallSpec,
-    InstalledChildSa, IpsecClient, IpsecConfig, IpsecEvent, IpsecLease,
-    LocalConfig, PeerConfig, RekeyConfig, RemoteConfig, Secret, Topology,
-    TrafficSelectorPair, XfrmConfig, XfrmInterface, XfrmInterfaceSpec,
+    InstallSpec, InstalledChildSa, IpsecAuthConfig, IpsecChildConfig,
+    IpsecClient, IpsecConfig, IpsecDpdConfig, IpsecEvent, IpsecIdentity,
+    IpsecIkeConfig, IpsecLease, IpsecLocalConfig, IpsecPeerConfig,
+    IpsecRekeyConfig, IpsecRemoteConfig, IpsecSecret, IpsecTopology,
+    IpsecTrafficSelectorPair, XfrmConfig, XfrmInterface, XfrmInterfaceSpec,
     XfrmManager,
 };
 
@@ -36,26 +37,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let local_inner = IpAddr::V4(std::net::Ipv4Addr::new(10, 99, 0, 1));
     let remote_inner = IpAddr::V4(std::net::Ipv4Addr::new(10, 99, 0, 2));
-    let local = LocalConfig::new(Identity::Fqdn("local.example".to_string()))
-        .with_address(local);
-    let remote =
-        RemoteConfig::new(Identity::Fqdn("remote.example".to_string()))
-            .with_address(remote);
+    let local =
+        IpsecLocalConfig::new(IpsecIdentity::Fqdn("local.example".to_string()))
+            .with_address(local);
+    let remote = IpsecRemoteConfig::new(IpsecIdentity::Fqdn(
+        "remote.example".to_string(),
+    ))
+    .with_address(remote);
     let config = IpsecConfig::new(
         "example",
         local,
-        vec![PeerConfig::new(
+        vec![IpsecPeerConfig::new(
             remote,
-            TrafficSelectorPair::hosts(local_inner, remote_inner),
-            AuthConfig::Psk(Secret::from(psk.as_str())),
+            IpsecTrafficSelectorPair::hosts(local_inner, remote_inner),
+            IpsecAuthConfig::Psk(IpsecSecret::from(psk.as_str())),
         )],
     )
-    .with_topology(Topology::PointToPoint)
-    .with_ike(IkeConfig::default())
-    .with_child(ChildConfig::default())
+    .with_topology(IpsecTopology::PointToPoint)
+    .with_ike(IpsecIkeConfig::default())
+    .with_child(IpsecChildConfig::default())
     .with_xfrm(XfrmConfig::new().with_interface(interface_name))
-    .with_rekey(RekeyConfig::default())
-    .with_dpd(DpdConfig::default());
+    .with_rekey(IpsecRekeyConfig::default())
+    .with_dpd(IpsecDpdConfig::default());
 
     let mut client = IpsecClient::init(vec![config.clone()]).await?;
     let mut manager = XfrmManager::new().await?;

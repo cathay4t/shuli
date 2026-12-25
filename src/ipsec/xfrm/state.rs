@@ -13,7 +13,7 @@ use netlink_packet_xfrm::{
 
 use crate::{
     client::ChildSaHandle,
-    config::{ChildMode, EncryptionAlgorithm, IntegrityAlgorithm},
+    config::{EncryptionAlgorithm, IntegrityAlgorithm, IpsecChildMode},
     error::IpsecError,
     xfrm::InstallSpec,
 };
@@ -47,8 +47,8 @@ pub(crate) fn build(
     info.id = XfrmId::new(dst, spi, XfrmStateProtocol::Esp);
     info.saddr = XfrmAddress::from(src);
     info.mode = match spec.mode {
-        ChildMode::Transport => XfrmMode::Transport,
-        ChildMode::Tunnel => XfrmMode::Tunnel,
+        IpsecChildMode::Transport => XfrmMode::Transport,
+        IpsecChildMode::Tunnel => XfrmMode::Tunnel,
     };
     info.reqid = spec.reqid;
     info.replay_window = if child.esn {
@@ -59,7 +59,7 @@ pub(crate) fn build(
     info.lifetime_cfg.hard_add_expires_seconds = spec.lifetime.as_secs();
     info.lifetime_cfg.soft_add_expires_seconds =
         soft_lifetime(spec.lifetime).as_secs();
-    if spec.mode == ChildMode::Tunnel {
+    if spec.mode == IpsecChildMode::Tunnel {
         apply_tunnel_selector(&mut info.selector, child, outbound, spec)?;
     } else {
         info.selector = info

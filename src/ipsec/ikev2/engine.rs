@@ -17,8 +17,8 @@ use tokio::{
 use crate::{
     client::{ChildSaHandle, IpsecEvent, IpsecLease, IpsecState, error_event},
     config::{
-        AuthConfig, ChildProposal, DhGroup, IkeProposal, IpNet, IpsecConfig,
-        TrafficSelector, TrafficSelectorPair,
+        ChildProposal, DhGroup, IkeProposal, IpsecAuthConfig, IpsecConfig,
+        IpsecIpNet, IpsecTrafficSelector, IpsecTrafficSelectorPair,
     },
     error::{IpsecError, IpsecErrorKind},
     ikev2::{
@@ -136,7 +136,7 @@ struct IkeRuntime {
     real_message2: Vec<u8>,
     local_child_spi: u32,
     child: Option<ChildRuntime>,
-    inner_addresses: Vec<IpNet>,
+    inner_addresses: Vec<IpsecIpNet>,
     dns: Vec<IpAddr>,
 }
 
@@ -837,7 +837,7 @@ impl<T: IkeTransportIo> Runner<T> {
         payloads.push(self.local_id_payload(true));
         let mut eap_mode = false;
         match &peer.auth {
-            AuthConfig::Psk(secret) => {
+            IpsecAuthConfig::Psk(secret) => {
                 let ike = self.ike.as_ref().unwrap();
                 let signed = auth::signed_octets(
                     &ike.real_message1,
@@ -853,7 +853,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     data: auth,
                 });
             }
-            AuthConfig::Certificate(config) => {
+            IpsecAuthConfig::Certificate(config) => {
                 let local = LocalAuth::load(config)?;
                 for payload in crate::ikev2::auth::cert::certificate_payloads(
                     local.certificates(),
@@ -882,7 +882,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     data: signature,
                 });
             }
-            AuthConfig::EapTls(config) => {
+            IpsecAuthConfig::EapTls(config) => {
                 eap_mode = true;
                 self.eap = Some(EapSession::new(config)?);
             }
@@ -989,7 +989,7 @@ impl<T: IkeTransportIo> Runner<T> {
             ));
         }
         match &peer.auth {
-            AuthConfig::Psk(secret) => {
+            IpsecAuthConfig::Psk(secret) => {
                 let auth_payload = payloads
                     .iter()
                     .find_map(|payload| match payload {
@@ -1018,7 +1018,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     &auth_payload,
                 )?;
             }
-            AuthConfig::Certificate(config) => {
+            IpsecAuthConfig::Certificate(config) => {
                 let chain = certificate_chain(&payloads);
                 let auth_payload = payloads
                     .iter()
@@ -1052,7 +1052,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     &auth_payload.1,
                 )?;
             }
-            AuthConfig::EapTls(_) => {
+            IpsecAuthConfig::EapTls(_) => {
                 return Err(IpsecError::new(
                     IpsecErrorKind::NoSupport,
                     "EAP-TLS responder authentication is not supported",
@@ -1090,7 +1090,7 @@ impl<T: IkeTransportIo> Runner<T> {
         let responder_id_body = self.local_id_body()?;
         let mut response_payloads = vec![self.local_id_payload(false)];
         match &peer.auth {
-            AuthConfig::Psk(secret) => {
+            IpsecAuthConfig::Psk(secret) => {
                 let ike = self.ike.as_ref().unwrap();
                 let signed = auth::signed_octets(
                     &ike.real_message2,
@@ -1106,7 +1106,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     data: auth,
                 });
             }
-            AuthConfig::Certificate(config) => {
+            IpsecAuthConfig::Certificate(config) => {
                 let local = LocalAuth::load(config)?;
                 for payload in crate::ikev2::auth::cert::certificate_payloads(
                     local.certificates(),
@@ -1127,7 +1127,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     data: signature,
                 });
             }
-            AuthConfig::EapTls(_) => unreachable!(),
+            IpsecAuthConfig::EapTls(_) => unreachable!(),
         }
         if let Some(notify) = transport_mode_notify(self.config.child.mode) {
             response_payloads.push(notify);
@@ -1220,7 +1220,7 @@ impl<T: IkeTransportIo> Runner<T> {
             ));
         }
         match &peer.auth {
-            AuthConfig::Psk(secret) => {
+            IpsecAuthConfig::Psk(secret) => {
                 let auth_payload = payloads
                     .iter()
                     .find_map(|payload| match payload {
@@ -1252,7 +1252,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     &auth_payload,
                 )?;
             }
-            AuthConfig::Certificate(config) => {
+            IpsecAuthConfig::Certificate(config) => {
                 let chain = certificate_chain(&payloads);
                 let auth_payload = payloads
                     .iter()
@@ -1289,7 +1289,7 @@ impl<T: IkeTransportIo> Runner<T> {
                     &auth_payload.1,
                 )?;
             }
-            AuthConfig::EapTls(_) => {
+            IpsecAuthConfig::EapTls(_) => {
                 let auth_payload = payloads
                     .iter()
                     .find_map(|payload| match payload {
@@ -2496,7 +2496,7 @@ impl<T: IkeTransportIo> Runner<T> {
     fn local_id_payload(&self, initiator: bool) -> Payload {
         let identity = &self.config.local.identity;
         match identity {
-            crate::identity::Identity::Any => Payload::Id {
+            crate::identity::IpsecIdentity::Any => Payload::Id {
                 initiator,
                 id_type: 2,
                 data: b"localhost".to_vec(),
@@ -2590,7 +2590,9 @@ fn response_notify(
     })
 }
 
-fn parse_config_payload(payloads: &[Payload]) -> (Vec<IpNet>, Vec<IpAddr>) {
+fn parse_config_payload(
+    payloads: &[Payload],
+) -> (Vec<IpsecIpNet>, Vec<IpAddr>) {
     let mut addresses = Vec::new();
     let mut dns = Vec::new();
     for payload in payloads {
@@ -2606,7 +2608,7 @@ fn parse_config_payload(payloads: &[Payload]) -> (Vec<IpNet>, Vec<IpAddr>) {
                         attribute.value[2],
                         attribute.value[3],
                     ));
-                    if let Ok(network) = IpNet::new(address, 32) {
+                    if let Ok(network) = IpsecIpNet::new(address, 32) {
                         addresses.push(network);
                     }
                 }
@@ -2614,7 +2616,7 @@ fn parse_config_payload(payloads: &[Payload]) -> (Vec<IpNet>, Vec<IpAddr>) {
                     let octets: [u8; 16] =
                         attribute.value[..16].try_into().unwrap();
                     let address = IpAddr::V6(std::net::Ipv6Addr::from(octets));
-                    if let Ok(network) = IpNet::new(address, 128) {
+                    if let Ok(network) = IpsecIpNet::new(address, 128) {
                         addresses.push(network);
                     }
                 }
@@ -2636,13 +2638,17 @@ fn parse_config_payload(payloads: &[Payload]) -> (Vec<IpNet>, Vec<IpAddr>) {
     (addresses, dns)
 }
 
-fn transport_mode_notify(mode: crate::config::ChildMode) -> Option<Payload> {
-    (mode == crate::config::ChildMode::Transport).then_some(Payload::Notify {
-        protocol: codec::protocol_id::IKE,
-        spi: Vec::new(),
-        notify_type: codec::notify_type::USE_TRANSPORT_MODE,
-        data: Vec::new(),
-    })
+fn transport_mode_notify(
+    mode: crate::config::IpsecChildMode,
+) -> Option<Payload> {
+    (mode == crate::config::IpsecChildMode::Transport).then_some(
+        Payload::Notify {
+            protocol: codec::protocol_id::IKE,
+            spi: Vec::new(),
+            notify_type: codec::notify_type::USE_TRANSPORT_MODE,
+            data: Vec::new(),
+        },
+    )
 }
 
 fn has_transport_mode_notify(payloads: &[Payload]) -> bool {
@@ -2659,9 +2665,9 @@ fn has_transport_mode_notify(payloads: &[Payload]) -> bool {
 
 fn validate_transport_mode(
     payloads: &[Payload],
-    mode: crate::config::ChildMode,
+    mode: crate::config::IpsecChildMode,
 ) -> Result<(), IpsecError> {
-    let expected = mode == crate::config::ChildMode::Transport;
+    let expected = mode == crate::config::IpsecChildMode::Transport;
     if expected != has_transport_mode_notify(payloads) {
         return Err(IpsecError::new(
             IpsecErrorKind::Proposal,
@@ -2671,7 +2677,7 @@ fn validate_transport_mode(
     Ok(())
 }
 
-fn ts_wire(selector: &TrafficSelector) -> TsSelector {
+fn ts_wire(selector: &IpsecTrafficSelector) -> TsSelector {
     TsSelector {
         ts_type: if selector.start.is_ipv4() { 7 } else { 8 },
         protocol: selector.protocol,
@@ -2682,8 +2688,10 @@ fn ts_wire(selector: &TrafficSelector) -> TsSelector {
     }
 }
 
-fn ts_from_wire(selector: &TsSelector) -> Result<TrafficSelector, IpsecError> {
-    Ok(TrafficSelector {
+fn ts_from_wire(
+    selector: &TsSelector,
+) -> Result<IpsecTrafficSelector, IpsecError> {
+    Ok(IpsecTrafficSelector {
         start: selector.start,
         end: selector.end,
         protocol: selector.protocol,
@@ -2692,7 +2700,7 @@ fn ts_from_wire(selector: &TsSelector) -> Result<TrafficSelector, IpsecError> {
     })
 }
 
-fn selector_to_net(selector: &TrafficSelector) -> Option<IpNet> {
+fn selector_to_net(selector: &IpsecTrafficSelector) -> Option<IpsecIpNet> {
     if selector.start.is_ipv4() {
         let start = u32::from(match selector.start {
             IpAddr::V4(address) => address,
@@ -2703,7 +2711,7 @@ fn selector_to_net(selector: &TrafficSelector) -> Option<IpNet> {
             IpAddr::V6(_) => return None,
         });
         let prefix = (start ^ end).leading_zeros() as u8;
-        IpNet::new(selector.start, prefix).ok()
+        IpsecIpNet::new(selector.start, prefix).ok()
     } else {
         let start = u128::from(match selector.start {
             IpAddr::V6(address) => address,
@@ -2714,7 +2722,7 @@ fn selector_to_net(selector: &TrafficSelector) -> Option<IpNet> {
             IpAddr::V4(_) => return None,
         });
         let prefix = (start ^ end).leading_zeros() as u8;
-        IpNet::new(selector.start, prefix).ok()
+        IpsecIpNet::new(selector.start, prefix).ok()
     }
 }
 
@@ -2732,10 +2740,10 @@ fn find_id(payloads: &[Payload], initiator: bool) -> Option<&Payload> {
 
 fn initiator_id_identity(
     payload: &Payload,
-) -> Result<crate::identity::Identity, IpsecError> {
+) -> Result<crate::identity::IpsecIdentity, IpsecError> {
     match payload {
         Payload::Id { id_type, data, .. } => {
-            crate::identity::Identity::decode(*id_type, data)
+            crate::identity::IpsecIdentity::decode(*id_type, data)
         }
         _ => Err(IpsecError::ike("expected an identification payload")),
     }
@@ -2767,9 +2775,10 @@ fn certificate_chain(payloads: &[Payload]) -> Vec<Vec<u8>> {
 }
 
 fn narrow_request_selectors(
-    configured: &TrafficSelectorPair,
+    configured: &IpsecTrafficSelectorPair,
     payloads: &[Payload],
-) -> Result<(Vec<TrafficSelector>, Vec<TrafficSelector>), IpsecError> {
+) -> Result<(Vec<IpsecTrafficSelector>, Vec<IpsecTrafficSelector>), IpsecError>
+{
     // TSi is the peer's local selector, which is our remote selector.
     let (peer_local, peer_remote) = ts_from_payloads(payloads)?;
     let local = narrow(&peer_remote, &configured.local)?;
@@ -2778,9 +2787,10 @@ fn narrow_request_selectors(
 }
 
 fn narrow_response_selectors(
-    configured: &TrafficSelectorPair,
+    configured: &IpsecTrafficSelectorPair,
     payloads: &[Payload],
-) -> Result<(Vec<TrafficSelector>, Vec<TrafficSelector>), IpsecError> {
+) -> Result<(Vec<IpsecTrafficSelector>, Vec<IpsecTrafficSelector>), IpsecError>
+{
     let (selected_local, selected_remote) = ts_from_payloads(payloads)?;
     let local = narrow(&selected_local, &configured.local)?;
     let remote = narrow(&selected_remote, &configured.remote)?;
@@ -2789,7 +2799,8 @@ fn narrow_response_selectors(
 
 fn ts_from_payloads(
     payloads: &[Payload],
-) -> Result<(Vec<TrafficSelector>, Vec<TrafficSelector>), IpsecError> {
+) -> Result<(Vec<IpsecTrafficSelector>, Vec<IpsecTrafficSelector>), IpsecError>
+{
     let mut local = Vec::new();
     let mut remote = Vec::new();
     for payload in payloads {
@@ -2815,9 +2826,9 @@ fn ts_from_payloads(
 }
 
 fn narrow(
-    requested: &[TrafficSelector],
-    configured: &[TrafficSelector],
-) -> Result<Vec<TrafficSelector>, IpsecError> {
+    requested: &[IpsecTrafficSelector],
+    configured: &[IpsecTrafficSelector],
+) -> Result<Vec<IpsecTrafficSelector>, IpsecError> {
     let mut selected = Vec::new();
     for selector in requested {
         for allowed in configured {

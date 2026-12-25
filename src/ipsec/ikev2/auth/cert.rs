@@ -17,9 +17,9 @@ use rustls::pki_types::{
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
 use crate::{
-    config::CertificateConfig,
+    config::IpsecCertificateConfig,
     error::{IpsecError, IpsecErrorKind},
-    identity::Identity,
+    identity::IpsecIdentity,
 };
 
 const CERT_ENCODING_X509: u8 = 4;
@@ -48,7 +48,9 @@ pub(crate) struct LocalAuth {
 }
 
 impl LocalAuth {
-    pub(crate) fn load(config: &CertificateConfig) -> Result<Self, IpsecError> {
+    pub(crate) fn load(
+        config: &IpsecCertificateConfig,
+    ) -> Result<Self, IpsecError> {
         let mut chain = Vec::new();
         for certificate in &config.certificates {
             chain.extend(parse_certificates(certificate)?);
@@ -137,7 +139,7 @@ impl LocalAuth {
 pub(crate) fn verify_peer(
     ca_certificates: &[Vec<u8>],
     peer_chain: &[Vec<u8>],
-    identity: &Identity,
+    identity: &IpsecIdentity,
     role: PeerRole,
 ) -> Result<(), IpsecError> {
     if peer_chain.is_empty() {
@@ -216,7 +218,7 @@ pub(crate) fn verify_peer(
     }
 
     match identity {
-        Identity::Ip(address) => {
+        IpsecIdentity::Ip(address) => {
             let name = rustls::pki_types::ServerName::from(*address);
             leaf.verify_is_valid_for_subject_name(&name).map_err(|e| {
                 IpsecError::new(
@@ -227,7 +229,7 @@ pub(crate) fn verify_peer(
                 )
             })?;
         }
-        Identity::Fqdn(name) => {
+        IpsecIdentity::Fqdn(name) => {
             let name = rustls::pki_types::ServerName::try_from(name.clone())
                 .map_err(|e| {
                     IpsecError::new(
@@ -246,10 +248,10 @@ pub(crate) fn verify_peer(
         }
         // webpki does not expose email/DN SAN comparison; the chain is
         // still validated against the configured trust anchors.
-        Identity::Email(_)
-        | Identity::DerAsn1Dn(_)
-        | Identity::KeyId(_)
-        | Identity::Any => {}
+        IpsecIdentity::Email(_)
+        | IpsecIdentity::DerAsn1Dn(_)
+        | IpsecIdentity::KeyId(_)
+        | IpsecIdentity::Any => {}
     }
     Ok(())
 }

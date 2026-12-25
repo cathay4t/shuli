@@ -9,7 +9,7 @@ use crate::error::IpsecError;
 /// An IKEv2 identification payload value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
-pub enum Identity {
+pub enum IpsecIdentity {
     /// IPv4 or IPv6 address (ID types 1 and 5).
     Ip(IpAddr),
     /// Fully qualified domain name (ID type 2).
@@ -26,7 +26,7 @@ pub enum Identity {
     Any,
 }
 
-impl Identity {
+impl IpsecIdentity {
     /// IKEv2 ID type code.
     pub fn id_type(&self) -> Option<u8> {
         match self {
@@ -107,7 +107,7 @@ impl Identity {
     }
 
     /// Whether a peer identity satisfies this configured identity.
-    pub fn matches(&self, other: &Identity) -> bool {
+    pub fn matches(&self, other: &IpsecIdentity) -> bool {
         match (self, other) {
             (Self::Any, _) | (_, Self::Any) => true,
             (Self::Ip(left), Self::Ip(right)) => left == right,
@@ -124,7 +124,7 @@ impl Identity {
     }
 }
 
-impl fmt::Display for Identity {
+impl fmt::Display for IpsecIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ip(address) => write!(f, "{address}"),
@@ -168,7 +168,7 @@ fn unhex(value: &str) -> Result<Vec<u8>, IpsecError> {
         .collect()
 }
 
-impl FromStr for Identity {
+impl FromStr for IpsecIdentity {
     type Err = IpsecError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -201,7 +201,7 @@ impl FromStr for Identity {
 }
 
 #[cfg(feature = "serde")]
-impl serde::Serialize for Identity {
+impl serde::Serialize for IpsecIdentity {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
@@ -211,7 +211,7 @@ impl serde::Serialize for Identity {
 }
 
 #[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Identity {
+impl<'de> serde::Deserialize<'de> for IpsecIdentity {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {

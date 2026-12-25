@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 pub use self::{interface::XfrmInterface, monitor::XfrmEvent};
 use crate::{
     client::ChildSaHandle,
-    config::{ChildMode, TrafficSelector, XfrmConfig},
+    config::{IpsecChildMode, IpsecTrafficSelector, XfrmConfig},
     error::{IpsecError, IpsecErrorKind},
 };
 
@@ -67,7 +67,7 @@ pub struct InstallSpec {
     /// Underlay addresses of the local and remote peers.
     pub local_address: IpAddr,
     pub remote_address: IpAddr,
-    pub mode: ChildMode,
+    pub mode: IpsecChildMode,
     pub lifetime: Duration,
     pub priority: u32,
     pub replay_window: u32,
@@ -544,16 +544,17 @@ impl XfrmManager {
         installed: &'a mut InstalledChildSa,
     ) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
         Box::pin(async move {
-            let pairs: Vec<(TrafficSelector, TrafficSelector)> = child
-                .local_selectors
-                .iter()
-                .flat_map(|local| {
-                    child
-                        .remote_selectors
-                        .iter()
-                        .map(move |remote| (*local, *remote))
-                })
-                .collect();
+            let pairs: Vec<(IpsecTrafficSelector, IpsecTrafficSelector)> =
+                child
+                    .local_selectors
+                    .iter()
+                    .flat_map(|local| {
+                        child
+                            .remote_selectors
+                            .iter()
+                            .map(move |remote| (*local, *remote))
+                    })
+                    .collect();
             for (local, remote) in &pairs {
                 let out = policy::build(
                     policy::Direction::Out,
@@ -584,7 +585,7 @@ impl XfrmManager {
                     }
                 }
 
-                if spec.forward && spec.mode == ChildMode::Tunnel {
+                if spec.forward && spec.mode == IpsecChildMode::Tunnel {
                     // Forwarded traffic needs both directions: local->remote
                     // (LAN into the tunnel) and remote->local (tunnel out to
                     // the LAN).

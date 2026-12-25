@@ -31,8 +31,8 @@ mod xfrm_ownership_tests;
 mod strongswan_interop_tests;
 
 /// Alias for the EAP-TLS client configuration used by
-/// [`AuthConfig::EapTls`].
-pub type EapConfig = EapTlsConfig;
+/// [`IpsecAuthConfig::EapTls`].
+pub type EapConfig = IpsecEapTlsConfig;
 
 pub use self::{
     client::{
@@ -40,14 +40,16 @@ pub use self::{
         IpsecLease, IpsecState,
     },
     config::{
-        AuthConfig, CertificateConfig, ChildConfig, ChildMode, ChildProposal,
-        DhGroup, DpdConfig, EapTlsConfig, EncryptionAlgorithm, IkeConfig,
-        IkeProposal, IntegrityAlgorithm, IpNet, IpsecConfig, LocalConfig,
-        PeerConfig, PrfAlgorithm, ProposalSet, RekeyConfig, RemoteConfig,
-        Secret, Topology, TrafficSelector, TrafficSelectorPair, XfrmConfig,
+        ChildProposal, DhGroup, EncryptionAlgorithm, IkeProposal,
+        IntegrityAlgorithm, IpsecAuthConfig, IpsecCertificateConfig,
+        IpsecChildConfig, IpsecChildMode, IpsecConfig, IpsecDpdConfig,
+        IpsecEapTlsConfig, IpsecIkeConfig, IpsecIpNet, IpsecLocalConfig,
+        IpsecPeerConfig, IpsecRekeyConfig, IpsecRemoteConfig, IpsecSecret,
+        IpsecTopology, IpsecTrafficSelector, IpsecTrafficSelectorPair,
+        PrfAlgorithm, ProposalSet, XfrmConfig,
     },
     error::{IpsecError, IpsecErrorKind},
-    identity::Identity,
+    identity::IpsecIdentity,
     xfrm::{
         InstallSpec, InstalledChildSa, XfrmEvent, XfrmInterface,
         XfrmInterfaceSpec, XfrmManager,

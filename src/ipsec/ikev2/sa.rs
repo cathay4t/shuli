@@ -7,8 +7,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{
     client::ChildSaHandle,
     config::{
-        ChildMode, EncryptionAlgorithm, IntegrityAlgorithm, PrfAlgorithm,
-        TrafficSelector,
+        EncryptionAlgorithm, IntegrityAlgorithm, IpsecChildMode,
+        IpsecTrafficSelector, PrfAlgorithm,
     },
     error::IpsecError,
     ikev2::{
@@ -185,9 +185,9 @@ pub(crate) fn derive_child_keys(
     integrity: IntegrityAlgorithm,
     local_spi: u32,
     remote_spi: u32,
-    mode: ChildMode,
-    local_selectors: Vec<TrafficSelector>,
-    remote_selectors: Vec<TrafficSelector>,
+    mode: IpsecChildMode,
+    local_selectors: Vec<IpsecTrafficSelector>,
+    remote_selectors: Vec<IpsecTrafficSelector>,
     esn: bool,
 ) -> ChildSaHandle {
     let mut seed = Vec::new();

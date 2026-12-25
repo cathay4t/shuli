@@ -3,7 +3,7 @@
 use std::{net::Ipv4Addr, time::Duration};
 
 use super::*;
-use crate::config::{EncryptionAlgorithm, IpNet};
+use crate::config::{EncryptionAlgorithm, IpsecIpNet};
 
 fn child() -> ChildSaHandle {
     ChildSaHandle {
@@ -12,7 +12,7 @@ fn child() -> ChildSaHandle {
         encryption: EncryptionAlgorithm::AesGcm16_128,
         integrity: None,
         esn: false,
-        mode: ChildMode::Transport,
+        mode: IpsecChildMode::Transport,
         local_selectors: Vec::new(),
         remote_selectors: Vec::new(),
         outbound_key: zeroize::Zeroizing::new(Vec::new()),
@@ -22,7 +22,7 @@ fn child() -> ChildSaHandle {
     }
 }
 
-fn spec(mode: ChildMode, if_id: u32) -> InstallSpec {
+fn spec(mode: IpsecChildMode, if_id: u32) -> InstallSpec {
     InstallSpec {
         interface: None,
         if_id,
@@ -42,9 +42,10 @@ fn spec(mode: ChildMode, if_id: u32) -> InstallSpec {
 
 #[test]
 fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
-    let local = TrafficSelector::host(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let remote = TrafficSelector::host(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
-    for mode in [ChildMode::Transport, ChildMode::Tunnel] {
+    let local = IpsecTrafficSelector::host(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let remote =
+        IpsecTrafficSelector::host(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+    for mode in [IpsecChildMode::Transport, IpsecChildMode::Tunnel] {
         let record =
             build(Direction::Out, local, remote, &spec(mode, 42), &child())
                 .unwrap();
@@ -64,7 +65,7 @@ fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
         Direction::Out,
         local,
         remote,
-        &spec(ChildMode::Transport, 0),
+        &spec(IpsecChildMode::Transport, 0),
         &child(),
     )
     .unwrap();
@@ -81,9 +82,11 @@ fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
 #[test]
 fn prefix_selectors_use_the_common_prefix() {
     let net = |addr: Ipv4Addr, prefix: u8| {
-        TrafficSelector::net(IpNet::new(IpAddr::V4(addr), prefix).unwrap())
+        IpsecTrafficSelector::net(
+            IpsecIpNet::new(IpAddr::V4(addr), prefix).unwrap(),
+        )
     };
-    let spec = spec(ChildMode::Tunnel, 0);
+    let spec = spec(IpsecChildMode::Tunnel, 0);
     let record = build(
         Direction::Out,
         net(Ipv4Addr::new(10, 0, 0, 0), 8),
@@ -98,9 +101,10 @@ fn prefix_selectors_use_the_common_prefix() {
 
 #[test]
 fn policy_mark_is_part_of_the_ownership_key() {
-    let local = TrafficSelector::host(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let remote = TrafficSelector::host(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
-    let mut marked = spec(ChildMode::Tunnel, 7);
+    let local = IpsecTrafficSelector::host(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let remote =
+        IpsecTrafficSelector::host(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+    let mut marked = spec(IpsecChildMode::Tunnel, 7);
     marked.mark = Some(0x42);
     marked.mark_mask = 0xff;
     let first =

@@ -4,14 +4,14 @@
 
 use shuli_core::{EapAction, EapPacket, EapPeer, EapTlsMethod, MSK_LEN};
 
-use crate::{config::EapTlsConfig, error::IpsecError};
+use crate::{config::IpsecEapTlsConfig, error::IpsecError};
 
 pub(crate) struct EapSession {
     peer: EapPeer,
 }
 
 impl EapSession {
-    pub(crate) fn new(config: &EapTlsConfig) -> Result<Self, IpsecError> {
+    pub(crate) fn new(config: &IpsecEapTlsConfig) -> Result<Self, IpsecError> {
         config.validate()?;
         let core = config.to_core();
         let method = EapTlsMethod::from_config(&core)?;

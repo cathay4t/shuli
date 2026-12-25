@@ -11,11 +11,12 @@ use std::{
 };
 
 use crate::{
-    Identity, IpsecEvent,
+    IpsecEvent, IpsecIdentity,
     config::{
-        AuthConfig, ChildConfig, DpdConfig, IkeConfig, IpsecConfig,
-        LocalConfig, PeerConfig, RekeyConfig, RemoteConfig, Secret, Topology,
-        TrafficSelectorPair, XfrmConfig,
+        IpsecAuthConfig, IpsecChildConfig, IpsecConfig, IpsecDpdConfig,
+        IpsecIkeConfig, IpsecLocalConfig, IpsecPeerConfig, IpsecRekeyConfig,
+        IpsecRemoteConfig, IpsecSecret, IpsecTopology,
+        IpsecTrafficSelectorPair, XfrmConfig,
     },
 };
 
@@ -358,42 +359,42 @@ secrets {{
 
 fn config() -> IpsecConfig {
     let local: SocketAddr = "127.0.0.1:15555".parse().unwrap();
-    let child = ChildConfig {
+    let child = IpsecChildConfig {
         lifetime: Duration::from_secs(4),
-        ..ChildConfig::default()
+        ..IpsecChildConfig::default()
     };
     IpsecConfig {
         name: "strongswan-psk".to_string(),
-        topology: Topology::PointToPoint,
-        local: LocalConfig {
+        topology: IpsecTopology::PointToPoint,
+        local: IpsecLocalConfig {
             address: Some(local.ip()),
             interface: None,
-            identity: Identity::Fqdn("a.example".into()),
+            identity: IpsecIdentity::Fqdn("a.example".into()),
             port: local.port(),
             nat_t: false,
             request_inner_address: false,
             request_dns: false,
         },
-        peers: vec![PeerConfig {
-            remote: RemoteConfig {
+        peers: vec![IpsecPeerConfig {
+            remote: IpsecRemoteConfig {
                 address: Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))),
-                identity: Identity::Fqdn("b.example".into()),
+                identity: IpsecIdentity::Fqdn("b.example".into()),
                 port: 500,
             },
-            selectors: TrafficSelectorPair::hosts(
+            selectors: IpsecTrafficSelectorPair::hosts(
                 IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
                 IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
             ),
-            auth: AuthConfig::Psk(Secret::from(PSK)),
+            auth: IpsecAuthConfig::Psk(IpsecSecret::from(PSK)),
         }],
-        ike: IkeConfig::default(),
+        ike: IpsecIkeConfig::default(),
         child,
         xfrm: XfrmConfig::default(),
-        rekey: RekeyConfig {
+        rekey: IpsecRekeyConfig {
             child_margin_percent: 50,
-            ..RekeyConfig::default()
+            ..IpsecRekeyConfig::default()
         },
-        dpd: DpdConfig {
+        dpd: IpsecDpdConfig {
             interval: Duration::from_secs(1),
             timeout: Duration::from_secs(1),
             retries: 2,

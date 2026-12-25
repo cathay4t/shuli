@@ -331,7 +331,7 @@ fn ipsec_entry_maps_to_library_config() {
     assert_eq!(configs.len(), 1);
     let entry = &configs[0];
     assert_eq!(entry.name, "office");
-    assert_eq!(entry.topology, shuli_ipsec::Topology::SiteToSite);
+    assert_eq!(entry.topology, shuli_ipsec::IpsecTopology::SiteToSite);
     assert_eq!(entry.local.port, 500);
     assert_eq!(entry.peers.len(), 1);
     assert_eq!(entry.peers[0].remote.port, 500);
@@ -344,10 +344,10 @@ fn ipsec_entry_maps_to_library_config() {
         entry.peers[0].selectors.local[0].end,
         "10.10.0.255".parse::<std::net::IpAddr>().unwrap()
     );
-    assert_eq!(entry.child.mode, shuli_ipsec::ChildMode::Tunnel);
+    assert_eq!(entry.child.mode, shuli_ipsec::IpsecChildMode::Tunnel);
     assert!(matches!(
         entry.peers[0].auth,
-        shuli_ipsec::AuthConfig::Psk(_)
+        shuli_ipsec::IpsecAuthConfig::Psk(_)
     ));
 }
 

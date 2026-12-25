@@ -9,8 +9,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     config::{
-        ChildMode, EncryptionAlgorithm, IntegrityAlgorithm, IpNet, IpsecConfig,
-        TrafficSelector,
+        EncryptionAlgorithm, IntegrityAlgorithm, IpsecChildMode, IpsecConfig,
+        IpsecIpNet, IpsecTrafficSelector,
     },
     error::IpsecError,
     ikev2::engine,
@@ -63,10 +63,10 @@ pub struct IpsecLease {
     pub xfrm_interface: Option<String>,
     pub if_id: u32,
     pub reqid: u32,
-    pub local_selectors: Vec<TrafficSelector>,
-    pub remote_selectors: Vec<TrafficSelector>,
-    pub local_inner_addresses: Vec<IpNet>,
-    pub remote_inner_addresses: Vec<IpNet>,
+    pub local_selectors: Vec<IpsecTrafficSelector>,
+    pub remote_selectors: Vec<IpsecTrafficSelector>,
+    pub local_inner_addresses: Vec<IpsecIpNet>,
+    pub remote_inner_addresses: Vec<IpsecIpNet>,
     /// Underlay addresses of the two endpoints, when known.
     pub local_address: Option<IpAddr>,
     pub remote_address: Option<IpAddr>,
@@ -119,9 +119,9 @@ pub struct ChildSaHandle {
     pub(crate) encryption: EncryptionAlgorithm,
     pub(crate) integrity: Option<IntegrityAlgorithm>,
     pub(crate) esn: bool,
-    pub(crate) mode: ChildMode,
-    pub(crate) local_selectors: Vec<TrafficSelector>,
-    pub(crate) remote_selectors: Vec<TrafficSelector>,
+    pub(crate) mode: IpsecChildMode,
+    pub(crate) local_selectors: Vec<IpsecTrafficSelector>,
+    pub(crate) remote_selectors: Vec<IpsecTrafficSelector>,
     pub(crate) outbound_key: Zeroizing<Vec<u8>>,
     pub(crate) outbound_integrity_key: Option<Zeroizing<Vec<u8>>>,
     pub(crate) inbound_key: Zeroizing<Vec<u8>>,
@@ -140,17 +140,17 @@ impl ChildSaHandle {
     }
 
     /// ESP mode.
-    pub fn mode(&self) -> ChildMode {
+    pub fn mode(&self) -> IpsecChildMode {
         self.mode
     }
 
     /// Negotiated local selectors.
-    pub fn local_selectors(&self) -> &[TrafficSelector] {
+    pub fn local_selectors(&self) -> &[IpsecTrafficSelector] {
         &self.local_selectors
     }
 
     /// Negotiated remote selectors.
-    pub fn remote_selectors(&self) -> &[TrafficSelector] {
+    pub fn remote_selectors(&self) -> &[IpsecTrafficSelector] {
         &self.remote_selectors
     }
 }

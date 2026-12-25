@@ -15,7 +15,7 @@ use netlink_packet_xfrm::{
 
 use crate::{
     client::ChildSaHandle,
-    config::{ChildMode, TrafficSelector},
+    config::{IpsecChildMode, IpsecTrafficSelector},
     error::IpsecError,
     xfrm::{InstallSpec, PolicyRecord},
 };
@@ -43,8 +43,8 @@ impl Direction {
 
 pub(crate) fn build(
     direction: Direction,
-    source: TrafficSelector,
-    destination: TrafficSelector,
+    source: IpsecTrafficSelector,
+    destination: IpsecTrafficSelector,
     spec: &InstallSpec,
     _child: &ChildSaHandle,
 ) -> Result<PolicyRecord, IpsecError> {
@@ -98,8 +98,8 @@ pub(crate) fn build(
         .with_destination(template_dst)
         .with_protocol(XfrmStateProtocol::Esp)
         .with_mode(match spec.mode {
-            ChildMode::Transport => XfrmMode::Transport,
-            ChildMode::Tunnel => XfrmMode::Tunnel,
+            IpsecChildMode::Transport => XfrmMode::Transport,
+            IpsecChildMode::Tunnel => XfrmMode::Tunnel,
         })
         .with_reqid(spec.reqid);
 

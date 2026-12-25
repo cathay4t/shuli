@@ -5,11 +5,12 @@ use std::net::{IpAddr, Ipv4Addr};
 #[cfg(feature = "xfrm-integration-tests")]
 use crate::ChildSaHandle;
 use crate::{
-    Identity,
+    IpsecIdentity,
     config::{
-        AuthConfig, ChildConfig, DpdConfig, IkeConfig, IpsecConfig,
-        LocalConfig, PeerConfig, RekeyConfig, RemoteConfig, Secret, Topology,
-        TrafficSelectorPair, XfrmConfig,
+        IpsecAuthConfig, IpsecChildConfig, IpsecConfig, IpsecDpdConfig,
+        IpsecIkeConfig, IpsecLocalConfig, IpsecPeerConfig, IpsecRekeyConfig,
+        IpsecRemoteConfig, IpsecSecret, IpsecTopology,
+        IpsecTrafficSelectorPair, XfrmConfig,
     },
     ikev2::{
         codec::{self, ExchangeType, IkeHeader, Payload},
@@ -21,8 +22,8 @@ fn psk_config(
     name: &str,
     local_port: u16,
     remote_port: Option<u16>,
-    local_identity: Identity,
-    remote_identity: Identity,
+    local_identity: IpsecIdentity,
+    remote_identity: IpsecIdentity,
 ) -> IpsecConfig {
     let local_inner = Ipv4Addr::new(10, 0, 0, 1);
     let remote_inner = Ipv4Addr::new(10, 0, 0, 2);
@@ -33,8 +34,8 @@ fn psk_config(
     };
     IpsecConfig {
         name: name.to_string(),
-        topology: Topology::PointToPoint,
-        local: LocalConfig {
+        topology: IpsecTopology::PointToPoint,
+        local: IpsecLocalConfig {
             address: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             interface: None,
             identity: local_identity,
@@ -43,25 +44,27 @@ fn psk_config(
             request_inner_address: false,
             request_dns: false,
         },
-        peers: vec![PeerConfig {
-            remote: RemoteConfig {
+        peers: vec![IpsecPeerConfig {
+            remote: IpsecRemoteConfig {
                 address: remote_port.map(|_| IpAddr::V4(Ipv4Addr::LOCALHOST)),
                 identity: remote_identity,
                 port: remote_port.unwrap_or(0),
             },
-            selectors: TrafficSelectorPair::hosts(
+            selectors: IpsecTrafficSelectorPair::hosts(
                 IpAddr::V4(local_selector),
                 IpAddr::V4(remote_selector),
             ),
-            auth: AuthConfig::Psk(Secret::from("correct horse battery staple")),
+            auth: IpsecAuthConfig::Psk(IpsecSecret::from(
+                "correct horse battery staple",
+            )),
         }],
-        ike: IkeConfig::default(),
-        child: ChildConfig::default(),
+        ike: IpsecIkeConfig::default(),
+        child: IpsecChildConfig::default(),
         xfrm: XfrmConfig::default(),
-        rekey: RekeyConfig::default(),
-        dpd: DpdConfig {
+        rekey: IpsecRekeyConfig::default(),
+        dpd: IpsecDpdConfig {
             enabled: false,
-            ..DpdConfig::default()
+            ..IpsecDpdConfig::default()
         },
     }
 }
@@ -568,9 +571,11 @@ fn modp_public_values_are_fixed_width_and_reject_invalid_peers() {
 
 #[test]
 fn ipnet_handles_default_prefix() {
-    let network =
-        crate::config::IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)), 0)
-            .unwrap();
+    let network = crate::config::IpsecIpNet::new(
+        IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)),
+        0,
+    )
+    .unwrap();
     assert_eq!(network.first(), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     assert_eq!(network.last(), IpAddr::V4(Ipv4Addr::BROADCAST));
 }
@@ -596,9 +601,9 @@ fn child_keys_follow_rfc_7296_pfs_order() {
         crate::config::IntegrityAlgorithm::HmacSha2_256_128,
         0x0102_0304,
         0x0506_0708,
-        crate::config::ChildMode::Tunnel,
-        vec![crate::config::TrafficSelector::host(local)],
-        vec![crate::config::TrafficSelector::host(remote)],
+        crate::config::IpsecChildMode::Tunnel,
+        vec![crate::config::IpsecTrafficSelector::host(local)],
+        vec![crate::config::IpsecTrafficSelector::host(remote)],
         false,
     );
     // KEYMAT = prf+(SK_d, g^ir | Ni | Nr) per RFC 7296 section 2.17.
@@ -697,49 +702,58 @@ fn certificate_eku_depends_on_peer_role() {
     verify_peer(
         &ca,
         &server,
-        &Identity::Fqdn("eap-tls.test".to_string()),
+        &IpsecIdentity::Fqdn("eap-tls.test".to_string()),
         PeerRole::Responder,
     )
     .unwrap();
-    verify_peer(&ca, &client, &Identity::Any, PeerRole::Initiator).unwrap();
+    verify_peer(&ca, &client, &IpsecIdentity::Any, PeerRole::Initiator)
+        .unwrap();
 
     assert!(
-        verify_peer(&ca, &server, &Identity::Any, PeerRole::Initiator).is_err()
+        verify_peer(&ca, &server, &IpsecIdentity::Any, PeerRole::Initiator)
+            .is_err()
     );
     assert!(
-        verify_peer(&ca, &client, &Identity::Any, PeerRole::Responder).is_err()
+        verify_peer(&ca, &client, &IpsecIdentity::Any, PeerRole::Responder)
+            .is_err()
     );
 }
 
 #[test]
 fn identity_hex_rejects_non_ascii_without_panicking() {
-    assert!("keyid:€a".parse::<Identity>().is_err());
-    assert!("keyid:+f".parse::<Identity>().is_err());
-    assert!("keyid:0f".parse::<Identity>().is_ok());
+    assert!("keyid:€a".parse::<IpsecIdentity>().is_err());
+    assert!("keyid:+f".parse::<IpsecIdentity>().is_err());
+    assert!("keyid:0f".parse::<IpsecIdentity>().is_ok());
 }
 
 #[test]
 fn identity_uses_rfc_7296_id_types() {
     use std::net::Ipv6Addr;
 
-    let ipv4 = Identity::Ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+    let ipv4 = IpsecIdentity::Ip(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
     assert_eq!(ipv4.id_type(), Some(1));
-    assert_eq!(Identity::decode(1, &ipv4.encode().unwrap()).unwrap(), ipv4);
+    assert_eq!(
+        IpsecIdentity::decode(1, &ipv4.encode().unwrap()).unwrap(),
+        ipv4
+    );
 
-    let ipv6 = Identity::Ip(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    let ipv6 = IpsecIdentity::Ip(IpAddr::V6(Ipv6Addr::LOCALHOST));
     assert_eq!(ipv6.id_type(), Some(5));
-    assert_eq!(Identity::decode(5, &ipv6.encode().unwrap()).unwrap(), ipv6);
+    assert_eq!(
+        IpsecIdentity::decode(5, &ipv6.encode().unwrap()).unwrap(),
+        ipv6
+    );
 
-    let key_id = Identity::KeyId(b"shuli".to_vec());
+    let key_id = IpsecIdentity::KeyId(b"shuli".to_vec());
     assert_eq!(key_id.id_type(), Some(11));
     assert_eq!(
-        Identity::decode(11, &key_id.encode().unwrap()).unwrap(),
+        IpsecIdentity::decode(11, &key_id.encode().unwrap()).unwrap(),
         key_id
     );
 
-    let dn = Identity::DerAsn1Dn(vec![0x30, 0x00]);
+    let dn = IpsecIdentity::DerAsn1Dn(vec![0x30, 0x00]);
     assert_eq!(dn.id_type(), Some(9));
-    assert_eq!(Identity::decode(9, &dn.encode().unwrap()).unwrap(), dn);
+    assert_eq!(IpsecIdentity::decode(9, &dn.encode().unwrap()).unwrap(), dn);
 }
 
 #[test]
@@ -879,8 +893,8 @@ fn config_rejects_non_aead_proposals_without_integrity() {
         "a",
         500,
         Some(500),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     config.ike.proposals.proposals[0].integrity = IntegrityAlgorithm::None;
     config.ike.proposals.proposals[0].encryption =
@@ -891,8 +905,8 @@ fn config_rejects_non_aead_proposals_without_integrity() {
         "a",
         500,
         Some(500),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     config.child.proposals.proposals[0].integrity = IntegrityAlgorithm::None;
     config.child.proposals.proposals[0].encryption =
@@ -902,16 +916,16 @@ fn config_rejects_non_aead_proposals_without_integrity() {
 
 #[test]
 fn traffic_selector_protocol_zero_matches_any_protocol() {
-    use crate::config::TrafficSelector;
+    use crate::config::IpsecTrafficSelector;
 
     let local = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
     let remote = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
-    let any = TrafficSelector::host(local);
-    let tcp = TrafficSelector {
+    let any = IpsecTrafficSelector::host(local);
+    let tcp = IpsecTrafficSelector {
         protocol: 6,
         start_port: 443,
         end_port: 443,
-        ..TrafficSelector::host(local)
+        ..IpsecTrafficSelector::host(local)
     };
     let intersection = any.intersection(&tcp).unwrap();
     assert_eq!(intersection.protocol, 6);
@@ -919,9 +933,9 @@ fn traffic_selector_protocol_zero_matches_any_protocol() {
     assert!(tcp.is_subset_of(&any));
     assert!(!any.is_subset_of(&tcp));
 
-    let udp = TrafficSelector {
+    let udp = IpsecTrafficSelector {
         protocol: 17,
-        ..TrafficSelector::host(remote)
+        ..IpsecTrafficSelector::host(remote)
     };
     assert!(tcp.intersection(&udp).is_none());
 }
@@ -932,8 +946,8 @@ fn config_validation_rejects_bad_selectors() {
         "a",
         500,
         Some(500),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     config.peers[0].selectors.local.clear();
     assert!(config.validate().is_err());
@@ -942,10 +956,10 @@ fn config_validation_rejects_bad_selectors() {
         "a",
         500,
         Some(500),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
-    config.peers[0].auth = AuthConfig::Psk(Secret::from(""));
+    config.peers[0].auth = IpsecAuthConfig::Psk(IpsecSecret::from(""));
     assert!(config.validate().is_err());
 }
 
@@ -969,16 +983,16 @@ async fn xfrm_install_and_remove_owned_state() {
         encryption: crate::config::EncryptionAlgorithm::AesGcm16_256,
         integrity: None,
         esn: true,
-        mode: crate::config::ChildMode::Tunnel,
-        local_selectors: vec![crate::config::TrafficSelector::net(
-            crate::config::IpNet::new(
+        mode: crate::config::IpsecChildMode::Tunnel,
+        local_selectors: vec![crate::config::IpsecTrafficSelector::net(
+            crate::config::IpsecIpNet::new(
                 IpAddr::V4(Ipv4Addr::new(10, 99, 0, 1)),
                 32,
             )
             .unwrap(),
         )],
-        remote_selectors: vec![crate::config::TrafficSelector::net(
-            crate::config::IpNet::new(
+        remote_selectors: vec![crate::config::IpsecTrafficSelector::net(
+            crate::config::IpsecIpNet::new(
                 IpAddr::V4(Ipv4Addr::new(10, 99, 0, 2)),
                 32,
             )
@@ -995,7 +1009,7 @@ async fn xfrm_install_and_remove_owned_state() {
         reqid: if_id,
         local_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         remote_address: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-        mode: crate::config::ChildMode::Tunnel,
+        mode: crate::config::IpsecChildMode::Tunnel,
         lifetime: std::time::Duration::from_secs(60),
         priority: 1000,
         replay_window: 32,
@@ -1139,26 +1153,28 @@ async fn certificate_point_to_point_self_connection() {
         "a",
         15300,
         Some(15301),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     let mut b = psk_config(
         "b",
         15301,
         None,
-        Identity::Fqdn("b.example".into()),
-        Identity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
     );
-    a.peers[0].auth = AuthConfig::Certificate(crate::CertificateConfig::new(
-        vec![ca.clone()],
-        vec![material[0].0.clone()],
-        material[0].1.clone(),
-    ));
-    b.peers[0].auth = AuthConfig::Certificate(crate::CertificateConfig::new(
-        vec![ca],
-        vec![material[1].0.clone()],
-        material[1].1.clone(),
-    ));
+    a.peers[0].auth =
+        IpsecAuthConfig::Certificate(crate::IpsecCertificateConfig::new(
+            vec![ca.clone()],
+            vec![material[0].0.clone()],
+            material[0].1.clone(),
+        ));
+    b.peers[0].auth =
+        IpsecAuthConfig::Certificate(crate::IpsecCertificateConfig::new(
+            vec![ca],
+            vec![material[1].0.clone()],
+            material[1].1.clone(),
+        ));
     let mut client_a = crate::IpsecClient::init(vec![a]).await.unwrap();
     let mut client_b = crate::IpsecClient::init(vec![b]).await.unwrap();
     let mut ready = false;
@@ -1197,15 +1213,15 @@ async fn nat_t_does_not_false_positive_on_loopback() {
         "a",
         15500,
         Some(15501),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     let mut b = psk_config(
         "b",
         15501,
         None,
-        Identity::Fqdn("b.example".into()),
-        Identity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
     );
     a.local.address = Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
     a.local.nat_t = true;
@@ -1244,15 +1260,15 @@ async fn peer_delete_removes_child_sa() {
         "a",
         15400,
         Some(15401),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     let b = psk_config(
         "b",
         15401,
         None,
-        Identity::Fqdn("b.example".into()),
-        Identity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
     );
     let mut client_a = crate::IpsecClient::init(vec![a]).await.unwrap();
     let mut client_b = crate::IpsecClient::init(vec![b]).await.unwrap();
@@ -1306,15 +1322,15 @@ async fn child_sa_rekey_self_connection() {
         "a",
         15200,
         Some(15201),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     let mut b = psk_config(
         "b",
         15201,
         None,
-        Identity::Fqdn("b.example".into()),
-        Identity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
     );
     for config in [&mut a, &mut b] {
         config.child.lifetime = std::time::Duration::from_secs(2);
@@ -1355,15 +1371,15 @@ async fn psk_point_to_point_self_connection() {
         "a",
         15100,
         Some(15101),
-        Identity::Fqdn("a.example".into()),
-        Identity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
     );
     let b = psk_config(
         "b",
         15101,
         None,
-        Identity::Fqdn("b.example".into()),
-        Identity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
     );
     let _ = env_logger::builder().is_test(true).try_init();
     let mut client_a = crate::IpsecClient::init(vec![a]).await.unwrap();
@@ -1486,38 +1502,38 @@ fn codec_rejects_truncated_notify_boundaries() {
 
 #[test]
 fn traffic_selector_intersection_is_symmetric_and_bounded() {
-    use crate::config::TrafficSelector;
+    use crate::config::IpsecTrafficSelector;
 
     let base = Ipv4Addr::new(10, 20, 0, 0);
     let selectors = [
-        TrafficSelector::net(
-            crate::config::IpNet::new(IpAddr::V4(base), 16).unwrap(),
+        IpsecTrafficSelector::net(
+            crate::config::IpsecIpNet::new(IpAddr::V4(base), 16).unwrap(),
         ),
-        TrafficSelector::net(
-            crate::config::IpNet::new(
+        IpsecTrafficSelector::net(
+            crate::config::IpsecIpNet::new(
                 IpAddr::V4(Ipv4Addr::new(10, 20, 5, 0)),
                 24,
             )
             .unwrap(),
         ),
-        TrafficSelector {
+        IpsecTrafficSelector {
             protocol: 6,
             start_port: 443,
             end_port: 443,
-            ..TrafficSelector::net(
-                crate::config::IpNet::new(
+            ..IpsecTrafficSelector::net(
+                crate::config::IpsecIpNet::new(
                     IpAddr::V4(Ipv4Addr::new(10, 20, 5, 0)),
                     24,
                 )
                 .unwrap(),
             )
         },
-        TrafficSelector {
+        IpsecTrafficSelector {
             protocol: 17,
             start_port: 1000,
             end_port: 2000,
-            ..TrafficSelector::net(
-                crate::config::IpNet::new(
+            ..IpsecTrafficSelector::net(
+                crate::config::IpsecIpNet::new(
                     IpAddr::V4(Ipv4Addr::new(10, 20, 0, 0)),
                     12,
                 )
@@ -1547,14 +1563,14 @@ fn generated_u64(state: &mut u64) -> u64 {
 fn generated_traffic_selectors_preserve_intersection_invariants() {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use crate::config::{IpNet, TrafficSelector};
+    use crate::config::{IpsecIpNet, IpsecTrafficSelector};
 
-    fn selector(state: &mut u64) -> TrafficSelector {
+    fn selector(state: &mut u64) -> IpsecTrafficSelector {
         if generated_u64(state) & 1 == 0 {
             let address = Ipv4Addr::from(generated_u64(state) as u32);
             let prefix = (generated_u64(state) % 33) as u8;
-            let network = IpNet::new(IpAddr::V4(address), prefix).unwrap();
-            let mut selector = TrafficSelector::net(network);
+            let network = IpsecIpNet::new(IpAddr::V4(address), prefix).unwrap();
+            let mut selector = IpsecTrafficSelector::net(network);
             selector.protocol = (generated_u64(state) % 3) as u8 * 17;
             let start = (generated_u64(state) % 65_536) as u16;
             let end =
@@ -1568,8 +1584,8 @@ fn generated_traffic_selectors_preserve_intersection_invariants() {
             high <<= 64;
             let address = Ipv6Addr::from(high | u128::from(address));
             let prefix = (generated_u64(state) % 129) as u8;
-            let network = IpNet::new(IpAddr::V6(address), prefix).unwrap();
-            TrafficSelector::net(network)
+            let network = IpsecIpNet::new(IpAddr::V6(address), prefix).unwrap();
+            IpsecTrafficSelector::net(network)
         }
     }
 
@@ -1593,7 +1609,7 @@ fn generated_traffic_selectors_preserve_intersection_invariants() {
 fn generated_prefixes_are_closed_between_first_and_last_address() {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use crate::config::IpNet;
+    use crate::config::IpsecIpNet;
 
     let mut state = 0x0ddc_0ffe_e15e_beef;
     for _ in 0..512 {
@@ -1603,7 +1619,7 @@ fn generated_prefixes_are_closed_between_first_and_last_address() {
             let prefix = (generated_u64(&mut state) % 33) as u8;
             let address = Ipv4Addr::from(generated_u64(&mut state) as u32);
             (
-                IpNet::new(IpAddr::V4(network_address), prefix).unwrap(),
+                IpsecIpNet::new(IpAddr::V4(network_address), prefix).unwrap(),
                 IpAddr::V4(address),
             )
         } else {
@@ -1614,7 +1630,7 @@ fn generated_prefixes_are_closed_between_first_and_last_address() {
             let high = (generated_u64(&mut state) as u128) << 64;
             let low = generated_u64(&mut state) as u128;
             (
-                IpNet::new(IpAddr::V6(network_address), prefix).unwrap(),
+                IpsecIpNet::new(IpAddr::V6(network_address), prefix).unwrap(),
                 IpAddr::V6(Ipv6Addr::from(high | low)),
             )
         };

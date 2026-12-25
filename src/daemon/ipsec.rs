@@ -17,8 +17,8 @@ use std::{
 
 use shuli_core::{ErrorKind, WifiError};
 use shuli_ipsec::{
-    ChildMode, ChildSaHandle, InstallSpec, InstalledChildSa, IpsecClient,
-    IpsecConfig, IpsecEvent, IpsecLease, TrafficSelector, XfrmInterface,
+    ChildSaHandle, InstallSpec, InstalledChildSa, IpsecChildMode, IpsecClient,
+    IpsecConfig, IpsecEvent, IpsecLease, IpsecTrafficSelector, XfrmInterface,
     XfrmInterfaceSpec, XfrmManager,
 };
 use tokio::sync::watch;
@@ -147,7 +147,7 @@ async fn apply_child(
     lease: &IpsecLease,
 ) -> Result<Applied, WifiError> {
     let mode = config.child.mode;
-    let interface = if mode == ChildMode::Tunnel {
+    let interface = if mode == IpsecChildMode::Tunnel {
         let spec = XfrmInterfaceSpec {
             name: config.xfrm.interface.clone(),
             if_id: Some(lease.if_id),
@@ -186,7 +186,7 @@ async fn apply_child(
         replay_window: config.child.replay_window,
         mark: config.xfrm.mark,
         mark_mask: config.xfrm.mark_mask,
-        forward: config.topology == shuli_ipsec::Topology::SiteToSite,
+        forward: config.topology == shuli_ipsec::IpsecTopology::SiteToSite,
         nat_t: lease.nat_t,
     };
     let installed = manager
@@ -306,9 +306,9 @@ fn routes_to_remove(
 
 async fn add_route(
     if_index: u32,
-    selector: &TrafficSelector,
+    selector: &IpsecTrafficSelector,
 ) -> Result<Option<(IpAddr, u8, u32)>, WifiError> {
-    let network = shuli_ipsec::IpNet::from(*selector);
+    let network = shuli_ipsec::IpsecIpNet::from(*selector);
     if network.prefix_len() == 0 {
         // Do not hijack the system default route; multi-selector
         // deployments must configure explicit remote prefixes.

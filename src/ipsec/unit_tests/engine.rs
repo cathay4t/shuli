@@ -14,11 +14,13 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use super::{Phase, Runner, narrow};
 use crate::{
-    Identity, IpsecEvent, IpsecState,
+    IpsecEvent, IpsecIdentity, IpsecState,
     config::{
-        AuthConfig, ChildConfig, DhGroup, DpdConfig, IkeConfig, IpNet,
-        IpsecConfig, LocalConfig, PeerConfig, RekeyConfig, RemoteConfig,
-        Secret, Topology, TrafficSelector, TrafficSelectorPair, XfrmConfig,
+        DhGroup, IpsecAuthConfig, IpsecChildConfig, IpsecConfig,
+        IpsecDpdConfig, IpsecIkeConfig, IpsecIpNet, IpsecLocalConfig,
+        IpsecPeerConfig, IpsecRekeyConfig, IpsecRemoteConfig, IpsecSecret,
+        IpsecTopology, IpsecTrafficSelector, IpsecTrafficSelectorPair,
+        XfrmConfig,
     },
     error::IpsecError,
     ikev2::{
@@ -257,8 +259,8 @@ fn psk_config(
     name: &str,
     local: SocketAddr,
     remote: Option<SocketAddr>,
-    local_identity: Identity,
-    remote_identity: Identity,
+    local_identity: IpsecIdentity,
+    remote_identity: IpsecIdentity,
 ) -> IpsecConfig {
     let local_inner = if name.ends_with('b') {
         Ipv4Addr::new(10, 0, 0, 2)
@@ -272,8 +274,8 @@ fn psk_config(
     };
     IpsecConfig {
         name: name.to_string(),
-        topology: Topology::PointToPoint,
-        local: LocalConfig {
+        topology: IpsecTopology::PointToPoint,
+        local: IpsecLocalConfig {
             address: Some(local.ip()),
             interface: None,
             identity: local_identity,
@@ -282,25 +284,27 @@ fn psk_config(
             request_inner_address: false,
             request_dns: false,
         },
-        peers: vec![PeerConfig {
-            remote: RemoteConfig {
+        peers: vec![IpsecPeerConfig {
+            remote: IpsecRemoteConfig {
                 address: remote.map(|address| address.ip()),
                 identity: remote_identity,
                 port: remote.map(|address| address.port()).unwrap_or(0),
             },
-            selectors: TrafficSelectorPair::hosts(
+            selectors: IpsecTrafficSelectorPair::hosts(
                 IpAddr::V4(local_inner),
                 IpAddr::V4(remote_inner),
             ),
-            auth: AuthConfig::Psk(Secret::from("correct horse battery staple")),
+            auth: IpsecAuthConfig::Psk(IpsecSecret::from(
+                "correct horse battery staple",
+            )),
         }],
-        ike: IkeConfig::default(),
-        child: ChildConfig::default(),
+        ike: IpsecIkeConfig::default(),
+        child: IpsecChildConfig::default(),
         xfrm: XfrmConfig::default(),
-        rekey: RekeyConfig::default(),
-        dpd: DpdConfig {
+        rekey: IpsecRekeyConfig::default(),
+        dpd: IpsecDpdConfig {
             enabled: false,
-            ..DpdConfig::default()
+            ..IpsecDpdConfig::default()
         },
     }
 }
@@ -311,8 +315,8 @@ fn initiator() -> Harness {
             "a",
             A_ADDR,
             Some(B_ADDR),
-            Identity::Fqdn("a.example".into()),
-            Identity::Fqdn("b.example".into()),
+            IpsecIdentity::Fqdn("a.example".into()),
+            IpsecIdentity::Fqdn("b.example".into()),
         ),
         A_ADDR,
         B_ADDR,
@@ -325,8 +329,8 @@ fn responder() -> Harness {
             "b",
             B_ADDR,
             None,
-            Identity::Fqdn("b.example".into()),
-            Identity::Fqdn("a.example".into()),
+            IpsecIdentity::Fqdn("b.example".into()),
+            IpsecIdentity::Fqdn("a.example".into()),
         ),
         B_ADDR,
         SocketAddr::from(([0, 0, 0, 0], 0)),
@@ -448,7 +452,7 @@ async fn retransmit_timeout_fails_an_established_sa() {
     establish(&mut a, &mut b).await;
     let _ = a.child_ready_count();
 
-    a.runner.config.dpd = DpdConfig {
+    a.runner.config.dpd = IpsecDpdConfig {
         interval: Duration::from_millis(10),
         timeout: Duration::from_millis(10),
         retries: 1,
@@ -849,7 +853,8 @@ async fn transport_mode_is_negotiated_and_rekeyed() {
     let mut a = initiator();
     let mut b = responder();
     for harness in [&mut a, &mut b] {
-        harness.runner.config.child.mode = crate::config::ChildMode::Transport;
+        harness.runner.config.child.mode =
+            crate::config::IpsecChildMode::Transport;
     }
     a.runner.send_sa_init().await.unwrap();
     let message = a.take_one();
@@ -900,24 +905,26 @@ fn two_peer_responder() -> Harness {
         "b",
         B_ADDR,
         None,
-        Identity::Fqdn("b.example".into()),
-        Identity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+        IpsecIdentity::Fqdn("a.example".into()),
     );
     config.peers[0].remote.address = Some(A_ADDR.ip());
     config.peers[0].remote.port = A_ADDR.port();
     let c_addr =
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)), 15102);
-    config.peers.push(PeerConfig {
-        remote: RemoteConfig {
+    config.peers.push(IpsecPeerConfig {
+        remote: IpsecRemoteConfig {
             address: Some(c_addr.ip()),
-            identity: Identity::Fqdn("c.example".into()),
+            identity: IpsecIdentity::Fqdn("c.example".into()),
             port: c_addr.port(),
         },
-        selectors: TrafficSelectorPair::hosts(
+        selectors: IpsecTrafficSelectorPair::hosts(
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
         ),
-        auth: AuthConfig::Psk(Secret::from("correct horse battery staple")),
+        auth: IpsecAuthConfig::Psk(IpsecSecret::from(
+            "correct horse battery staple",
+        )),
     });
     Harness::new(config, B_ADDR, SocketAddr::from(([0, 0, 0, 0], 0)))
 }
@@ -931,8 +938,8 @@ async fn responder_selects_the_configured_peer_by_source_address() {
             "c",
             c_addr,
             Some(B_ADDR),
-            Identity::Fqdn("c.example".into()),
-            Identity::Fqdn("b.example".into()),
+            IpsecIdentity::Fqdn("c.example".into()),
+            IpsecIdentity::Fqdn("b.example".into()),
         ),
         c_addr,
         B_ADDR,
@@ -974,8 +981,8 @@ async fn responder_rejects_an_unconfigured_source() {
 #[test]
 fn traffic_selector_narrowing_deduplicates_overlaps() {
     let net = |address: &str, prefix: u8| {
-        TrafficSelector::net(
-            IpNet::new(address.parse().unwrap(), prefix).unwrap(),
+        IpsecTrafficSelector::net(
+            IpsecIpNet::new(address.parse().unwrap(), prefix).unwrap(),
         )
     };
     let configured = vec![net("10.0.0.0", 8)];

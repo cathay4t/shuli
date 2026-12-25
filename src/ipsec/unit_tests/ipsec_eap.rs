@@ -9,7 +9,7 @@ use shuli_core::{
 };
 
 use super::EapSession;
-use crate::{IpsecErrorKind, config::EapTlsConfig};
+use crate::{IpsecErrorKind, config::IpsecEapTlsConfig};
 
 const CA_PEM: &str = include_str!("../../../tests/testdata/certs/ca.pem");
 const SERVER_PEM: &str =
@@ -24,8 +24,8 @@ fn cert_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn client_config() -> EapTlsConfig {
-    EapTlsConfig {
+fn client_config() -> IpsecEapTlsConfig {
+    IpsecEapTlsConfig {
         identity: "shuli-test".to_string(),
         ca_cert: Some(cert_path("ca.pem")),
         client_cert: Some(cert_path("client.pem")),
@@ -100,7 +100,7 @@ fn malformed_eap_packet_is_reported_as_eap_error() {
 
 #[test]
 fn invalid_eap_tls_config_is_rejected_before_reading_files() {
-    let error = match EapSession::new(&EapTlsConfig::default()) {
+    let error = match EapSession::new(&IpsecEapTlsConfig::default()) {
         Ok(_) => panic!("invalid EAP-TLS config was accepted"),
         Err(error) => error,
     };

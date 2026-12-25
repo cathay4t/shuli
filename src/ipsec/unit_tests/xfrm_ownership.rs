@@ -11,7 +11,9 @@ use std::{
 
 use crate::{
     ChildSaHandle, InstallSpec, XfrmInterface, XfrmManager,
-    config::{ChildMode, EncryptionAlgorithm, IpNet, TrafficSelector},
+    config::{
+        EncryptionAlgorithm, IpsecChildMode, IpsecIpNet, IpsecTrafficSelector,
+    },
 };
 
 fn ip(args: &[&str]) -> (bool, String) {
@@ -48,8 +50,8 @@ async fn manager_with_interface(offset: u32) -> (XfrmManager, XfrmInterface) {
     (manager, interface)
 }
 
-fn selector(address: Ipv4Addr) -> TrafficSelector {
-    TrafficSelector::net(IpNet::new(IpAddr::V4(address), 32).unwrap())
+fn selector(address: Ipv4Addr) -> IpsecTrafficSelector {
+    IpsecTrafficSelector::net(IpsecIpNet::new(IpAddr::V4(address), 32).unwrap())
 }
 
 fn child(
@@ -65,7 +67,7 @@ fn child(
         encryption: EncryptionAlgorithm::AesGcm16_256,
         integrity: None,
         esn: true,
-        mode: ChildMode::Tunnel,
+        mode: IpsecChildMode::Tunnel,
         local_selectors: vec![selector(local)],
         remote_selectors: vec![selector(remote)],
         outbound_key: zeroize::Zeroizing::new(key.clone()),
@@ -82,7 +84,7 @@ fn install_spec(interface: &XfrmInterface) -> InstallSpec {
         reqid: interface.if_id,
         local_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         remote_address: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-        mode: ChildMode::Tunnel,
+        mode: IpsecChildMode::Tunnel,
         lifetime: Duration::from_secs(60),
         priority: 1000,
         replay_window: 64,
