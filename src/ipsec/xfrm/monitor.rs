@@ -3,17 +3,15 @@
 use std::net::IpAddr;
 
 use futures_util::StreamExt;
-use netlink_packet_core::NetlinkPayload;
-use netlink_packet_xfrm::{XfrmAddress, XfrmAddressFamily, XfrmMessage};
-use netlink_sys::{AsyncSocket, TokioSocket};
+use xfrmnetlink::{
+    packet_core::NetlinkPayload,
+    packet_xfrm::{
+        XfrmAddress, XfrmAddressFamily, XfrmMessage, XfrmMulticastGroup,
+    },
+    proto::NetlinkUnsolicitedStream,
+};
 
 use crate::error::{IpsecError, IpsecErrorKind};
-
-const XFRMNLGRP_ACQUIRE: u32 = 1;
-const XFRMNLGRP_EXPIRE: u32 = 2;
-const XFRMNLGRP_SA: u32 = 3;
-const XFRMNLGRP_POLICY: u32 = 4;
-const XFRMNLGRP_REPORT: u32 = 6;
 
 /// Asynchronous XFRM kernel event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,37 +37,26 @@ pub enum XfrmEvent {
 }
 
 pub(crate) struct XfrmMonitor {
-    messages: netlink_proto::NetlinkUnsolicitedStream<XfrmMessage>,
-    _task:
-        tokio::task::JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
+    messages: NetlinkUnsolicitedStream<XfrmMessage>,
+    _task: tokio::task::JoinHandle<()>,
 }
 
 impl XfrmMonitor {
     pub(crate) fn new() -> Result<Self, IpsecError> {
-        let socket = TokioSocket::new(libc::NETLINK_XFRM).map_err(|e| {
-            IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
-        })?;
-        socket.socket_ref().bind_auto().map_err(|e| {
-            IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
-        })?;
-        for group in [
-            XFRMNLGRP_ACQUIRE,
-            XFRMNLGRP_EXPIRE,
-            XFRMNLGRP_SA,
-            XFRMNLGRP_POLICY,
-            XFRMNLGRP_REPORT,
-        ] {
-            socket.socket_ref().add_membership(group).map_err(|e| {
+        let groups = [
+            XfrmMulticastGroup::Acquire,
+            XfrmMulticastGroup::Expire,
+            XfrmMulticastGroup::Sa,
+            XfrmMulticastGroup::Policy,
+            XfrmMulticastGroup::Report,
+        ];
+        let (connection, _handle, messages) =
+            xfrmnetlink::new_multicast_connection(&groups).map_err(|e| {
                 IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
             })?;
-        }
-        let (connection, _handle, messages) =
-            netlink_proto::from_socket_with_codec::<
-                XfrmMessage,
-                _,
-                netlink_proto::NetlinkCodec,
-            >(socket);
-        let task = tokio::spawn(connection);
+        let task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
         Ok(Self {
             messages,
             _task: task,
@@ -145,12 +132,15 @@ fn selector_address(
 mod tests {
     use std::net::Ipv4Addr;
 
-    use netlink_packet_core::DefaultMessage;
-    use netlink_packet_xfrm::{
-        XfrmAcquireMessage, XfrmExpireMessage, XfrmId, XfrmPolicyExpireMessage,
-        XfrmReportMessage, XfrmSelector, XfrmStateProtocol, XfrmUserAcquire,
-        XfrmUserExpire, XfrmUserPolicyExpire, XfrmUserPolicyInfo,
-        XfrmUserReport, XfrmUserSaInfo,
+    use xfrmnetlink::{
+        packet_core::DefaultMessage,
+        packet_xfrm::{
+            XfrmAcquireMessage, XfrmExpireMessage, XfrmId,
+            XfrmPolicyExpireMessage, XfrmReportMessage, XfrmSelector,
+            XfrmStateProtocol, XfrmUserAcquire, XfrmUserExpire,
+            XfrmUserPolicyExpire, XfrmUserPolicyInfo, XfrmUserReport,
+            XfrmUserSaInfo,
+        },
     };
 
     use super::*;

@@ -208,3 +208,22 @@ async fn cleanup_does_not_delete_an_adopted_interface() {
     assert_eq!(interface.name, name);
     ip_ok(&["link", "del", &name]);
 }
+
+#[tokio::test]
+async fn non_esn_state_with_default_replay_window_installs() {
+    let (mut manager, interface) = manager_with_interface(4).await;
+    let local = Ipv4Addr::new(10, 250, 50, 1);
+    let remote = Ipv4Addr::new(10, 250, 60, 1);
+    let mut spec = install_spec(&interface);
+    spec.replay_window = 512;
+    let mut child = child(0xaaaa_0004, 0xbbbb_0004, local, remote);
+    child.esn = false;
+
+    let installed = manager.install(&child, &spec).await.unwrap();
+    let (_, states) = ip(&["xfrm", "state", "list"]);
+    assert!(states.contains("0xaaaa0004"));
+
+    manager.remove(&installed).await.unwrap();
+    manager.remove_interface(&interface).await.unwrap();
+    manager.cleanup_owned().await.unwrap();
+}

@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{future::Future, net::IpAddr, pin::Pin};
-
-use netlink_packet_core::{
-    NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST,
-    NetlinkMessage,
-};
-use netlink_packet_xfrm::{
-    XfrmAttribute, XfrmMark, XfrmMessage, XfrmMode, XfrmPolicyAction,
-    XfrmPolicyDelGetMessage, XfrmPolicyDirection, XfrmPolicyModifyMessage,
-    XfrmSelector, XfrmStateProtocol, XfrmUserPolicyId, XfrmUserPolicyInfo,
-    XfrmUserTemplate,
+use xfrmnetlink::{
+    Handle, PolicyModifyRequest,
+    packet_xfrm::{
+        XfrmMode, XfrmPolicyAction, XfrmPolicyDirection, XfrmStateProtocol,
+        XfrmUserTemplate,
+    },
 };
 
 use crate::{
     client::IpsecChildSaHandle,
     config::{IpsecChildMode, IpsecTrafficSelector},
     error::IpsecError,
-    xfrm::{PolicyRecord, XfrmInstallSpec},
+    xfrm::{PolicyRecord, Selector, XfrmInstallSpec, netlink_error},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,10 +30,6 @@ impl Direction {
             Self::Forward => XfrmPolicyDirection::Forward,
         }
     }
-
-    fn value(self) -> u8 {
-        u8::from(self.xfrm())
-    }
 }
 
 pub(crate) fn build(
@@ -53,28 +44,6 @@ pub(crate) fn build(
             "policy selector addresses use different families",
         ));
     }
-    let mut selector = XfrmSelector::default()
-        .with_source_prefix(
-            source.start,
-            common_prefix_len(&source.start, &source.end),
-        )
-        .with_destination_prefix(
-            destination.start,
-            common_prefix_len(&destination.start, &destination.end),
-        );
-    selector.protocol = source.protocol.into();
-    selector.sport = source.start_port;
-    selector.dport = destination.start_port;
-    selector.sport_mask = if source.start_port == source.end_port {
-        u16::MAX
-    } else {
-        0
-    };
-    selector.dport_mask = if destination.start_port == destination.end_port {
-        u16::MAX
-    } else {
-        0
-    };
 
     // The SA carries this if_id whenever it is non-zero (see
     // state::build); the policy must match it or the kernel never binds
@@ -82,120 +51,139 @@ pub(crate) fn build(
     // mode too, where there is no XFRM interface.
     let if_id = spec.if_id;
 
-    let info = XfrmUserPolicyInfo::new(selector)
-        .with_direction(direction.xfrm())
-        .with_action(XfrmPolicyAction::Allow)
-        .with_priority(spec.priority);
-
-    let (template_src, template_dst) = match direction {
+    let (template_source, template_destination) = match direction {
         Direction::Out => (spec.local_address, spec.remote_address),
         Direction::In | Direction::Forward => {
             (spec.remote_address, spec.local_address)
         }
     };
-    let template = XfrmUserTemplate::default()
-        .with_source(template_src)
-        .with_destination(template_dst)
-        .with_protocol(XfrmStateProtocol::Esp)
-        .with_mode(match spec.mode {
-            IpsecChildMode::Transport => XfrmMode::Transport,
-            IpsecChildMode::Tunnel => XfrmMode::Tunnel,
-        })
-        .with_reqid(spec.reqid);
 
-    let mut attributes = vec![XfrmAttribute::Template(vec![template])];
-    if if_id != 0 {
-        attributes.push(XfrmAttribute::IfId(if_id));
-    }
-    if let Some(mark) = spec.mark {
-        attributes
-            .push(XfrmAttribute::Mark(XfrmMark::new(mark, spec.mark_mask)));
-    }
-
-    let mut message = XfrmPolicyModifyMessage::new(info);
-    message.attributes = attributes;
     Ok(PolicyRecord {
         id: 0,
-        direction: direction.value(),
-        selector,
+        direction,
+        selector: Selector::from_traffic_selectors(source, destination),
         if_id,
         mark: spec.mark,
         mark_mask: spec.mark_mask,
-        message,
-    })
-}
-pub(crate) fn add<'a>(
-    handle: &'a netlink_proto::ConnectionHandle<XfrmMessage>,
-    record: &'a PolicyRecord,
-) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
-    Box::pin(async move {
-        let mut request = NetlinkMessage::from(XfrmMessage::NewPolicy(
-            record.message.clone(),
-        ));
-        request.header.flags =
-            NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
-        super::request(handle, request).await.map(|_| ())
-    })
-}
-/// Replace a policy previously owned by this manager.
-pub(crate) fn update<'a>(
-    handle: &'a netlink_proto::ConnectionHandle<XfrmMessage>,
-    record: &'a PolicyRecord,
-) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
-    Box::pin(async move {
-        let mut request = NetlinkMessage::from(XfrmMessage::UpdatePolicy(
-            record.message.clone(),
-        ));
-        request.header.flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE;
-        super::request(handle, request).await.map(|_| ())
+        priority: spec.priority,
+        template_source,
+        template_destination,
+        mode: spec.mode,
+        reqid: spec.reqid,
     })
 }
 
-pub(crate) fn delete<'a>(
-    handle: &'a netlink_proto::ConnectionHandle<XfrmMessage>,
-    record: &'a PolicyRecord,
-) -> Pin<Box<dyn Future<Output = Result<(), IpsecError>> + Send + 'a>> {
-    Box::pin(async move {
-        let id = XfrmUserPolicyId::new(
-            record.selector,
-            0,
-            XfrmPolicyDirection::from(record.direction),
-        );
-        let mut attributes = Vec::new();
-        if record.if_id != 0 {
-            attributes.push(XfrmAttribute::IfId(record.if_id));
-        }
-        if let Some(mark) = record.mark {
-            attributes.push(XfrmAttribute::Mark(XfrmMark::new(
-                mark,
-                record.mark_mask,
-            )));
-        }
-        let mut message = XfrmPolicyDelGetMessage::new(id);
-        message.attributes = attributes;
-        let mut request = NetlinkMessage::from(XfrmMessage::DelPolicy(message));
-        request.header.flags = NLM_F_REQUEST | NLM_F_ACK;
-        super::request(handle, request).await.map(|_| ())
-    })
-}
-fn common_prefix_len(start: &IpAddr, end: &IpAddr) -> u8 {
-    match (start, end) {
-        (IpAddr::V4(start), IpAddr::V4(end)) => {
-            if start == end {
-                32
-            } else {
-                (u32::from(*start) ^ u32::from(*end)).leading_zeros() as u8
-            }
-        }
-        (IpAddr::V6(start), IpAddr::V6(end)) => {
-            if start == end {
-                128
-            } else {
-                (u128::from(*start) ^ u128::from(*end)).leading_zeros() as u8
-            }
-        }
-        _ => 0,
+#[allow(clippy::result_large_err)]
+fn modify_request(
+    handle: &Handle,
+    record: &PolicyRecord,
+    update: bool,
+) -> Result<PolicyModifyRequest, xfrmnetlink::Error> {
+    let selector = &record.selector;
+    let policy = handle.policy();
+    let mut request = if update {
+        policy.update(
+            selector.source,
+            selector.source_prefix_len,
+            selector.destination,
+            selector.destination_prefix_len,
+        )?
+    } else {
+        policy.add(
+            selector.source,
+            selector.source_prefix_len,
+            selector.destination,
+            selector.destination_prefix_len,
+        )?
+    };
+
+    let template = XfrmUserTemplate::default()
+        .with_source(record.template_source)
+        .with_destination(record.template_destination)
+        .with_protocol(XfrmStateProtocol::Esp)
+        .with_mode(match record.mode {
+            IpsecChildMode::Transport => XfrmMode::Transport,
+            IpsecChildMode::Tunnel => XfrmMode::Tunnel,
+        })
+        .with_reqid(record.reqid);
+
+    request = request
+        .direction(record.direction.xfrm())
+        .action(XfrmPolicyAction::Allow)
+        .priority(record.priority)
+        .selector_protocol(selector.protocol)
+        .selector_protocol_src_port_mask(
+            selector.source_port,
+            selector.source_port_mask,
+        )
+        .selector_protocol_dst_port_mask(
+            selector.destination_port,
+            selector.destination_port_mask,
+        )
+        .add_template(template);
+    if record.if_id != 0 {
+        request = request.ifid(record.if_id);
     }
+    if let Some(mark) = record.mark {
+        request = request.mark(mark, record.mark_mask);
+    }
+    Ok(request)
+}
+
+pub(crate) async fn add(
+    handle: &Handle,
+    record: &PolicyRecord,
+) -> Result<(), IpsecError> {
+    modify_request(handle, record, false)
+        .map_err(netlink_error)?
+        .execute()
+        .await
+        .map_err(netlink_error)
+}
+
+/// Replace a policy previously owned by this manager.
+pub(crate) async fn update(
+    handle: &Handle,
+    record: &PolicyRecord,
+) -> Result<(), IpsecError> {
+    modify_request(handle, record, true)
+        .map_err(netlink_error)?
+        .execute()
+        .await
+        .map_err(netlink_error)
+}
+
+pub(crate) async fn delete(
+    handle: &Handle,
+    record: &PolicyRecord,
+) -> Result<(), IpsecError> {
+    let selector = &record.selector;
+    let mut request = handle
+        .policy()
+        .delete(
+            selector.source,
+            selector.source_prefix_len,
+            selector.destination,
+            selector.destination_prefix_len,
+        )
+        .map_err(netlink_error)?
+        .direction(record.direction.xfrm())
+        .selector_protocol(selector.protocol)
+        .selector_protocol_src_port_mask(
+            selector.source_port,
+            selector.source_port_mask,
+        )
+        .selector_protocol_dst_port_mask(
+            selector.destination_port,
+            selector.destination_port_mask,
+        );
+    if record.if_id != 0 {
+        request = request.ifid(record.if_id);
+    }
+    if let Some(mark) = record.mark {
+        request = request.mark(mark, record.mark_mask);
+    }
+    request.execute().await.map_err(netlink_error)
 }
 
 #[cfg(test)]

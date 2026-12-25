@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 use super::*;
 use crate::config::{EncryptionAlgorithm, IpsecIpNet};
@@ -50,14 +53,6 @@ fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
             build(Direction::Out, local, remote, &spec(mode, 42), &child())
                 .unwrap();
         assert_eq!(record.if_id, 42, "{mode:?}");
-        assert!(
-            record
-                .message
-                .attributes
-                .iter()
-                .any(|attr| matches!(attr, XfrmAttribute::IfId(42))),
-            "{mode:?}"
-        );
     }
 
     // A zero if_id stays absent, matching the state builder.
@@ -70,13 +65,6 @@ fn policy_if_id_matches_the_state_without_an_xfrm_interface() {
     )
     .unwrap();
     assert_eq!(record.if_id, 0);
-    assert!(
-        !record
-            .message
-            .attributes
-            .iter()
-            .any(|attr| matches!(attr, XfrmAttribute::IfId(_)))
-    );
 }
 
 #[test]
@@ -95,8 +83,8 @@ fn prefix_selectors_use_the_common_prefix() {
         &child(),
     )
     .unwrap();
-    assert_eq!(record.selector.prefixlen_s, 8);
-    assert_eq!(record.selector.prefixlen_d, 16);
+    assert_eq!(record.selector.source_prefix_len, 8);
+    assert_eq!(record.selector.destination_prefix_len, 16);
 }
 
 #[test]
@@ -114,11 +102,6 @@ fn policy_mark_is_part_of_the_ownership_key() {
     assert!(first.same_policy(&second));
     assert_eq!(first.mark, Some(0x42));
     assert_eq!(first.mark_mask, 0xff);
-    assert!(first.message.attributes.iter().any(|attr| matches!(
-        attr,
-        XfrmAttribute::Mark(mark)
-            if mark.value == 0x42 && mark.mask == 0xff
-    )));
 
     second.mark = Some(0x43);
     assert!(!first.same_policy(&second));

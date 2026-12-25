@@ -12,20 +12,15 @@ mod policy;
 mod state;
 
 use std::{
-    collections::HashMap, future::Future, net::IpAddr, pin::Pin, time::Duration,
+    collections::HashMap,
+    future::Future,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    pin::Pin,
+    time::Duration,
 };
 
-use futures_util::StreamExt;
-use netlink_packet_core::{
-    NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST,
-    NetlinkMessage, NetlinkPayload,
-};
-use netlink_packet_xfrm::{
-    XfrmAddressFamily, XfrmMessage, XfrmPolicyModifyMessage, XfrmSelector,
-    XfrmStateModifyMessage, XfrmStateProtocol,
-};
-use netlink_proto::{ConnectionHandle, sys::SocketAddr};
 use tokio::task::JoinHandle;
+use xfrmnetlink::Handle;
 
 pub use self::{interface::XfrmInterface, monitor::XfrmEvent};
 use crate::{
@@ -79,12 +74,6 @@ pub struct XfrmInstallSpec {
     pub nat_t: bool,
 }
 
-impl XfrmInstallSpec {
-    fn direction_family(&self) -> XfrmAddressFamily {
-        XfrmAddressFamily::from(self.local_address)
-    }
-}
-
 /// A Child SA installed by this manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XfrmInstalledChildSa {
@@ -99,25 +88,111 @@ pub struct XfrmInstalledChildSa {
     forward_policies: Vec<PolicyRecord>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Selector {
+    pub(crate) source: IpAddr,
+    pub(crate) source_prefix_len: u8,
+    pub(crate) destination: IpAddr,
+    pub(crate) destination_prefix_len: u8,
+    pub(crate) protocol: u8,
+    pub(crate) source_port: u16,
+    pub(crate) source_port_mask: u16,
+    pub(crate) destination_port: u16,
+    pub(crate) destination_port_mask: u16,
+}
+
+impl Selector {
+    pub(crate) fn from_traffic_selectors(
+        source: IpsecTrafficSelector,
+        destination: IpsecTrafficSelector,
+    ) -> Self {
+        Self {
+            source: source.start,
+            source_prefix_len: common_prefix_len(&source.start, &source.end),
+            destination: destination.start,
+            destination_prefix_len: common_prefix_len(
+                &destination.start,
+                &destination.end,
+            ),
+            protocol: source.protocol,
+            source_port: source.start_port,
+            source_port_mask: if source.start_port == source.end_port {
+                u16::MAX
+            } else {
+                0
+            },
+            destination_port: destination.start_port,
+            destination_port_mask: if destination.start_port
+                == destination.end_port
+            {
+                u16::MAX
+            } else {
+                0
+            },
+        }
+    }
+
+    pub(crate) fn wildcard(address: IpAddr) -> Self {
+        let any = if address.is_ipv4() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        };
+        Self {
+            source: any,
+            source_prefix_len: 0,
+            destination: any,
+            destination_prefix_len: 0,
+            protocol: 0,
+            source_port: 0,
+            source_port_mask: 0,
+            destination_port: 0,
+            destination_port_mask: 0,
+        }
+    }
+}
+
+fn common_prefix_len(start: &IpAddr, end: &IpAddr) -> u8 {
+    match (start, end) {
+        (IpAddr::V4(start), IpAddr::V4(end)) => {
+            if start == end {
+                32
+            } else {
+                (u32::from(*start) ^ u32::from(*end)).leading_zeros() as u8
+            }
+        }
+        (IpAddr::V6(start), IpAddr::V6(end)) => {
+            if start == end {
+                128
+            } else {
+                (u128::from(*start) ^ u128::from(*end)).leading_zeros() as u8
+            }
+        }
+        _ => 0,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SaRecord {
     source: IpAddr,
     destination: IpAddr,
     spi: u32,
-    proto: u8,
-    family: XfrmAddressFamily,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PolicyRecord {
     /// Manager-local ownership token, not a kernel policy index.
     id: u64,
-    direction: u8,
-    selector: XfrmSelector,
+    direction: policy::Direction,
+    selector: Selector,
     if_id: u32,
     mark: Option<u32>,
     mark_mask: u32,
-    message: XfrmPolicyModifyMessage,
+    priority: u32,
+    template_source: IpAddr,
+    template_destination: IpAddr,
+    mode: IpsecChildMode,
+    reqid: u32,
 }
 
 impl PolicyRecord {
@@ -144,10 +219,10 @@ struct OwnedInterface {
 
 /// Async XFRM manager.
 pub struct XfrmManager {
-    handle: ConnectionHandle<XfrmMessage>,
-    _conn_task: JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
+    handle: Handle,
+    _conn_task: JoinHandle<()>,
     rtnl: rtnetlink::Handle,
-    _rtnl_task: JoinHandle<Result<(), netlink_proto::NetlinkProtoError>>,
+    _rtnl_task: JoinHandle<()>,
     monitor: Option<monitor::XfrmMonitor>,
     interfaces: HashMap<String, OwnedInterface>,
     sas: HashMap<SaRecord, ()>,
@@ -157,17 +232,21 @@ pub struct XfrmManager {
 impl XfrmManager {
     /// Open the XFRM and rtnetlink sockets.
     pub async fn new() -> Result<Self, IpsecError> {
-        let (conn, handle, _messages) = netlink_proto::new_connection::<
-            XfrmMessage,
-        >(libc::NETLINK_XFRM)
-        .map_err(|e| IpsecError::new(IpsecErrorKind::Netlink, e.to_string()))?;
-        let conn_task = tokio::spawn(conn);
+        let (conn, handle, _messages) =
+            xfrmnetlink::new_connection().map_err(|e| {
+                IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
+            })?;
+        let conn_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
 
         let (rtnl_conn, rtnl, _events) =
             rtnetlink::new_connection().map_err(|e| {
                 IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
             })?;
-        let rtnl_task = tokio::spawn(rtnl_conn);
+        let rtnl_task = tokio::spawn(async move {
+            let _ = rtnl_conn.await;
+        });
 
         Ok(Self {
             handle,
@@ -287,27 +366,23 @@ impl XfrmManager {
                 ));
             }
 
-            let outbound = self.state_message(child, spec, true)?;
-            let inbound = self.state_message(child, spec, false)?;
+            let outbound = state::build(child, spec, true)?;
+            let inbound = state::build(child, spec, false)?;
             let outbound_id = SaRecord {
                 source: spec.local_address,
                 destination: spec.remote_address,
                 spi: child.remote_spi,
-                proto: u8::from(XfrmStateProtocol::Esp),
-                family: spec.direction_family(),
             };
             let inbound_id = SaRecord {
                 source: spec.remote_address,
                 destination: spec.local_address,
                 spi: child.local_spi,
-                proto: u8::from(XfrmStateProtocol::Esp),
-                family: spec.direction_family(),
             };
 
-            self.add_or_update_sa(outbound, &outbound_id).await?;
+            self.add_or_update_sa(&outbound, &outbound_id).await?;
             self.sas.insert(outbound_id.clone(), ());
             if let Err(error) =
-                self.add_or_update_sa(inbound, &inbound_id).await
+                self.add_or_update_sa(&inbound, &inbound_id).await
             {
                 let _ = self.delete_sa(&outbound_id).await;
                 return Err(error);
@@ -360,15 +435,11 @@ impl XfrmManager {
             source: installed.local_address,
             destination: installed.remote_address,
             spi: installed.remote_spi,
-            proto: u8::from(XfrmStateProtocol::Esp),
-            family: XfrmAddressFamily::from(installed.local_address),
         };
         let inbound = SaRecord {
             source: installed.remote_address,
             destination: installed.local_address,
             spi: installed.local_spi,
-            proto: u8::from(XfrmStateProtocol::Esp),
-            family: outbound.family,
         };
         for id in [&inbound, &outbound] {
             if let Err(error) = self.delete_sa(id).await {
@@ -450,27 +521,22 @@ impl XfrmManager {
 
     async fn add_or_update_sa(
         &self,
-        message: XfrmStateModifyMessage,
+        state: &state::StateRequest,
         id: &SaRecord,
     ) -> Result<(), IpsecError> {
-        let mut request =
-            NetlinkMessage::from(XfrmMessage::NewSa(message.clone()));
-        request.header.flags =
-            NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
-        match self.request(request).await {
-            Ok(_) => Ok(()),
-            Err(error) if is_exists(&error) => {
+        match state::add(&self.handle, state).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_exists() => {
                 if !self.sas.contains_key(id) {
                     return Err(IpsecError::xfrm(
                         "XFRM state already exists outside this manager",
                     ));
                 }
-                let mut update =
-                    NetlinkMessage::from(XfrmMessage::UpdateSa(message));
-                update.header.flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE;
-                self.request(update).await.map(|_| ())
+                state::update(&self.handle, state)
+                    .await
+                    .map_err(netlink_error)
             }
-            Err(error) => Err(error),
+            Err(error) => Err(netlink_error(error)),
         }
     }
 
@@ -478,15 +544,7 @@ impl XfrmManager {
         if !self.sas.contains_key(id) {
             return Ok(());
         }
-        state::delete(
-            &self.handle,
-            id.source,
-            id.destination,
-            id.spi,
-            id.proto,
-            u16::from(id.family),
-        )
-        .await?;
+        state::delete(&self.handle, id.source, id.destination, id.spi).await?;
         self.sas.remove(id);
         Ok(())
     }
@@ -640,66 +698,10 @@ impl XfrmManager {
         installed.remote_policies.clear();
         installed.forward_policies.clear();
     }
-
-    fn state_message(
-        &self,
-        child: &IpsecChildSaHandle,
-        spec: &XfrmInstallSpec,
-        outbound: bool,
-    ) -> Result<XfrmStateModifyMessage, IpsecError> {
-        state::build(child, spec, outbound)
-    }
-
-    /// Send one netlink request and wait for its acknowledgement or
-    /// response messages.
-    async fn request(
-        &self,
-        request: NetlinkMessage<XfrmMessage>,
-    ) -> Result<Vec<XfrmMessage>, IpsecError> {
-        request_once(&self.handle, request).await
-    }
-}
-pub(crate) async fn request(
-    handle: &ConnectionHandle<XfrmMessage>,
-    request: NetlinkMessage<XfrmMessage>,
-) -> Result<Vec<XfrmMessage>, IpsecError> {
-    request_once(handle, request).await
 }
 
-async fn request_once(
-    handle: &ConnectionHandle<XfrmMessage>,
-    request: NetlinkMessage<XfrmMessage>,
-) -> Result<Vec<XfrmMessage>, IpsecError> {
-    let mut stream = handle
-        .request(request, SocketAddr::new(0, 0))
-        .map_err(|e| IpsecError::new(IpsecErrorKind::Netlink, e.to_string()))?;
-    let mut responses = Vec::new();
-    while let Some(message) = stream.next().await {
-        let message = message.map_err(|e| {
-            IpsecError::new(IpsecErrorKind::Netlink, e.to_string())
-        })?;
-        match message.payload {
-            NetlinkPayload::Error(error) => {
-                if error.code != 0 {
-                    return Err(IpsecError::new(
-                        IpsecErrorKind::Netlink,
-                        format!(
-                            "netlink request failed: {}",
-                            std::io::Error::from_raw_os_error(error.code.abs())
-                        ),
-                    ));
-                }
-            }
-            NetlinkPayload::InnerMessage(message) => responses.push(message),
-            NetlinkPayload::Done(_) => break,
-            _ => {}
-        }
-    }
-    Ok(responses)
-}
-
-pub(crate) fn is_exists(error: &IpsecError) -> bool {
-    error.msg.contains("File exists") || error.msg.contains("EEXIST")
+pub(crate) fn netlink_error(error: xfrmnetlink::Error) -> IpsecError {
+    IpsecError::new(IpsecErrorKind::Netlink, error.to_string())
 }
 
 impl Drop for XfrmManager {

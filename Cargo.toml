@@ -44,7 +44,7 @@ netlink-sys = "1.0.0-rc3"
 rtnetlink = "1.0.0-rc2"
 nl-macsec = "1.0.0-rc1"
 wl-nl80211 = "1.0.0-rc2"
-netlink-packet-xfrm = "1.0.0-rc1"
+xfrmnetlink = "1.0.0-rc1"
 mozim = { version = "0.3.2", default-features = false, features = ["netlink"] }
 p256 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }
 p384 = { version = "0.14", features = ["arithmetic", "hash2curve", "ecdh", "getrandom"] }

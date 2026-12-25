@@ -53,41 +53,37 @@ fn spec(mode: IpsecChildMode) -> XfrmInstallSpec {
 fn state_spis_and_tunnel_selectors_follow_ikev2_directions() {
     let child = child();
     let outbound = build(&child, &spec(IpsecChildMode::Tunnel), true).unwrap();
-    assert_eq!(outbound.user_sa_info.id.spi, child.remote_spi);
+    assert_eq!(outbound.spi, child.remote_spi);
     assert_eq!(
-        outbound.user_sa_info.selector.saddr,
-        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0)))
+        outbound.selector.source,
+        IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0))
     );
     assert_eq!(
-        outbound.user_sa_info.selector.daddr,
-        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0)))
+        outbound.selector.destination,
+        IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0))
     );
-    assert_eq!(outbound.user_sa_info.selector.prefixlen_s, 24);
-    assert_eq!(outbound.user_sa_info.selector.prefixlen_d, 24);
+    assert_eq!(outbound.selector.source_prefix_len, 24);
+    assert_eq!(outbound.selector.destination_prefix_len, 24);
 
     let inbound = build(&child, &spec(IpsecChildMode::Tunnel), false).unwrap();
-    assert_eq!(inbound.user_sa_info.id.spi, child.local_spi);
+    assert_eq!(inbound.spi, child.local_spi);
     assert_eq!(
-        inbound.user_sa_info.selector.saddr,
-        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0)))
+        inbound.selector.source,
+        IpAddr::V4(Ipv4Addr::new(10, 2, 0, 0))
     );
     assert_eq!(
-        inbound.user_sa_info.selector.daddr,
-        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0)))
+        inbound.selector.destination,
+        IpAddr::V4(Ipv4Addr::new(10, 1, 0, 0))
     );
 }
 
 #[test]
-fn esn_state_sets_flag_and_zero_legacy_replay_window() {
+fn esn_state_uses_esn_flag_and_replay_window() {
     let mut child = child();
     child.esn = true;
     let outbound = build(&child, &spec(IpsecChildMode::Tunnel), true).unwrap();
-    assert_eq!(outbound.user_sa_info.replay_window, 0);
-    assert!(outbound.user_sa_info.flags.contains(XfrmStateFlags::Esn));
-    assert!(outbound.attributes.iter().any(|attr| matches!(
-        attr,
-        XfrmAttribute::ReplayEsnValue(state) if state.replay_window == 32
-    )));
+    assert!(outbound.esn);
+    assert_eq!(outbound.replay_window, 32);
 }
 
 #[test]
@@ -96,11 +92,13 @@ fn transport_state_selector_uses_underlay_addresses() {
     let outbound =
         build(&child, &spec(IpsecChildMode::Transport), true).unwrap();
     assert_eq!(
-        outbound.user_sa_info.selector.saddr,
-        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))
+        outbound.selector.source,
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
     );
     assert_eq!(
-        outbound.user_sa_info.selector.daddr,
-        XfrmAddress::from(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)))
+        outbound.selector.destination,
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1))
     );
+    assert_eq!(outbound.selector.source_prefix_len, 32);
+    assert_eq!(outbound.selector.destination_prefix_len, 32);
 }

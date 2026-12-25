@@ -136,8 +136,8 @@ impl From<io::Error> for IpsecError {
     }
 }
 
-impl From<netlink_packet_core::DecodeError> for IpsecError {
-    fn from(e: netlink_packet_core::DecodeError) -> Self {
+impl From<xfrmnetlink::packet_core::DecodeError> for IpsecError {
+    fn from(e: xfrmnetlink::packet_core::DecodeError) -> Self {
         Self::new(IpsecErrorKind::NetlinkDecode, e.to_string())
     }
 }

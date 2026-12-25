@@ -208,10 +208,11 @@ src/ipsec/
 
 ### 5.3 Dependencies
 
-- XFRM wire format: `netlink-packet-xfrm` 0.5 from
-  `/home/fge/Source/netlink/netlink-packet-xfrm`.
-- Netlink transport: `netlink-packet-core`, `netlink-proto`,
-  `netlink-sys`.
+- XFRM netlink: `xfrmnetlink` 1.0.0-rc1 for state/policy builders,
+  handles, error classification, and multicast event connections. Its
+  re-exported `packet_core` and `packet_xfrm` types cover event decoding
+  without direct `netlink-packet-core`, `netlink-packet-xfrm`,
+  `netlink-proto`, or `netlink-sys` dependencies.
 - Link management: `rtnetlink`, using `LinkXfrm` and `InfoXfrm::IfId`.
 - Async runtime and utilities: `tokio`, `futures`, `log`.
 - Crypto: `ring` for signatures, ECDH, AEAD, and HMAC; RustCrypto
@@ -223,9 +224,8 @@ src/ipsec/
 - Serde support for public config/event types is optional behind a
   feature so library users are not forced to depend on serde.
 
-Start with a thin async XFRM handle over `netlink-packet-xfrm`; do not
-take a hard dependency on `xfrmnetlink`'s higher-level API. Re-evaluate
-after milestone 1 if it materially reduces lifecycle code.
+Use `xfrmnetlink`'s higher-level state and policy request builders and
+connection constructors instead of hand-built netlink messages.
 
 ### 5.4 Runtime model
 
@@ -473,7 +473,7 @@ explicit overrides:
 
 ### 8.2 XFRM
 
-Use `netlink-packet-xfrm` message types and attributes directly:
+Use `xfrmnetlink` request builders and packet types:
 
 - XFRM SAs: source/destination, SPI, protocol, mode, algorithms,
   replay window/ESN, lifetimes, `if_id`, `reqid`, optional marks.
@@ -892,9 +892,10 @@ The feasibility decisions are now recorded here:
 - **MODP-2048** is implemented with fixed-width `crypto-bigint::U2048`
   constant-time modular exponentiation; ECP-256, ECP-384, and X25519 use
   `ring`.
-- The XFRM layer talks to the kernel through `netlink-packet-xfrm` and
-  `netlink-proto` directly; no `xfrmnetlink` high-level dependency is
-  used.
+- The XFRM layer talks to the kernel through `xfrmnetlink` request
+  builders and multicast connections; the shuli-ipsec crate does not
+  depend on `netlink-packet-core`, `netlink-packet-xfrm`,
+  `netlink-proto`, or `netlink-sys` directly.
 - Root integration tests use the existing cargo `sudo` runner and skip
   cleanly when XFRM interfaces or capabilities are unavailable.
 - Route-based XFRM interfaces are the default for tunnel mode.  Transport
@@ -933,6 +934,7 @@ The feasibility decisions are now recorded here:
 - RFC 5216 — EAP-TLS.
 - RFC 9190 — EAP-TLS 1.3.
 - Linux XFRM UAPI: `/home/fge/Source/linux/include/uapi/linux/xfrm.h`.
+- `xfrmnetlink`: `/home/fge/Source/netlink/xfrmnetlink`.
 - `netlink-packet-xfrm`:
   `/home/fge/Source/netlink/netlink-packet-xfrm`.
 - rtnetlink XFRM link support:
