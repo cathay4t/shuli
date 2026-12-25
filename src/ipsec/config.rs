@@ -827,8 +827,8 @@ impl TrafficSelector {
 /// An IP address with a prefix length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IpNet {
-    pub address: IpAddr,
-    pub prefix_len: u8,
+    address: IpAddr,
+    prefix_len: u8,
 }
 
 impl IpNet {
@@ -843,6 +843,16 @@ impl IpNet {
             address,
             prefix_len,
         })
+    }
+
+    /// Network address.
+    pub fn address(&self) -> IpAddr {
+        self.address
+    }
+
+    /// Prefix length in bits.
+    pub fn prefix_len(&self) -> u8 {
+        self.prefix_len
     }
 
     pub fn first(&self) -> IpAddr {

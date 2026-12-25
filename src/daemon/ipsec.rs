@@ -274,13 +274,13 @@ async fn apply_link_addresses(
         rtnetlink::new_connection().map_err(netlink_error)?;
     tokio::spawn(conn);
     for address in &lease.local_inner_addresses {
-        let host_prefix = if address.address.is_ipv4() { 32 } else { 128 };
-        if address.prefix_len != host_prefix {
+        let host_prefix = if address.address().is_ipv4() { 32 } else { 128 };
+        if address.prefix_len() != host_prefix {
             continue;
         }
         let result = handle
             .address()
-            .add_ip(interface.if_index, address.address, address.prefix_len)
+            .add_ip(interface.if_index, address.address(), address.prefix_len())
             .execute()
             .await;
         if let Err(error) = result {
@@ -309,7 +309,7 @@ async fn add_route(
     selector: &TrafficSelector,
 ) -> Result<Option<(IpAddr, u8, u32)>, WifiError> {
     let network = shuli_ipsec::IpNet::from(*selector);
-    if network.prefix_len == 0 {
+    if network.prefix_len() == 0 {
         // Do not hijack the system default route; multi-selector
         // deployments must configure explicit remote prefixes.
         log::debug!("skipping default route for IPsec selector {selector:?}");
@@ -318,16 +318,16 @@ async fn add_route(
     let (conn, handle, _) =
         rtnetlink::new_connection().map_err(netlink_error)?;
     tokio::spawn(conn);
-    let message = match network.address {
+    let message = match network.address() {
         IpAddr::V4(address) => {
             rtnetlink::RouteMessageBuilder::<Ipv4Addr>::new_static()
-                .destination_prefix(address, network.prefix_len)
+                .destination_prefix(address, network.prefix_len())
                 .output_interface(if_index)
                 .build()
         }
         IpAddr::V6(address) => {
             rtnetlink::RouteMessageBuilder::<Ipv6Addr>::new_static()
-                .destination_prefix(address, network.prefix_len)
+                .destination_prefix(address, network.prefix_len())
                 .output_interface(if_index)
                 .build()
         }
@@ -337,12 +337,16 @@ async fn add_route(
             // The replacement Child SA adopts the existing route so that
             // removing the old Child SA keeps the live path.  The route
             // belongs to this dedicated XFRM interface.
-            return Ok(Some((network.address, network.prefix_len, if_index)));
+            return Ok(Some((
+                network.address(),
+                network.prefix_len(),
+                if_index,
+            )));
         }
         return Err(netlink_error(error));
     }
     log::info!("added route {network} via XFRM interface {if_index}");
-    Ok(Some((network.address, network.prefix_len, if_index)))
+    Ok(Some((network.address(), network.prefix_len(), if_index)))
 }
 
 async fn remove_routes(if_index: u32, routes: &[(IpAddr, u8, u32)]) {

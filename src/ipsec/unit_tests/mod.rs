@@ -1627,7 +1627,7 @@ fn generated_prefixes_are_closed_between_first_and_last_address() {
         let inside = ip_addr_value(address) >= ip_addr_value(first)
             && ip_addr_value(address) <= ip_addr_value(last);
         let prefix_matches = ip_addr_value(address)
-            & prefix_mask(address, network.prefix_len)
+            & prefix_mask(address, network.prefix_len())
             == ip_addr_value(first);
         assert_eq!(
             inside, prefix_matches,
