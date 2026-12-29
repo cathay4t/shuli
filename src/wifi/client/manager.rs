@@ -65,6 +65,9 @@ impl fmt::Display for WifiInterfaceId {
 #[non_exhaustive]
 pub enum WifiLinkStatus {
     Disconnected,
+    /// Scanning or periodically probing for configured SSIDs. No BSS has
+    /// been selected for association yet.
+    Scanning,
     Connecting,
     Connected,
     Roaming,
@@ -1040,6 +1043,21 @@ async fn run_interface_worker(
         }
     }
 }
+fn link_status_for_state(state: WifiState) -> WifiLinkStatus {
+    match state {
+        WifiState::Init => WifiLinkStatus::Disconnected,
+        WifiState::Scanning | WifiState::SchedScanWait => {
+            WifiLinkStatus::Scanning
+        }
+        WifiState::Authenticating => WifiLinkStatus::Connecting,
+        WifiState::ConnectedWithoutOffloadRekey
+        | WifiState::ConnectedWithOffloadRekey => WifiLinkStatus::Connected,
+        WifiState::Failed | WifiState::FailedAuthentication => {
+            WifiLinkStatus::Retrying
+        }
+    }
+}
+
 fn build_state(
     iface: &WifiIface,
     id: WifiInterfaceId,
@@ -1050,17 +1068,7 @@ fn build_state(
 ) -> WifiInterfaceState {
     let scanning =
         matches!(iface.state, WifiState::Scanning | WifiState::SchedScanWait);
-    let link = match iface.state {
-        WifiState::Init => WifiLinkStatus::Disconnected,
-        WifiState::Scanning
-        | WifiState::SchedScanWait
-        | WifiState::Authenticating => WifiLinkStatus::Connecting,
-        WifiState::ConnectedWithoutOffloadRekey
-        | WifiState::ConnectedWithOffloadRekey => WifiLinkStatus::Connected,
-        WifiState::Failed | WifiState::FailedAuthentication => {
-            WifiLinkStatus::Retrying
-        }
-    };
+    let link = link_status_for_state(iface.state);
     let bss = &iface.link.bss_info;
     let has_bss = bss.bssid != [0; ETH_ALEN] && bss.freq_mhz != 0;
     let current_link = has_bss.then(|| WifiLinkInfo {
@@ -1126,3 +1134,7 @@ fn interface_gone(name: &str) -> WifiError {
         format!("wifi interface {name} is no longer managed"),
     )
 }
+
+#[cfg(test)]
+#[path = "../unit_tests/client_manager.rs"]
+mod unit_tests;

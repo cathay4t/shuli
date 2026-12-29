@@ -30,6 +30,7 @@ pub(crate) const RECONNECT_CLEANUP_ATTEMPTS: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WifiLinkState {
     Disconnected,
+    Scanning,
     Connecting,
     Connected,
     Roaming,
@@ -42,6 +43,7 @@ impl From<shuli_wifi::WifiLinkStatus> for WifiLinkState {
     fn from(status: shuli_wifi::WifiLinkStatus) -> Self {
         match status {
             shuli_wifi::WifiLinkStatus::Disconnected => Self::Disconnected,
+            shuli_wifi::WifiLinkStatus::Scanning => Self::Scanning,
             shuli_wifi::WifiLinkStatus::Connecting => Self::Connecting,
             shuli_wifi::WifiLinkStatus::Connected => Self::Connected,
             shuli_wifi::WifiLinkStatus::Roaming => Self::Roaming,
@@ -327,7 +329,8 @@ impl WifiReconciler {
                     warnings,
                 }
             }
-            WifiLinkState::Connecting
+            WifiLinkState::Scanning
+            | WifiLinkState::Connecting
             | WifiLinkState::Roaming
             | WifiLinkState::Disconnecting
                 if snapshot.ssid.is_none() =>
@@ -337,7 +340,8 @@ impl WifiReconciler {
                 self.failure_counts.remove(interface);
                 WifiDecision::default()
             }
-            WifiLinkState::Connecting
+            WifiLinkState::Scanning
+            | WifiLinkState::Connecting
             | WifiLinkState::Roaming
             | WifiLinkState::Disconnecting => WifiDecision::default(),
         }

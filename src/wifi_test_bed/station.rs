@@ -325,7 +325,8 @@ async fn run_case(
                                 )
                             })?;
                     }
-                    WifiLinkStatus::Connecting
+                    WifiLinkStatus::Scanning
+                    | WifiLinkStatus::Connecting
                     | WifiLinkStatus::Roaming
                     | WifiLinkStatus::Disconnecting => {
                         if expect_inactivity && was_connected {

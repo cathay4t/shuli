@@ -123,6 +123,7 @@ fn static_ipv4_ipv6_and_dns_reach_the_effect() {
 fn transient_state_without_a_link_clears_connected_ssid() {
     let groups = group("Home");
     for link in [
+        WifiLinkState::Scanning,
         WifiLinkState::Connecting,
         WifiLinkState::Roaming,
         WifiLinkState::Disconnecting,
