@@ -687,14 +687,28 @@ async fn wired_macsec_mka_connect() {
 }
 
 async fn macsec_sa_counts(iface: &str) -> (usize, usize) {
+    const MAX_ATTEMPTS: usize = 5;
     let (connection, handle, _) =
         nl_macsec::new_connection().expect("macsec netlink connection");
     tokio::spawn(connection);
     let ifindex = iface_index(iface);
-    let config = handle
-        .get_all()
-        .await
-        .expect("dump MACsec state")
+    let mut attempt = 1;
+    let configs = loop {
+        match handle.get_all().await {
+            Ok(configs) => break configs,
+            Err(err)
+                if err.kind()
+                    == nl_macsec::NlMacSecErrorKind::IncompleteDump
+                    && attempt < MAX_ATTEMPTS =>
+            {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(10 * attempt as u64))
+                    .await;
+            }
+            Err(err) => panic!("dump MACsec state: {err}"),
+        }
+    };
+    let config = configs
         .into_iter()
         .find(|config| config.ifindex == ifindex)
         .expect("MACsec SecY state");

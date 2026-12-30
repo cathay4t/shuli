@@ -10,8 +10,9 @@ use std::{ffi::CString, time::Duration};
 
 use futures_util::TryStreamExt;
 use nl_macsec::{
-    NlMacSecConfig as NlMacsecConfig, NlMacSecHandle, NlMacSecRxScConfig,
-    NlMacSecSaConfig, NlMacSecSaInstall, NlMacSecSaKey, NlMacSecSaKeyId,
+    NlMacSecConfig as NlMacsecConfig, NlMacSecErrorKind, NlMacSecHandle,
+    NlMacSecRxScConfig, NlMacSecSaConfig, NlMacSecSaInstall, NlMacSecSaKey,
+    NlMacSecSaKeyId,
 };
 use rtnetlink::{
     LinkMacSec, LinkMessageBuilder, LinkUnspec,
@@ -335,11 +336,28 @@ impl MacsecDevice {
     }
 
     async fn apply(&mut self) -> Result<(), WiredError> {
-        self.macsec
-            .apply(self.desired.clone())
-            .execute()
-            .await
-            .map_err(|e| macsec_err(format!("macsec apply: {e}")))
+        const MAX_ATTEMPTS: usize = 5;
+        for attempt in 1..=MAX_ATTEMPTS {
+            match self.macsec.apply(self.desired.clone()).execute().await {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.kind() == NlMacSecErrorKind::IncompleteDump
+                        && attempt < MAX_ATTEMPTS =>
+                {
+                    // The kernel uses a global MACsec generation counter,
+                    // so activity in any network namespace can invalidate a
+                    // dump. Reapplying reconciles from a fresh dump.
+                    tokio::time::sleep(Duration::from_millis(
+                        10 * attempt as u64,
+                    ))
+                    .await;
+                }
+                Err(err) => {
+                    return Err(macsec_err(format!("macsec apply: {err}")));
+                }
+            }
+        }
+        unreachable!("loop returns on the last attempt")
     }
 
     /// Select `an` as the transmit encoding SA.
