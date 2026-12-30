@@ -29,14 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## WiFi test bed: BTM target ignores the primary BSSID
-
-Priority: medium.
-
-`run_btm_roam()` only considers explicitly configured BSSIDs, so when the
-station starts on the second BSS there is no alternate target even though
-the primary BSS is valid.
-
 ## Wired: EAP retransmission fires in a tight loop
 
 Priority: high.

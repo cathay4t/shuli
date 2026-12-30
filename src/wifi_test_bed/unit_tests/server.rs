@@ -1,12 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{expected_ap_rejection_metric, rejection_detail};
+use super::{
+    alternate_btm_bssid, expected_ap_rejection_metric, rejection_detail,
+};
 use crate::cases;
 
 fn case(name: &str) -> cases::Case {
     cases::selected(&[name.to_string()])
         .expect("select case")
         .remove(0)
+}
+
+#[test]
+fn btm_roam_includes_the_primary_bss_as_an_alternate() {
+    let okc = case("okc-roam");
+    let primary = [0x02, 0, 0, 0, 0, 0x11];
+    let second = okc.bsses[1].bssid.clone().expect("second BSSID");
+    assert_eq!(
+        alternate_btm_bssid(&okc, &second, primary),
+        Some("02:00:00:00:00:11".to_string())
+    );
+    assert_eq!(
+        alternate_btm_bssid(&okc, "02:00:00:00:00:11", primary),
+        Some(second.to_ascii_lowercase())
+    );
 }
 
 #[test]

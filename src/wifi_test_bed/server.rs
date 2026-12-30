@@ -463,6 +463,7 @@ async fn run_case(
             case,
             &events_path,
             case_channel,
+            primary_bssid,
         )
         .await
         {
@@ -726,12 +727,34 @@ async fn wait_for_state(
     }
 }
 
+fn alternate_btm_bssid(
+    case: &Case,
+    current: &str,
+    primary_bssid: [u8; 6],
+) -> Option<String> {
+    let primary = primary_bssid
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    case.bsses
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bss)| {
+            bss.bssid
+                .clone()
+                .or_else(|| (index == 0).then(|| primary.clone()))
+        })
+        .find(|bssid| !bssid.eq_ignore_ascii_case(current))
+}
+
 async fn run_btm_roam(
     connection: &mut Connection,
     socket: &Path,
     case: &Case,
     events_path: &Path,
     channel: u32,
+    primary_bssid: [u8; 6],
 ) -> Result<String, String> {
     let first = get_station_status(connection, events_path).await?;
     let station_mac = protocol::field_str(&first, "iface_mac")
@@ -742,13 +765,8 @@ async fn run_btm_roam(
     let current = protocol::field_str(&first, "bssid")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let target = case
-        .bsses
-        .iter()
-        .filter_map(|bss| bss.bssid.as_deref())
-        .find(|bssid| !bssid.eq_ignore_ascii_case(&current))
-        .ok_or_else(|| "no alternate FT BSSID configured".to_string())?
-        .to_string();
+    let target = alternate_btm_bssid(case, &current, primary_bssid)
+        .ok_or_else(|| "no alternate FT BSSID configured".to_string())?;
 
     let mut client = ApControlClient::connect(socket)
         .await
