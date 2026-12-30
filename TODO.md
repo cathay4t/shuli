@@ -11,14 +11,6 @@ currently discard reply header flags. Once those crates expose
 the shuli call sites instead of applying possibly inconsistent state.
 Track the crate-side work in their TODO.md files.
 
-## Daemon: Wired reauthentication skips IP configuration
-
-Priority: high.
-
-After a successful apply `connected` is never reset on a wired failure.
-DHCP is shut down on failure, but after reconnecting the `connected` flag
-skips `apply_network_config()`.
-
 ## Daemon: IPsec DNS ownership and precedence
 
 Priority: medium. Needs maintainer feedback.

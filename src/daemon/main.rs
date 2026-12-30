@@ -632,6 +632,7 @@ async fn run_wired_interface(
                                 );
                             }
                             shutdown_dhcp_session(&mut dhcp_session).await;
+                            connected = false;
                             break;
                         }
                         Ok(_) => {}
@@ -647,6 +648,7 @@ async fn run_wired_interface(
                                 );
                             }
                             shutdown_dhcp_session(&mut dhcp_session).await;
+                            connected = false;
                             break;
                         }
                     }
