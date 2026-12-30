@@ -266,12 +266,17 @@ fn earliest_deadline(
 }
 
 impl BssRuntime {
-    fn aid(&mut self) -> u16 {
+    fn aid(&mut self, sta: [u8; 6]) -> Option<u16> {
+        if let Some(station) = self.stations.get(&sta) {
+            return Some(station.aid);
+        }
         let mut next_aid = self.next_aid;
         let aid = mlme::allocate_aid(&mut next_aid, AID_MAX, |aid| {
             self.stations.values().any(|station| station.aid == aid)
         });
-        self.next_aid = next_aid;
+        if aid.is_some() {
+            self.next_aid = next_aid;
+        }
         aid
     }
 
@@ -2276,7 +2281,22 @@ impl ApDaemon {
             .await?;
             return Ok(());
         }
-        let aid = self.bss[index].aid();
+        let Some(aid) = self.bss[index].aid(sta) else {
+            self.bss[index].max_num_sta_rejections += 1;
+            let bss = &self.bss[index];
+            send_assoc_response(
+                &mut self.handle,
+                bss,
+                sta,
+                resp_subtype,
+                capability,
+                0,
+                WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA,
+                &[],
+            )
+            .await?;
+            return Ok(());
+        };
         let peer = match validate_peer_security(&self.bss[index], assoc_ies) {
             Ok(peer) => peer,
             Err(status) => {

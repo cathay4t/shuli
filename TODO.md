@@ -60,10 +60,3 @@ Priority: high. Needs maintainer feedback.
 Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
-
-## AP: `allocate_aid` can loop forever at full capacity
-
-Priority: medium.
-
-Reassociation at full station capacity loops through every AID without
-an exit condition.

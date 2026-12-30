@@ -150,13 +150,17 @@ fn association_checks_each_rejection_in_protocol_order() {
 fn aid_allocation_wraps_and_skips_used_slots() {
     let mut next = 2006;
     let used = |aid| aid >= 2006;
-    assert_eq!(allocate_aid(&mut next, 2007, used), 1);
+    assert_eq!(allocate_aid(&mut next, 2007, used), Some(1));
     assert_eq!(next, 2);
 
     let mut next = 1;
     let used = |aid| aid == 1 || aid == 2;
-    assert_eq!(allocate_aid(&mut next, 2007, used), 3);
+    assert_eq!(allocate_aid(&mut next, 2007, used), Some(3));
     assert_eq!(next, 4);
+
+    let mut next = 1;
+    assert_eq!(allocate_aid(&mut next, 3, |_| true), None);
+    assert_eq!(next, 1);
 }
 
 #[test]

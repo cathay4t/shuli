@@ -142,15 +142,16 @@ pub(crate) fn allocate_aid(
     next_aid: &mut u16,
     max_aid: u16,
     mut in_use: impl FnMut(u16) -> bool,
-) -> u16 {
+) -> Option<u16> {
     let mut aid = (*next_aid).clamp(1, max_aid);
-    loop {
+    for _ in 0..max_aid {
         if !in_use(aid) {
             *next_aid = if aid == max_aid { 1 } else { aid + 1 };
-            return aid;
+            return Some(aid);
         }
         aid = if aid == max_aid { 1 } else { aid + 1 };
     }
+    None
 }
 
 pub(crate) fn sae_pwe_allowed(pwe: ApSaePwe, h2e: bool) -> bool {
