@@ -38,7 +38,7 @@ use wl_nl80211::{
     Ieee80211NeighborReportResponse, Ieee80211StatusCode, Nl80211Associate,
     Nl80211Attr, Nl80211AuthType, Nl80211Authenticate, Nl80211Cqm,
     Nl80211CqmAttr, Nl80211CqmRssiThresholdEvent, Nl80211Event,
-    Nl80211EventCqmRssi, Nl80211Key, Nl80211UseMfp,
+    Nl80211EventCqmRssi, Nl80211EventKind, Nl80211Key, Nl80211UseMfp,
 };
 
 use crate::{
@@ -909,8 +909,8 @@ impl WifiIface {
                     }
                     let info = self.disconnect_info(&raw_msg);
                     if let Ok(event) = Nl80211Event::parse(raw_msg) {
-                        match event {
-                            Nl80211Event::Frame(Ieee80211Frame::Action(
+                        match event.kind {
+                            Nl80211EventKind::Frame(Ieee80211Frame::Action(
                                 Ieee80211ActionFrame::NeighborReportResponse(
                                     frame,
                                 ),
@@ -920,7 +920,7 @@ impl WifiIface {
                                     return;
                                 }
                             }
-                            Nl80211Event::RekeyOffload(rekey) => {
+                            Nl80211EventKind::RekeyOffload(rekey) => {
                                 self.handle_rekey_offload_event(
                                     rekey.bssid,
                                     rekey.replay_ctr,

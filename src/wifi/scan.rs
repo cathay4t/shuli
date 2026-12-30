@@ -18,7 +18,7 @@ use shuli_core::{
 };
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Ieee80211ElementRsn,
-    Ieee80211RsnCapabilities, Nl80211BssInfo, Nl80211Event,
+    Ieee80211RsnCapabilities, Nl80211BssInfo, Nl80211Event, Nl80211EventKind,
 };
 
 use crate::{
@@ -651,8 +651,8 @@ impl WifiIface {
                     }
                     let info = self.disconnect_info(&raw_msg);
                     if let Ok(event) = Nl80211Event::parse(raw_msg) {
-                        match event {
-                            Nl80211Event::NewScanResults => {
+                        match event.kind {
+                            Nl80211EventKind::NewScanResults => {
                                 if self.roam.roam_scan {
                                     log::trace!("scan finished");
                                 } else {

@@ -20,10 +20,10 @@ use super::{
     ASSOC_COMEBACK_FALLBACK_MS, ASSOC_COMEBACK_MAX_RETRIES, AuthAction,
     AuthMethod, ControlPortMode, FastReconnect, FourWayCompletion,
     Ieee80211ReasonCode, Ieee80211StatusCode, IfaceControl, MlmeMode,
-    Nl80211Event, Nl80211EventMsg, Nl80211Key, Nl80211KeyDefaultType,
-    Nl80211RekeyOffload, RETRY_BACKOFF_INIT_SEC, SAE_SYNC_MAX, WifiError,
-    WifiErrorKind, WifiEvent, WifiIface, WifiMicAlg, WifiOweAuth,
-    WifiSecurityType, WifiState, association_result_applies,
+    Nl80211Event, Nl80211EventKind, Nl80211EventMsg, Nl80211Key,
+    Nl80211KeyDefaultType, Nl80211RekeyOffload, RETRY_BACKOFF_INIT_SEC,
+    SAE_SYNC_MAX, WifiError, WifiErrorKind, WifiEvent, WifiIface, WifiMicAlg,
+    WifiOweAuth, WifiSecurityType, WifiState, association_result_applies,
     control_port::{
         ParsedControlFrame, parse_control_port_payload, raw_eapol_applies,
     },
@@ -239,18 +239,18 @@ fn msg4_tx_status_matches(message: &Nl80211Message, msg4: &[u8]) -> bool {
 /// Scan notifications do not count: a PNO session armed before the link
 /// was lost keeps delivering `SCHED_SCAN_RESULTS` every few seconds, and
 /// resetting the timeout on those would mask a stalled handshake forever.
-fn is_authentication_progress(event: &Nl80211Event) -> bool {
+fn is_authentication_progress(event: &Nl80211EventKind) -> bool {
     matches!(
         event,
-        Nl80211Event::Authenticated(_)
-            | Nl80211Event::Associated(_)
-            | Nl80211Event::ConnectResult(_)
-            | Nl80211Event::Frame(Ieee80211Frame::Auth(_))
-            | Nl80211Event::ControlPortFrame(_)
-            | Nl80211Event::PortAuthorized
+        Nl80211EventKind::Authenticated(_)
+            | Nl80211EventKind::Associated(_)
+            | Nl80211EventKind::ConnectResult(_)
+            | Nl80211EventKind::Frame(Ieee80211Frame::Auth(_))
+            | Nl80211EventKind::ControlPortFrame(_)
+            | Nl80211EventKind::PortAuthorized
     ) || matches!(
         event,
-        Nl80211Event::Unknown(message)
+        Nl80211EventKind::Unknown(message)
             if message.cmd == Nl80211Command::ControlPortFrameTxStatus
     )
 }
@@ -429,11 +429,11 @@ impl WifiIface {
 
     pub(crate) async fn handle_client_event(
         &mut self,
-        event: Nl80211Event,
+        event: Nl80211EventKind,
         info: DisconnectInfo,
     ) {
         match event {
-            Nl80211Event::RekeyOffload(rekey) => {
+            Nl80211EventKind::RekeyOffload(rekey) => {
                 self.handle_rekey_offload_event(rekey.bssid, rekey.replay_ctr)
                     .await
             }
@@ -465,8 +465,8 @@ impl WifiIface {
                 }
                 let info = self.disconnect_info(&raw_msg);
                 if let Ok(event) = Nl80211Event::parse(raw_msg) {
-                    let auth_progress = is_authentication_progress(&event);
-                    self.handle_client_event(event, info).await;
+                    let auth_progress = is_authentication_progress(&event.kind);
+                    self.handle_client_event(event.kind, info).await;
                     auth_progress
                 } else {
                     false
@@ -573,35 +573,36 @@ impl WifiIface {
 
     pub(crate) async fn handle_event(
         &mut self,
-        event: Nl80211Event,
+        event: Nl80211EventKind,
         info: DisconnectInfo,
     ) {
         match event {
-            Nl80211Event::Frame(Ieee80211Frame::Auth(auth)) => {
+            Nl80211EventKind::Frame(Ieee80211Frame::Auth(auth)) => {
                 self.handle_auth_frame(&auth).await;
             }
-            Nl80211Event::Frame(Ieee80211Frame::Action(action)) => match action
-            {
-                Ieee80211ActionFrame::BtmRequest(frame) => {
-                    self.handle_wnm_frame(&frame).await;
+            Nl80211EventKind::Frame(Ieee80211Frame::Action(action)) => {
+                match action {
+                    Ieee80211ActionFrame::BtmRequest(frame) => {
+                        self.handle_wnm_frame(&frame).await;
+                    }
+                    Ieee80211ActionFrame::NeighborReportResponse(frame) => {
+                        self.handle_rrm_frame(&frame).await;
+                    }
+                    other => log::debug!(
+                        "unhandled Action frame: category={} action={}",
+                        other.category(),
+                        other.action()
+                    ),
                 }
-                Ieee80211ActionFrame::NeighborReportResponse(frame) => {
-                    self.handle_rrm_frame(&frame).await;
-                }
-                other => log::debug!(
-                    "unhandled Action frame: category={} action={}",
-                    other.category(),
-                    other.action()
-                ),
-            },
-            Nl80211Event::Frame(Ieee80211Frame::Other(frame)) => {
+            }
+            Nl80211EventKind::Frame(Ieee80211Frame::Other(frame)) => {
                 log::debug!(
                     "unhandled management frame: {} bytes",
                     frame.body().len() + 24
                 );
             }
 
-            Nl80211Event::Authenticated(event) => {
+            Nl80211EventKind::Authenticated(event) => {
                 if self.caps.mlme == MlmeMode::FullMac {
                     log::debug!("AUTHENTICATE event ignored in FullMAC mode");
                     return;
@@ -857,7 +858,7 @@ impl WifiIface {
                 }
             }
 
-            Nl80211Event::Associated(event) => {
+            Nl80211EventKind::Associated(event) => {
                 if self.caps.mlme == MlmeMode::FullMac {
                     log::debug!("ASSOCIATE event ignored in FullMAC mode");
                     return;
@@ -957,7 +958,7 @@ impl WifiIface {
                 }
             }
 
-            Nl80211Event::ConnectResult(event) => {
+            Nl80211EventKind::ConnectResult(event) => {
                 let status = event.status;
                 // The kernel sends a CONNECT result for every association
                 // response, right after the `ASSOCIATE` event (and for an
@@ -1052,7 +1053,7 @@ impl WifiIface {
                 }
             }
 
-            Nl80211Event::ControlPortFrame(frame) => match frame {
+            Nl80211EventKind::ControlPortFrame(frame) => match frame {
                 #[cfg(feature = "enterprise")]
                 Ieee80211EapolFrame::Eap(eap) => {
                     self.handle_eap_request(&eap.payload).await;
@@ -1079,7 +1080,7 @@ impl WifiIface {
                 }
             },
 
-            Nl80211Event::PortAuthorized => {
+            Nl80211EventKind::PortAuthorized => {
                 match port_authorized_action(self.caps.mlme, self.state) {
                     PortAuthorizedAction::IgnoreFullMac => {
                         // Firmware 4-way offload is not enabled in this
@@ -1106,15 +1107,15 @@ impl WifiIface {
                 }
             }
 
-            Nl80211Event::WowlanWakeup(reasons) => {
+            Nl80211EventKind::WowlanWakeup(reasons) => {
                 self.handle_wowlan_wakeup(reasons).await;
             }
 
-            Nl80211Event::CqmRssi(cqm) => {
+            Nl80211EventKind::CqmRssi(cqm) => {
                 self.handle_cqm_rssi(cqm).await;
             }
 
-            Nl80211Event::Disconnect(event) => {
+            Nl80211EventKind::Disconnect(event) => {
                 // During an FT roam this is the expected side effect of
                 // CMD_AUTHENTICATE disconnecting the old AP - the roam
                 // continues; acting on it would tear the roam down.
@@ -1157,37 +1158,46 @@ impl WifiIface {
             // wl-nl80211. The reason tells a fatal credential problem
             // (retry with the long authentication backoff) apart from a
             // transient disconnect (short backoff).
-            Nl80211Event::Deauthenticated(reason) => {
+            Nl80211EventKind::Deauthenticated(reason) => {
                 self.handle_ap_disconnect(Some(reason), info.from_ap).await;
             }
-            Nl80211Event::Disassociated(reason) => {
+            Nl80211EventKind::Disassociated(reason) => {
                 self.handle_ap_disconnect(Some(reason), info.from_ap).await;
             }
 
-            Nl80211Event::ScanStart | Nl80211Event::NewScanResults => {
+            Nl80211EventKind::ScanStart | Nl80211EventKind::NewScanResults => {
                 if self.roam.roam_scan {
                     log::trace!("scan event: {event:?}");
                 } else {
                     log::debug!("scan event: {event:?}");
                 }
             }
-            Nl80211Event::ExternalAuth(_) => {
+            Nl80211EventKind::ExternalAuth(_) => {
                 log::debug!("EXTERNAL_AUTH event (unsupported in this mode)");
             }
-            Nl80211Event::Unknown(message) => {
+            Nl80211EventKind::SchedScanStopped(_) => {
+                if self.scan.sched_scan_stop_pending {
+                    // Consume the echo of our own stop request when it
+                    // lands outside SchedScanWait (e.g. while
+                    // authenticating).
+                    self.scan.sched_scan_stop_pending = false;
+                }
+            }
+            Nl80211EventKind::StationDeleted(_) => {
+                // Station-entry removal: mac80211 reports this alongside
+                // the deauth/disassoc event that carries the reason, and
+                // wpa_supplicant ignores it in station mode
+                // (`nl80211_del_station_event()`). Acting on it here would
+                // preempt the same-BSS fast path of the following event.
+                log::debug!("DEL_STATION event ignored (no reason attached)");
+            }
+            Nl80211EventKind::Unknown(message) => {
                 let cmd = message.cmd;
                 if cmd == Nl80211Command::ControlPortFrameTxStatus {
                     self.handle_control_port_tx_status(&message).await;
                     return;
                 }
-                if cmd == Nl80211Command::SchedScanStopped
-                    && self.scan.sched_scan_stop_pending
-                {
-                    // Consume the echo of our own stop request when it
-                    // lands outside SchedScanWait (e.g. while
-                    // authenticating).
-                    self.scan.sched_scan_stop_pending = false;
-                } else if cmd == Nl80211Command::Roam {
+                if cmd == Nl80211Command::Roam {
                     if firmware_roam_requires_reconnect(self.caps.mlme) {
                         // Firmware roaming is not driven or tracked by
                         // shuli yet. Rebuild the link instead of letting
@@ -1237,7 +1247,7 @@ impl WifiIface {
                     log::debug!("event: {message:?}");
                 }
             }
-            // `Nl80211Event` is #[non_exhaustive]; keep future variants
+            // `Nl80211EventKind` is #[non_exhaustive]; keep future variants
             // from silently wedging the state machine.
             _ => {
                 log::debug!("unhandled nl80211 event: {event:?}");

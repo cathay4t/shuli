@@ -22,9 +22,10 @@ use shuli_core::{EapAction, EapPacket, EapPeer};
 use shuli_core::{WifiFourWayState, WifiMicAlg, WifiOweAuth};
 use wl_nl80211::{
     Ieee80211ReasonCode, Ieee80211StatusCode, Nl80211Attr, Nl80211Disconnect,
-    Nl80211Event, Nl80211Key, Nl80211KeyDefaultType, Nl80211RekeyOffload,
-    Nl80211SchedScanMatch, Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan,
-    Nl80211SchedScanPlanAttr, Nl80211Wowlan, Nl80211WowlanTriggerSupport,
+    Nl80211Event, Nl80211EventKind, Nl80211Key, Nl80211KeyDefaultType,
+    Nl80211RekeyOffload, Nl80211SchedScanMatch, Nl80211SchedScanMatchAttr,
+    Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr, Nl80211Wowlan,
+    Nl80211WowlanTriggerSupport,
 };
 
 use crate::{

@@ -316,16 +316,20 @@ fn psk_mismatch_requires_fourway_and_ap_origin() {
 
 #[test]
 fn scan_events_do_not_rearm_the_authentication_timeout() {
-    assert!(!is_authentication_progress(&Nl80211Event::ScanStart));
-    assert!(!is_authentication_progress(&Nl80211Event::NewScanResults));
-    assert!(!is_authentication_progress(&Nl80211Event::Unknown(
+    assert!(!is_authentication_progress(&Nl80211EventKind::ScanStart));
+    assert!(!is_authentication_progress(
+        &Nl80211EventKind::NewScanResults
+    ));
+    assert!(!is_authentication_progress(&Nl80211EventKind::Unknown(
         Nl80211Message::new(Nl80211Command::SchedScanResults, Vec::new())
     )));
-    assert!(!is_authentication_progress(&Nl80211Event::Unknown(
+    assert!(!is_authentication_progress(&Nl80211EventKind::Unknown(
         Nl80211Message::new(Nl80211Command::DelStation, Vec::new())
     )));
     // Authentication/4-way progress must still restart the timer.
-    assert!(is_authentication_progress(&Nl80211Event::PortAuthorized));
+    assert!(is_authentication_progress(
+        &Nl80211EventKind::PortAuthorized
+    ));
 }
 
 #[test]

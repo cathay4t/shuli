@@ -268,7 +268,7 @@ impl ShuliNl80211Connection {
         let attrs = Nl80211StationSet::new(self.if_index, bssid)
             .flags2(flags)
             .build();
-        drain_request(self.handle.station_set(attrs).execute().await).await
+        drain_request(self.handle.station().set(attrs).execute().await).await
     }
 
     pub(crate) async fn register_frame(

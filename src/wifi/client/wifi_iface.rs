@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use futures_util::StreamExt;
-use wl_nl80211::{Ieee80211ReasonCode, Nl80211Command, Nl80211WowlanTrigger};
+use wl_nl80211::{Ieee80211ReasonCode, Nl80211WowlanTrigger};
 
 use super::{
     AUTH_EVENT_TIMEOUT_SECS, AuthMethod, AuthSession, BssidIgnoreList,
     ControlPort, ControlPortMode, FastReconnect, IfaceCore, Link,
     MAX_SCHED_SCAN_SSIDS, MlmeMode, NetworkUpdate, Nl80211Attr,
-    Nl80211Disconnect, Nl80211Event, Nl80211SchedScanMatch,
+    Nl80211Disconnect, Nl80211Event, Nl80211EventKind, Nl80211SchedScanMatch,
     Nl80211SchedScanMatchAttr, Nl80211SchedScanPlan, Nl80211SchedScanPlanAttr,
     Nl80211Wowlan, Nl80211WowlanTriggerSupport, PmksaCache,
     RETRY_BACKOFF_INIT_SEC, RETRY_BACKOFF_MAX_SEC, ResumeAction, RoamEngine,
@@ -866,17 +866,11 @@ impl WifiIface {
                         }
                         let info = self.disconnect_info(&raw_msg);
                         if let Ok(event) = Nl80211Event::parse(raw_msg) {
-                            match event {
-                                Nl80211Event::Unknown(message)
-                                    if message.cmd
-                                        == Nl80211Command::SchedScanResults =>
-                                {
+                            match event.kind {
+                                Nl80211EventKind::SchedScanResults(_) => {
                                     self.handle_sched_scan_results().await?;
                                 }
-                                Nl80211Event::Unknown(message)
-                                    if message.cmd
-                                        == Nl80211Command::SchedScanStopped =>
-                                {
+                                Nl80211EventKind::SchedScanStopped(_) => {
                                     if self.scan.sched_scan_stop_pending {
                                         // Echo of our own stop request
                                         // (rotation or watchdog fallback);

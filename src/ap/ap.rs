@@ -31,9 +31,10 @@ use tokio::{
 };
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
-    Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211Handle,
-    Nl80211HtWiphyChannelType, Nl80211Message, Nl80211MulticastGroup,
-    Nl80211RadarEvent, Nl80211StaInfo, Nl80211StartAp, Nl80211WpaVersions,
+    Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211EventKind,
+    Nl80211Handle, Nl80211HiddenSsid, Nl80211HtWiphyChannelType,
+    Nl80211Message, Nl80211MulticastGroup, Nl80211RadarEvent, Nl80211StaInfo,
+    Nl80211StartAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -1249,30 +1250,40 @@ impl ApDaemon {
     ) -> Result<(), ApError> {
         let if_index = frame_ifindex(&msg);
         match Nl80211Event::parse(msg) {
-            Ok(Nl80211Event::StationDeleted(event)) => {
-                self.handle_station_delete(event.if_index, event.mac).await;
-                Ok(())
-            }
-            Ok(Nl80211Event::RadarDetect(event)) => {
-                match event.event {
-                    Nl80211RadarEvent::Detected => {
-                        self.recover_from_radar(event.wiphy, event.freq)
-                            .await?;
+            Ok(event) => {
+                let context = event.context;
+                match event.kind {
+                    Nl80211EventKind::StationDeleted(event) => {
+                        self.handle_station_delete(context.if_index, event.mac)
+                            .await;
+                        Ok(())
+                    }
+                    Nl80211EventKind::RadarDetect(event) => {
+                        match event.event {
+                            Nl80211RadarEvent::Detected => {
+                                self.recover_from_radar(
+                                    context.wiphy,
+                                    event.freq,
+                                )
+                                .await?;
+                            }
+                            kind => {
+                                log::debug!(
+                                    "ignored DFS event {kind:?} on {} MHz",
+                                    event.freq
+                                );
+                            }
+                        }
+                        Ok(())
                     }
                     kind => {
-                        log::debug!(
-                            "ignored DFS event {kind:?} on {} MHz",
-                            event.freq
-                        );
+                        // A malformed or rejected frame must only drop the
+                        // frame; tearing the daemon down would let any
+                        // station (or a stray EAPOL frame) take the AP off
+                        // the air.
+                        self.handle_event(kind, if_index).await
                     }
                 }
-                Ok(())
-            }
-            Ok(event) => {
-                // A malformed or rejected frame must only drop the frame;
-                // tearing the daemon down would let any station (or a stray
-                // EAPOL frame) take the AP off the air.
-                self.handle_event(event, if_index).await
             }
             Err(_) => {
                 log::debug!("ignored nl80211 event that could not be parsed");
@@ -1415,11 +1426,11 @@ impl ApDaemon {
 
     async fn handle_event(
         &mut self,
-        event: Nl80211Event,
+        event: Nl80211EventKind,
         if_index: Option<u32>,
     ) -> Result<(), ApError> {
         match event {
-            Nl80211Event::Frame(frame) => {
+            Nl80211EventKind::Frame(frame) => {
                 let mut raw = Vec::new();
                 frame.emit(&mut raw).map_err(|e| {
                     ApError::new(
@@ -4929,17 +4940,11 @@ fn station_inactive_time(message: &Nl80211Message) -> Option<([u8; 6], u32)> {
     Some((mac, inactive_ms))
 }
 
-fn nl80211_hidden_ssid_mode(bss: &ApBssConfig) -> u32 {
+fn nl80211_hidden_ssid_mode(bss: &ApBssConfig) -> Nl80211HiddenSsid {
     match bss.hidden_ssid_mode() {
-        ApIgnoreBroadcastSsid::Visible => {
-            wl_nl80211::NL80211_HIDDEN_SSID_NOT_IN_USE
-        }
-        ApIgnoreBroadcastSsid::ZeroLength => {
-            wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
-        }
-        ApIgnoreBroadcastSsid::ZeroContents => {
-            wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
-        }
+        ApIgnoreBroadcastSsid::Visible => Nl80211HiddenSsid::NotInUse,
+        ApIgnoreBroadcastSsid::ZeroLength => Nl80211HiddenSsid::ZeroLen,
+        ApIgnoreBroadcastSsid::ZeroContents => Nl80211HiddenSsid::ZeroContents,
     }
 }
 

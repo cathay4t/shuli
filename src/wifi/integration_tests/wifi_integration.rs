@@ -4104,7 +4104,7 @@ async fn wifi_client_early_msg1_is_buffered_until_association() {
         .next()
         .unwrap()
         .handle_event(
-            wl_nl80211::Nl80211Event::ControlPortFrame(
+            wl_nl80211::Nl80211EventKind::ControlPortFrame(
                 wl_nl80211::Ieee80211EapolFrame::parse(&msg1)
                     .expect("parse EAPOL-Key frame"),
             ),
@@ -5470,7 +5470,7 @@ async fn wifi_client_ft_sae_reconnect_buffers_early_msg1() {
         .next()
         .unwrap()
         .handle_event(
-            wl_nl80211::Nl80211Event::ControlPortFrame(
+            wl_nl80211::Nl80211EventKind::ControlPortFrame(
                 wl_nl80211::Ieee80211EapolFrame::parse(&msg1)
                     .expect("parse EAPOL-Key frame"),
             ),

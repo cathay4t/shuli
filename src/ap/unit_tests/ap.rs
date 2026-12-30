@@ -84,7 +84,7 @@ fn hidden_ssid_modes_control_beacons_and_probe_responses() {
     bss.ignore_broadcast_ssid = ApIgnoreBroadcastSsid::ZeroContents;
     assert_eq!(
         nl80211_hidden_ssid_mode(&bss),
-        wl_nl80211::NL80211_HIDDEN_SSID_ZERO_CONTENTS
+        wl_nl80211::Nl80211HiddenSsid::ZeroContents
     );
     assert!(!should_answer_probe(&bss, &[]));
     assert!(!should_answer_probe(&bss, b"other"));
@@ -98,7 +98,7 @@ fn hidden_ssid_modes_control_beacons_and_probe_responses() {
     bss.hidden = true;
     assert_eq!(
         nl80211_hidden_ssid_mode(&bss),
-        wl_nl80211::NL80211_HIDDEN_SSID_ZERO_LEN
+        wl_nl80211::Nl80211HiddenSsid::ZeroLen
     );
 }
 

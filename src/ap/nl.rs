@@ -13,10 +13,10 @@ use netlink_packet_core::Parseable;
 use wl_nl80211::{
     Ieee80211ElementVhtCap, Nl80211AclPolicy, Nl80211Attr, Nl80211AttrsBuilder,
     Nl80211BandAttr, Nl80211ChannelWidth, Nl80211Command, Nl80211Error,
-    Nl80211Event, Nl80211ExtFeature, Nl80211Features, Nl80211FrequencyAttr,
-    Nl80211Handle, Nl80211Iftype, Nl80211MacAcl, Nl80211MulticastGroup,
-    Nl80211NewInterface, Nl80211RadarDetect, Nl80211Reg, Nl80211RegRule,
-    Nl80211RegRuleAttr, Nl80211RegisterFrame,
+    Nl80211Event, Nl80211EventKind, Nl80211ExtFeature, Nl80211Features,
+    Nl80211FrequencyAttr, Nl80211Handle, Nl80211Iftype, Nl80211MacAcl,
+    Nl80211MulticastGroup, Nl80211NewInterface, Nl80211RadarDetect, Nl80211Reg,
+    Nl80211RegRule, Nl80211RegRuleAttr, Nl80211RegisterFrame,
 };
 
 use crate::{ApError, ApErrorKind};
@@ -88,8 +88,12 @@ pub(crate) async fn set_regulatory_country(
         }
         match tokio::time::timeout(deadline - now, events.next()).await {
             Ok(Some(Ok((message, _)))) => match Nl80211Event::parse(message) {
-                Ok(Nl80211Event::RegChange(_))
-                | Ok(Nl80211Event::WiphyRegChange(_)) => {}
+                Ok(event)
+                    if matches!(
+                        event.kind,
+                        Nl80211EventKind::RegChange(_)
+                            | Nl80211EventKind::WiphyRegChange(_)
+                    ) => {}
                 _ => continue,
             },
             Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
@@ -146,7 +150,7 @@ pub(crate) async fn start_radar_detect(
         .channel_width(width)
         .center_frequency(center_freq1)
         .build();
-    drain(handle.radar_detect(attrs).execute().await)
+    drain(handle.ap().radar_detect(attrs).execute().await)
         .await
         .map_err(|e| {
             ApError::new(
@@ -233,7 +237,7 @@ pub(crate) async fn set_mac_acl(
         .policy(Nl80211AclPolicy::from(policy))
         .macs(macs.to_vec())
         .build();
-    drain(handle.set_mac_acl(attrs).execute().await)
+    drain(handle.ap().set_mac_acl(attrs).execute().await)
         .await
         .map_err(|e| {
             ApError::new(
@@ -781,10 +785,8 @@ pub(crate) async fn delete_station(
 ) -> Result<(), ApError> {
     drain(
         handle
-            .station_del(vec![
-                Nl80211Attr::IfIndex(if_index),
-                Nl80211Attr::Mac(mac),
-            ])
+            .station()
+            .delete(vec![Nl80211Attr::IfIndex(if_index), Nl80211Attr::Mac(mac)])
             .execute()
             .await,
     )
@@ -845,7 +847,9 @@ pub(crate) async fn add_station(
     let mut builder = Nl80211StationAdd::new(if_index, mac)
         .aid(aid)
         .listen_interval(listen_interval)
-        .capability(capability)
+        .capability(wl_nl80211::Ieee80211CapabilityInfo::from_bits_retain(
+            capability,
+        ))
         .supported_rates(supported_rates.to_vec())
         .flags2(flags);
     if let Some(ht) = &phy.ht {
@@ -886,14 +890,14 @@ pub(crate) async fn add_station(
         builder = builder.replace(Nl80211Attr::EhtCapability(eht.clone()));
     }
     let attrs = builder.build();
-    match drain(handle.station_add(attrs.clone()).execute().await).await {
+    match drain(handle.station().add(attrs.clone()).execute().await).await {
         Ok(()) => Ok(()),
         Err(e) if e.msg.contains("File exists") => {
             // A stale station entry (e.g. from a client that disconnected
             // without a visible deauthentication frame) makes the kernel
             // reject the new association. Replace it.
             let _ = delete_station(handle, if_index, mac).await;
-            drain(handle.station_add(attrs).execute().await).await
+            drain(handle.station().add(attrs).execute().await).await
         }
         Err(e) => Err(e),
     }
@@ -1000,7 +1004,7 @@ pub(crate) async fn set_station_authorized(
         set: wl_nl80211::Nl80211StaFlags::Authorized,
     };
     let attrs = Nl80211StationSet::new(if_index, mac).flags2(flags).build();
-    drain(handle.station_set(attrs).execute().await).await
+    drain(handle.station().set(attrs).execute().await).await
 }
 
 #[cfg(test)]

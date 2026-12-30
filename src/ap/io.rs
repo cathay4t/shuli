@@ -48,12 +48,12 @@ impl ApIo for NetlinkApIo<'_> {
         _if_index: u32,
         attributes: Vec<Nl80211Attr>,
     ) -> Result<(), ApError> {
-        nl::drain(self.handle.start_ap(attributes).execute().await).await
+        nl::drain(self.handle.ap().start(attributes).execute().await).await
     }
 
     async fn stop_ap(&mut self, if_index: u32) -> Result<(), ApError> {
         let attributes = Nl80211StopAp::new(if_index).build();
-        nl::drain(self.handle.stop_ap(attributes).execute().await).await
+        nl::drain(self.handle.ap().stop(attributes).execute().await).await
     }
 
     async fn set_mac_acl(
