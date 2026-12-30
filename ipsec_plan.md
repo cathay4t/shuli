@@ -8,16 +8,16 @@ Last updated: 2026-10-19
 Add native IPsec support to shuli as a new workspace crate, `shuli-ipsec`,
 implemented in Rust on top of Linux XFRM. The crate must be usable by:
 
-1. **`nipart-plugin-ipsec`** (to be created in the nipart repository) as
+1. **`zyri-plugin-ipsec`** (to be created in the zyri repository) as
    the IKE/IPsec engine. The plugin owns the XFRM interface and XFRM
    rules, obtains and refreshes Child SA keys, applies them in the
-   kernel, and reports tunnel information back to the nipart daemon.
-   Address, route, and DNS configuration remain nipart daemon work.
-2. **`shulid`** for systems that do not run nipart. `shulid` uses the
+   kernel, and reports tunnel information back to the zyri daemon.
+   Address, route, and DNS configuration remain zyri daemon work.
+2. **`shulid`** for systems that do not run zyri. `shulid` uses the
    same library and applies address, route, and DNS configuration with
    its existing IP/DHCP code.
 3. Third-party Rust applications that need an async IKEv2/XFRM client
-   without nipart or shulid.
+   without zyri or shulid.
 
 The supported topologies are:
 
@@ -29,15 +29,15 @@ The supported topologies are:
 
 - Use `local` and `remote` throughout public APIs, YAML, documentation,
   logs, and tests. Do not expose libreswan endpoint naming.
-  Alias handling belongs to nipart; shuli consumes concrete endpoints.
-- Keep the IPsec library independent of nipart, DHCP, addresses,
+  Alias handling belongs to zyri; shuli consumes concrete endpoints.
+- Keep the IPsec library independent of zyri, DHCP, addresses,
   routes, and DNS. `shuli-ipsec` may create/delete XFRM links and
   XFRM state/policies; it must not assign IP addresses or install
   ordinary routes and DNS records.
 - Implement IKEv2 natively. Do not shell out to libreswan, strongSwan,
   or another keying daemon, and do not make them runtime dependencies.
 - Reuse `shuli-core` for transport-neutral EAP/EAP-TLS. Keep
-  `shuli-core` free of IKE, XFRM, and nipart dependencies.
+  `shuli-core` free of IKE, XFRM, and zyri dependencies.
 - Support initiator and responder roles. Role is an internal protocol
   property; public configuration uses local/remote endpoints.
 - Prefer route-based IPsec using XFRM interfaces. Every tunnel-mode
@@ -61,7 +61,7 @@ The supported topologies are:
 - IKEv2 reauthentication with EAP re-authentication extensions.
 - IPsec transport for arbitrary non-IP protocols beyond what Linux XFRM
   already supports.
-- Replacing a full routing suite. nipart or shulid owns routing.
+- Replacing a full routing suite. zyri or shulid owns routing.
 - VTI, IPTFS, labeled IPsec, PPK, and post-quantum key exchange in the
   first milestone series.
 
@@ -118,7 +118,7 @@ trust model, policy installation, and acquire handling.
 - Traffic selectors are subnet ranges, not just host addresses.
 - Multiple Child SAs or multiple traffic selectors per peer are allowed.
 - Hub-and-spoke is site-to-site with multiple remote peers.
-- Forwarding and routes to remote subnets are external (nipart or
+- Forwarding and routes to remote subnets are external (zyri or
   shulid), not part of `shuli-ipsec` itself.
 - One XFRM interface per remote gateway/tunnel by default.
 
@@ -134,7 +134,7 @@ trust model, policy installation, and acquire handling.
   name must be stable for the lifetime of the connection and must not
   collide with existing links.
 - The library creates/deletes only the XFRM link. Address, MTU policy,
-  routes, and DNS are applied by nipart or shulid.
+  routes, and DNS are applied by zyri or shulid.
 - Cleanup is ownership-scoped: only SAs, policies, and interfaces
   created by this client instance are removed. Never flush all XFRM
   state.
@@ -142,10 +142,10 @@ trust model, policy installation, and acquire handling.
 ## 5. Architecture
 
 ```
-nipart daemon
+zyri daemon
     |
     v
-nipart-plugin-ipsec (separate repository)
+zyri-plugin-ipsec (separate repository)
     |
     +--> shuli-ipsec::IpsecClient  ---- UDP 500/4500 ----> remote peer
     |
@@ -154,7 +154,7 @@ nipart-plugin-ipsec (separate repository)
     +--> IpsecLease (inner selectors, addresses, DNS, state)
              |
              v
-        nipart daemon: address / route / DNS
+        zyri daemon: address / route / DNS
 
 shulid
     |
@@ -170,7 +170,7 @@ shulid
 | `shuli-core` | Shared EAP/EAP-TLS, EAPOL, common errors. No IPsec dependency. |
 | `shuli-ipsec` | New crate: IKEv2 engine, XFRM manager, public client API, public config/event/lease types. |
 | `shulid` | YAML config, connection lifecycle, address/route/DNS, systemd integration. |
-| `nipart-plugin-ipsec` | Nipart-facing schema and plugin lifecycle; lives in the nipart repository. |
+| `zyri-plugin-ipsec` | Zyri-facing schema and plugin lifecycle; lives in the zyri repository. |
 
 Proposed crate location and package metadata:
 
@@ -235,13 +235,13 @@ connection constructors instead of hand-built netlink messages.
   monitoring, and rekey timers.
 - Public operations are async and cancellation-safe.
 - `run()`/`next_event()` returns one event at a time so a plugin worker
-  can serialize slow work without blocking the nipart daemon.
+  can serialize slow work without blocking the zyri daemon.
 - `shutdown()` sends delete notifications where possible and removes
   owned XFRM state/interfaces.
 
 ## 6. Public API target
 
-The API must be sufficient for `nipart-plugin-ipsec` without exposing
+The API must be sufficient for `zyri-plugin-ipsec` without exposing
 internal modules or requiring a shulid dependency. The API has two
 layers:
 
@@ -336,7 +336,7 @@ one is released after the old kernel state is removed.
 
 ### 6.2 Kernel layer — `XfrmManager`
 
-`XfrmManager` is the only public API that writes XFRM state. Both nipart
+`XfrmManager` is the only public API that writes XFRM state. Both zyri
 and shulid use it.
 
 ```rust
@@ -387,17 +387,17 @@ and `XfrmManager`, for example `IpsecConnection`, which:
 5. refreshes/removes state on rekey and teardown.
 
 This helper must remain a thin composition; the two lower layers stay
-public and usable by the nipart plugin.
+public and usable by the zyri plugin.
 
-## 7. Nipart plugin contract
+## 7. Zyri plugin contract
 
-The nipart plugin is responsible for the IPsec service lifecycle and
+The zyri plugin is responsible for the IPsec service lifecycle and
 XFRM kernel state. The shuli library must make the following flow
 possible using public APIs only:
 
-1. **Apply**: nipart sends desired `ipsec`/`xfrm` state. The plugin maps
+1. **Apply**: zyri sends desired `ipsec`/`xfrm` state. The plugin maps
    it to `IpsecConfig` and enqueues work on a dedicated worker. The
-   nipart apply call returns without blocking.
+   zyri apply call returns without blocking.
 2. **IKE**: the worker creates/updates `IpsecClient`. Authentication is
    PSK, certificate, or EAP-TLS client.
 3. **XFRM**: on `ChildSaReady`/`ChildSaRefreshed`, the plugin creates or
@@ -406,7 +406,7 @@ possible using public APIs only:
    the resulting lease.
 4. **Lease reporting**: the plugin publishes the lease in its live
    state. `query_network_state()` returns it without blocking. The
-   nipart daemon uses the lease (selectors, inner addresses, DNS, XFRM
+   zyri daemon uses the lease (selectors, inner addresses, DNS, XFRM
    interface) to apply address, route, and DNS configuration.
 5. **Rekey/refresh**: a new Child SA is installed before the old one is
    removed. The plugin updates the live lease after the new SA is
@@ -415,11 +415,11 @@ possible using public APIs only:
    connection and remove the lease.
 7. **Resume**: on system resume, re-check XFRM state and IKE liveness;
    re-establish missing SAs and cancel pre-suspend retry backoff.
-8. **Errors**: map `IpsecErrorKind` to nipart error kinds. Authentication
+8. **Errors**: map `IpsecErrorKind` to zyri error kinds. Authentication
    failures and unsupported proposals must be reported promptly instead
-   of waiting for the nipart verification timeout.
+   of waiting for the zyri verification timeout.
 
-API properties required by nipart:
+API properties required by zyri:
 
 - no dependency on `shulid`, CLI code, or global singletons;
 - async, `Send`, cancellation-safe operations;
@@ -431,7 +431,7 @@ API properties required by nipart:
 
 A standalone example under `docs/examples/` must implement this flow using
 only public APIs. That example is the acceptance test for "sufficient
-API for nipart-plugin-ipsec".
+API for zyri-plugin-ipsec".
 
 ## 8. Protocol and kernel scope
 
@@ -523,7 +523,7 @@ Tasks:
   library.
 - Prototype XFRM interface creation and static SA/policy installation
   with `netlink-packet-xfrm` in a network namespace.
-- Write the public API sketch and review it against the nipart plugin
+- Write the public API sketch and review it against the zyri plugin
   flow in section 7.
 - Confirm root test strategy using the existing cargo runner.
 
@@ -668,8 +668,8 @@ Tasks:
   old Child SA after grace.
 - Implement event reporting for state changes, rekey, removal, and
   errors.
-- Add a standalone example consumer that performs the nipart-like flow.
-- Add API documentation and an API review with the nipart plugin
+- Add a standalone example consumer that performs the zyri-like flow.
+- Add API documentation and an API review with the zyri plugin
   author.
 
 Exit criteria:
@@ -677,8 +677,8 @@ Exit criteria:
 - Example consumer uses only public APIs to create an XFRM interface,
   install SAs/policies, refresh on rekey, and clean up on exit.
 - Point-to-point, site-to-site, and three-node ad-hoc tests pass.
-- API review confirms no shulid/nipart concepts leak into the library.
-- API is frozen for shulid and nipart plugin integration (changes after
+- API review confirms no shulid/zyri concepts leak into the library.
+- API is frozen for shulid and zyri plugin integration (changes after
   this point require a compatibility review).
 
 ### M6 — shulid integration
@@ -698,7 +698,7 @@ Tasks:
   configured.
 - Handle retries, rekey refresh, shutdown cleanup, and system resume.
 - Add an example YAML file, man page updates, and systemd notes.
-- Ensure shulid works without nipart for point-to-point and
+- Ensure shulid works without zyri for point-to-point and
   site-to-site; ad-hoc support follows the configured peer list.
 
 Exit criteria:
@@ -853,7 +853,7 @@ final conformance reference.
   wrong; they need dedicated integration tests.
 - Cleanup bugs can leave persistent kernel state after crashes or
   restarts.
-- The nipart plugin API may evolve while the library is being built; the
+- The zyri plugin API may evolve while the library is being built; the
   M5 API review and standalone consumer are the mitigation.
 - EAP-TLS client reuse may need TLS 1.2 support or EAP server work for
   full interop.
@@ -876,7 +876,7 @@ final conformance reference.
 6. Which DH groups and ESP algorithms must be enabled by default for
    the target deployments?
 7. Should `shuli-ipsec` expose serde support directly, or leave YAML
-   mapping entirely to shulid and the nipart plugin?
+   mapping entirely to shulid and the zyri plugin?
 
 ## 13. M0 decisions
 
@@ -916,7 +916,7 @@ The feasibility decisions are now recorded here:
 - `shulid` `ipsecs` YAML, IKE/XFRM lifecycle, host address assignment,
   routes to remote selectors, DNS application, and shutdown cleanup.
 - Unit, self-connection, certificate, rekey, and root XFRM tests, plus the
-  `docs/examples/nipart_flow` public-API consumer.
+  `docs/examples/zyri_flow` public-API consumer.
 
 ### Remaining interoperability work (M7)
 
@@ -945,6 +945,6 @@ The feasibility decisions are now recorded here:
   `/home/fge/Public_Sources/swanny`.
 - Existing shuli EAP core: `src/core/eap.rs`, `src/core/eap_tls.rs`.
 - Existing shulid IP handling: `src/daemon/ip.rs`, `src/daemon/dhcp.rs`.
-- nipart plugin architecture:
-  `/home/fge/Source/nipart/src/lib/plugin/plugin_trait.rs` and
-  `/home/fge/Source/nipart/src/plugin-wifi/`.
+- zyri plugin architecture:
+  `/home/fge/Source/zyri/src/lib/plugin/plugin_trait.rs` and
+  `/home/fge/Source/zyri/src/plugin-wifi/`.

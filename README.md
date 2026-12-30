@@ -55,7 +55,8 @@ and terminate native IKEv2/IPsec tunnels, written entirely in Rust.
 * `shuli-ap` - WiFi access point library (`shuli-apd` daemon and
   `shuli-apctl` control CLI).
 * `shuli-wired` - wired 802.1X/EAP and MACsec/MKA client.
-* `shuli-ipsec` - native IKEv2 engine and `XfrmManager` (usable by nipart).
+* `shuli-ipsec` - native IKEv2 engine and `XfrmManager` (usable by
+  [zyri](https://github.com/nispor/zyri)).
 * `shulid` - the client daemon.
 * `tools/` - developer/debugging tools.
 
@@ -75,7 +76,7 @@ Full configuration examples are stored in
 [`docs/examples/apd_config.yml`](docs/examples/apd_config.yml).
 
 `shulid` reads YAML from `/etc/shuli/config.yml` (or a path given on the
-command line).  It targets small systems that don't run nipart: each WiFi
+command line).  It targets small systems that don't run zyri: each WiFi
 entry is configured either fully static or fully dynamic (DHCP):
 
 ```yaml
@@ -320,7 +321,7 @@ updates `/etc/resolv.conf`.
 
 ## Capturing WiFi debug data
 
-`tools/monitor_wifi.sh` captures nl80211 netlink packets, nipart/shuli
+`tools/monitor_wifi.sh` captures nl80211 netlink packets, zyri/shuli
 events, kernel messages, `iw event`, and periodic link/station snapshots.
 It requires root or passwordless sudo and writes to
 `~/tmp/wifi_debug/<timestamp>/` (override with `WIFI_DEBUG_DIR`). Stop it

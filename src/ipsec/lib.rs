@@ -10,7 +10,7 @@
 //!   policies, and XFRM interfaces.
 //!
 //! Neither layer assigns IP addresses, installs ordinary routes, or writes
-//! DNS configuration; that remains the job of shulid or nipart.
+//! DNS configuration; that remains the job of shulid or zyri.
 
 mod client;
 mod config;

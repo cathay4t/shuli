@@ -463,7 +463,7 @@ fn best_hinted_candidate_filtered(
 /// `preferred`, with the known-BSS hint preference applied within that
 /// subset.
 ///
-/// An explicit request (`npt up <SSID>`) must be searched on every
+/// An explicit request (`zyri up <SSID>`) must be searched on every
 /// channel before any fallback: another configured network's visible or
 /// known BSS must not hijack it. Returns `None` when no preferred
 /// network has a visible BSS, which the hinted-scan caller treats as a
@@ -709,7 +709,7 @@ impl WifiIface {
 
         // A roam that fell back to full reconnection steers the retry
         // loop to its target BSSID. An explicitly preferred network
-        // (`npt up <SSID>`) outranks every hint: while a hinted quick
+        // (`zyri up <SSID>`) outranks every hint: while a hinted quick
         // scan runs, only a visible BSS of a preferred network counts
         // as a hit - another configured network's visible or known BSS
         // must not hijack the request, or the requested hidden SSID

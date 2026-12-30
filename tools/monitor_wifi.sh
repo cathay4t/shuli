@@ -3,7 +3,7 @@
 #
 # Capture everything needed to debug a WiFi disconnect/reconnect:
 #   - nl80211 netlink packets (commands, replies and events)
-#   - nipart/shuli events
+#   - zyri/shuli events
 #   - kernel messages
 #   - `iw event` stream
 #   - periodic interface/stations/power-save snapshots
@@ -16,7 +16,7 @@
 # Environment:
 #   WIFI_DEBUG_DIR      output root (default: ~/tmp/wifi_debug)
 #   WIFI_IFACE          wireless interface (default: first interface from iw)
-#   NIPART_SERVICE      systemd unit to log (default: nipart.service)
+#   ZYRI_SERVICE        systemd unit to log (default: zyri.service)
 #   CHUNK               seconds per capture file (default: 600)
 #   SNAPSHOT_INTERVAL   seconds between state snapshots (default: 30)
 #
@@ -35,7 +35,7 @@ BASE="${WIFI_DEBUG_DIR:-$HOME/tmp/wifi_debug}"
 CHUNK="${CHUNK:-600}"
 SNAPSHOT_INTERVAL="${SNAPSHOT_INTERVAL:-30}"
 IFACE="${WIFI_IFACE:-}"
-SERVICE="${NIPART_SERVICE:-nipart.service}"
+SERVICE="${ZYRI_SERVICE:-zyri.service}"
 
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=()
@@ -127,13 +127,13 @@ log "session=$SESSION iface=${IFACE:-none} chunk=${CHUNK}s snapshot=${SNAPSHOT_I
     uptime
     hostname
     echo
-    echo "=== nipart ==="
+    echo "=== zyri ==="
     if have systemctl; then
         systemctl show "$SERVICE" \
             -p ActiveEnterTimestamp -p ExecMainStartTimestamp \
             -p ExecMainPID --no-pager 2>&1
     fi
-    for bin in nipart nipart-plugin-wifi; do
+    for bin in zyri zyrid; do
         path=$(command -v "$bin" 2>/dev/null || true)
         if [ -n "$path" ]; then
             sha256sum "$path" 2>&1 || true
@@ -189,7 +189,7 @@ Files:
   nl80211-*.pcapng   nl80211 netlink packets (commands, replies, events)
   nl80211-*.tcpdump.log / .tshark.log
                      capture diagnostics (check for dropped packets)
-  nipart-events.log  filtered nipart/shuli events
+  zyri-events.log    filtered zyri/shuli events
   kernel.log         live kernel log
   iw-events.log      nl80211 event stream with timestamps
   snapshots.log      interface/station/power-save snapshots
@@ -245,7 +245,7 @@ tshark -r "$FAMILY_ALL" \
     || true
 rm -f "$FAMILY_ALL"
 
-# Kernel log, nipart/shuli events, and the nl80211 event stream.
+# Kernel log, zyri/shuli events, and the nl80211 event stream.
 "${SUDO[@]}" journalctl -k -f -n 0 -o short-iso-precise \
     >"$SESSION/kernel.log" 2>&1 &
 BGPIDS+=("$!")
@@ -253,8 +253,8 @@ BGPIDS+=("$!")
 "${SUDO[@]}" journalctl -u "$SERVICE" -f -n 0 -o short-iso-precise \
     2>/dev/null |
     grep -E --line-buffered \
-        'shuli_wifi|nipart_plugin_wifi|WIFI connected|WIFI .* state|connection lost|disconnect|reconnect|nl80211|DHCP|Failed; retrying|PMKSA|EAPOL|4-way|SAE|assoc|auth|driver/firmware|WARN|ERROR' \
-        >"$SESSION/nipart-events.log" 2>&1 &
+        'shuli_wifi|zyri|WIFI connected|WIFI .* state|connection lost|disconnect|reconnect|nl80211|DHCP|Failed; retrying|PMKSA|EAPOL|4-way|SAE|assoc|auth|driver/firmware|WARN|ERROR' \
+        >"$SESSION/zyri-events.log" 2>&1 &
 BGPIDS+=("$!")
 
 "${SUDO[@]}" stdbuf -oL iw event -t >"$SESSION/iw-events.log" 2>&1 &

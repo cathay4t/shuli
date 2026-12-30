@@ -73,7 +73,7 @@
    rekeying and recovery, NAT-T, DPD, ownership-scoped XFRM cleanup, and XFRM
    acquire/expire monitoring. Add the `ipsecs` section to `shulid`, XFRM
    interface creation, address/route/DNS application, transactional Child SA
-   installation, interface-only local configs, and the `nipart_flow`
+   installation, interface-only local configs, and the `zyri_flow`
    public-API example. (1ecbe62, 2b8afad, 56fa906)
  - Add wired MACsec/MKA support with SAK rotation and group membership, MKA
    algorithm-agility and MACsec capability validation, MACsec key redaction,
@@ -363,7 +363,7 @@
    hybrid consumer routers) now reports `ErrorKind::NoSupport` with a
    user-facing reason such as `TKIP WPA2 is not supported` instead of
    the generic `ErrorKind::SsidNotFound`. `WifiError` also carries the
-   SSID the error is about, so an API user (e.g. nipart's wifi plugin)
+   SSID the error is about, so an API user (e.g. zyri's wifi plugin)
    can fail the matching connection wait with the real reason. (5c38027)
 
 ### Bug fixes
@@ -371,7 +371,7 @@
    scan or authentication when the re-applied list carries the same
    networks in a different order, or when the current target is still
    configured unchanged. A boot-time hand-off re-sending the saved
-   profiles (e.g. nipart's wifi plugin) can no longer kill a 4-way
+   profiles (e.g. zyri's wifi plugin) can no longer kill a 4-way
    handshake mid-flight and cost the retry backoff. (91b389d, bf3e35c)
  - The first connection-attempt failure after client start retries
    after 2 seconds instead of the full 10-second scan-retry backoff,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Minimal nipart-like consumer of the public shuli-ipsec API.
+//! Minimal zyri-like consumer of the public shuli-ipsec API.
 //!
 //! It negotiates one PSK point-to-point tunnel, creates the XFRM
 //! interface, installs the Child SA, and removes exactly the objects it
@@ -11,7 +11,7 @@
 //! - `IPSEC_PSK` (pre-shared key),
 //! - `IPSEC_IFACE` (optional XFRM interface name).
 //!
-//! Run with `cargo run -p shuli-ipsec --example nipart_flow` as root.
+//! Run with `cargo run -p shuli-ipsec --example zyri_flow` as root.
 
 use std::{
     collections::HashMap,

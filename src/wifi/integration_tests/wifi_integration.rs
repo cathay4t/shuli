@@ -2345,8 +2345,8 @@ async fn wifi_client_reports_tkip_group_as_no_support() {
     let mut client = WifiClient::init(vec![config]).await.expect("init");
 
     // The AP is on air with an unsupported security mode: the client
-    // must report NoSupport (not a generic "SSID not found") so nipart
-    // can fail `npt wifi connect` with the real reason.
+    // must report NoSupport (not a generic "SSID not found") so zyri
+    // can fail `zyri wifi connect` with the real reason.
     let err = run_until_connected(&mut client, 5)
         .await
         .expect_err("a TKIP-group AP must not connect");
@@ -2388,7 +2388,7 @@ async fn wifi_client_update_networks_during_scan_does_not_race_next_scan() {
         "client should be scanning when update_networks() is called"
     );
 
-    // Mirror the forced re-apply used by nipart at boot: clear the list
+    // Mirror the forced re-apply used by zyri at boot: clear the list
     // and then restore it while the first scan is still in flight.
     client
         .update_networks(TEST_NIC, Vec::new())
@@ -4481,7 +4481,7 @@ async fn wifi_client_ap_disconnect_after_association_retries() {
 /// armed before the link was lost keeps delivering scan results. Those
 /// events are not authentication progress and must not re-arm the
 /// authentication timeout, otherwise the attempt hangs forever (the
-/// original report needed `systemctl restart nipart`).
+/// original report needed `systemctl restart zyri`).
 #[rstest]
 #[tokio::test]
 async fn wifi_client_stalled_handshake_times_out_despite_pno_results() {

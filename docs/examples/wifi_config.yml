@@ -1,6 +1,6 @@
 # shulid WiFi configuration: WPA2/WPA3-Personal and open networks.
 #
-# Shulid targets small systems that do not want to run Nipart for full
+# Shulid targets small systems that do not want to run Zyri for full
 # network management. Hence only the most common use cases are provided:
 # fully static and fully dynamic IP configuration.
 ---

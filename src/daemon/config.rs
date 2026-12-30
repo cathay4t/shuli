@@ -4,7 +4,7 @@
 //!
 //! `ShuliConfig` is deserialized from the YAML config file
 //! (`/etc/shuli/config.yml` or `$1`).  It targets small systems
-//! that don't run nipart: full static or full dynamic (DHCP).
+//! that don't run zyri: full static or full dynamic (DHCP).
 
 use std::{
     fs,

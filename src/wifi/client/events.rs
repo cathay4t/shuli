@@ -2525,7 +2525,7 @@ impl WifiIface {
                 self.link.fourway.as_ref().and_then(|fw| fw.key_id());
             // Record everything the completion needs before the first
             // await: a caller may drop this `run()` future at any await
-            // (nipart multiplexes requests with `select!`), and the
+            // (zyri multiplexes requests with `select!`), and the
             // Message 3 event has already been consumed. `finish_fourway`
             // then resumes from the interrupted step on the next call.
             self.link.pending_fourway = Some(FourWayCompletion {
