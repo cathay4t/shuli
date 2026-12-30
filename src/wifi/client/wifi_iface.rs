@@ -1776,15 +1776,27 @@ impl WifiIface {
         // rejects the next AUTHENTICATE with -EALREADY.
         let connected =
             connection_is_live(self.state, self.roam.pre_roam_state);
-        let connected_network_kept = connected
-            && networks.iter().any(|network| {
-                network.ssid == old_ssid
-                    && network.matches_bssid(&self.link.bss_info.bssid)
-            });
+        let kept_network = if connected {
+            networks
+                .iter()
+                .find(|network| {
+                    network.ssid == old_ssid
+                        && network.matches_bssid(&self.link.bss_info.bssid)
+                })
+                .cloned()
+        } else {
+            None
+        };
 
-        if connected && connected_network_kept {
+        if let Some(network) = kept_network {
+            let disable_wowlan = self.link.network.wowlan && !network.wowlan;
+            self.link.network = network;
             self.core.config.networks = networks;
             self.scan.reset_rotation();
+            self.roam.reset_cqm();
+            if disable_wowlan && self.wowlan.armed {
+                self.disarm_wowlan().await?;
+            }
             log::info!(
                 "network list updated, keeping connection to {old_ssid}: [{}]",
                 self.core.config.ssids().collect::<Vec<_>>().join(", ")

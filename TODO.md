@@ -45,14 +45,6 @@ Priority: high. Needs maintainer feedback.
 `Email`, `DerAsn1Dn`, or `KeyId` identities. DN/Email matching semantics
 need maintainer confirmation.
 
-## WiFi: `update_networks()` leaves stale `link.network`
-
-Priority: medium.
-
-When keeping a live connection, `update_networks()` doesn't refresh
-`link.network`, so later reconnects and roam decisions use old passwords,
-roaming thresholds, WoWLAN, OCV, or SAE settings.
-
 ## WiFi: `WifiNetworkConfig` Debug exposes passwords
 
 Priority: medium.
