@@ -3,9 +3,12 @@
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "enterprise")]
 use shuli_core::EapConfig;
-use wl_nl80211::{ETH_ALEN, Ieee80211CipherSuite};
+use wl_nl80211::Ieee80211CipherSuite;
 
-use crate::scan::{WifiBssInfo, WifiMdieInfo, WifiSecurityType};
+use crate::{
+    ETH_ALEN,
+    scan::{WifiBssInfo, WifiMdieInfo, WifiSecurityType},
+};
 
 /// Default roam threshold: matches iwd's `RoamThreshold` (-70 dBm).
 pub const DEFAULT_ROAM_THRESHOLD_DBM: i32 = -70;

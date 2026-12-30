@@ -29,7 +29,7 @@ mod integration_tests;
 
 #[cfg(feature = "enterprise")]
 pub use shuli_core::EapConfig;
-pub(crate) use wl_nl80211::ETH_ALEN;
+pub(crate) const ETH_ALEN: usize = 6;
 pub use wl_nl80211::Ieee80211CipherSuite;
 
 pub(crate) use self::{client::WifiIface, nl80211::ShuliNl80211Connection};

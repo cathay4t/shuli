@@ -25,7 +25,6 @@
 //! with XXKey = PMK for both FT-PSK and FT-SAE.
 
 use sha2::{Digest, Sha256};
-use wl_nl80211::ETH_ALEN;
 
 use super::kdf::kdf;
 use crate::{
@@ -39,6 +38,7 @@ pub const FT_KCK_LEN: usize = 16;
 pub const FT_KEK_LEN: usize = 16;
 pub const FT_TK_LEN: usize = 16;
 pub const FT_R1KH_ID_LEN: usize = 6;
+const ETH_ALEN: usize = 6;
 
 /// Result of the PMK-R0 derivation: the key and its name (PMKR0Name).
 #[derive(Debug, Clone)]
