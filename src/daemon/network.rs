@@ -172,7 +172,7 @@ impl ResolvConf for SystemResolvConf {
     }
 
     fn write(&mut self, contents: &str) -> io::Result<()> {
-        std::fs::write(RESOLV_CONF, contents)
+        ip::replace_resolv_conf(contents.as_bytes())
     }
 
     fn remove(&mut self) -> io::Result<()> {

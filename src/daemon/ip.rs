@@ -7,7 +7,10 @@
 //! Applies addresses, default routes, and DNS settings to the
 //! WiFi interface after authentication completes.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    io::Write as _,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use crate::{
     config::{DnsConfig, IpConfig},
@@ -496,15 +499,41 @@ async fn current_default_routes(
     Ok(result)
 }
 
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+const RESOLV_CONF_ETC_TMP: &str = "/etc/.resolv.shulid-tmp.conf";
+const RESOLV_CONF_TMP: &str = "/tmp/resolv.shulid-tmp.conf";
+
+/// Replace `/etc/resolv.conf` atomically via a temporary file.
+pub(crate) fn replace_resolv_conf(contents: &[u8]) -> std::io::Result<()> {
+    let (mut file, tmp_path, tmp_dir) =
+        match std::fs::File::create(RESOLV_CONF_ETC_TMP) {
+            Ok(file) => (file, RESOLV_CONF_ETC_TMP, "/etc"),
+            Err(_) => (
+                std::fs::File::create(RESOLV_CONF_TMP)?,
+                RESOLV_CONF_TMP,
+                "/tmp",
+            ),
+        };
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp_path, RESOLV_CONF)?;
+    std::fs::File::open("/etc")?.sync_all()?;
+    if tmp_dir != "/etc" {
+        std::fs::File::open(tmp_dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 pub(crate) fn write_resolv_conf(dns: &DnsConfig) -> Result<(), DaemonError> {
     let content = render_resolv_conf(dns);
-    std::fs::write("/etc/resolv.conf", &content).map_err(|e| {
+    replace_resolv_conf(content.as_bytes()).map_err(|e| {
         DaemonError::new(
             DaemonErrorKind::Io,
-            format!("write /etc/resolv.conf: {e}"),
+            format!("write {RESOLV_CONF}: {e}"),
         )
     })?;
-    log::info!("Updated /etc/resolv.conf");
+    log::info!("Updated {RESOLV_CONF}");
     Ok(())
 }
 
