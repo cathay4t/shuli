@@ -773,6 +773,25 @@ fn test_unencrypted_key_data_is_rejected() {
 }
 
 #[test]
+fn test_empty_msg3_key_data_cannot_bypass_ocv() {
+    let pmk = [0x01u8; 32];
+    let mut state = WifiFourWayState::new_with_ap_ies(
+        &pmk,
+        WifiMicAlg::AesCmac,
+        [0x03u8; 6],
+        [0x04u8; 6],
+        vec![],
+        vec![],
+        vec![],
+    );
+    state.set_ocv(true, oci(81, 1), 2412);
+    state.process_message_1(&[0x55u8; 32], 1, 0).unwrap();
+    let msg3 = build_msg3(&state, 2, &[0x55u8; 32], false);
+    let err = state.process_message_3(&msg3).unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("oci"), "{err}");
+}
+
+#[test]
 fn test_bad_group_rekey_mic_does_not_advance_replay_counter() {
     let pmk = [0x11u8; 32];
     let mut state = WifiFourWayState::new_with_ap_ies(

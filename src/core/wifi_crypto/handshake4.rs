@@ -469,14 +469,10 @@ impl WifiFourWayState {
                 "MIC mismatch",
             ));
         }
-        self.replay_counter = frame.replay_counter;
-        self.replay_counter_set = true;
-        self.pending_replay_counter = None;
-
         // Unwrap the key data and parse its KDEs: GTK plus (with PMF) the
         // IGTK / BIGTK and the AP's RSNE / RSNXE.
         let mut kdes = Ieee80211KeyDataKdes::default();
-        if !frame.key_data.is_empty() {
+        let plain = if !frame.key_data.is_empty() {
             let kek = self.kek().ok_or_else(|| {
                 CoreError::new(
                     CoreErrorKind::HandshakeFailed,
@@ -490,41 +486,53 @@ impl WifiFourWayState {
                 ));
             }
             let plain = aes_key_unwrap(&kek, &frame.key_data)?;
-            // verify the AP's OCI before accepting the
-            // message.
-            if self.ocv {
-                crate::wifi_crypto::ocv::verify_oci(&plain, self.freq_mhz)?;
-            }
             kdes = parse_key_data_kdes(&plain);
-            // Extended Key ID - the AP must send a Key ID
-            // KDE (0/1) when it negotiated the feature; anything else
-            // fails the handshake.
-            if self.ext_key_id {
-                let key_id = kdes.key_id.ok_or_else(|| {
-                    CoreError::new(
-                        CoreErrorKind::HandshakeFailed,
-                        "Extended Key ID handshake without a Key ID KDE",
-                    )
-                })?;
-                if key_id > 1 {
-                    return Err(CoreError::new(
-                        CoreErrorKind::HandshakeFailed,
-                        format!("invalid Extended Key ID {key_id}"),
-                    ));
-                }
-                self.key_id = Some(key_id);
-            } else {
-                self.key_id = None;
-            }
-            // fail the handshake when the AP's RSNE / RSNXE in
-            // Message 3 differ from the beacon/probe response copies
-            // (802.11-2020 §12.7.6.4 downgrade protection).
-            self.validate_ap_ies(&kdes)?;
-            if let Some((idx, gtk)) = &kdes.gtk {
-                self.gtk_index = *idx;
-                self.gtk = Some(gtk.clone());
-            }
+            Some(plain)
+        } else {
+            None
+        };
+        // Every security check below must also apply to an empty Key
+        // Data field, which otherwise bypasses OCV, Extended Key ID, and
+        // RSNE/RSNXE downgrade protection.
+        if self.ocv {
+            crate::wifi_crypto::ocv::verify_oci(
+                plain.as_deref().unwrap_or(&[]),
+                self.freq_mhz,
+            )?;
         }
+        // Extended Key ID - the AP must send a Key ID
+        // KDE (0/1) when it negotiated the feature; anything else
+        // fails the handshake.
+        if self.ext_key_id {
+            let key_id = kdes.key_id.ok_or_else(|| {
+                CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
+                    "Extended Key ID handshake without a Key ID KDE",
+                )
+            })?;
+            if key_id > 1 {
+                return Err(CoreError::new(
+                    CoreErrorKind::HandshakeFailed,
+                    format!("invalid Extended Key ID {key_id}"),
+                ));
+            }
+            self.key_id = Some(key_id);
+        } else {
+            self.key_id = None;
+        }
+        // fail the handshake when the AP's RSNE / RSNXE in
+        // Message 3 differ from the beacon/probe response copies
+        // (802.11-2020 §12.7.6.4 downgrade protection).
+        self.validate_ap_ies(&kdes)?;
+        if let Some((idx, gtk)) = &kdes.gtk {
+            self.gtk_index = *idx;
+            self.gtk = Some(gtk.clone());
+        }
+        // Commit replay and pending counters only after all validation
+        // succeeded.
+        self.replay_counter = frame.replay_counter;
+        self.replay_counter_set = true;
+        self.pending_replay_counter = None;
 
         // Message 3 is authentic: promote the staged PTK.
         if let Some(tptk) = self.tptk.take() {

@@ -53,13 +53,6 @@ FT variants are looked up in the PMKSA cache but never inserted, so FT
 PMKSA caching is dead code. Decide whether to implement FT PMKSA entries
 or drop the lookup.
 
-## Core: Four-way Message 3 with empty Key Data bypasses checks
-
-Priority: high.
-
-Empty key data skips OCV, Extended Key ID, and RSNE/RSNXE downgrade
-checks. The replay counter is also advanced before key data validation.
-
 ## Core: EAP-TLS server accepts non-empty ACK for protected success
 
 Priority: high.
