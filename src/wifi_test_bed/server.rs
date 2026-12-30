@@ -85,7 +85,17 @@ pub(crate) async fn run(options: ApOptions) -> Result<(), String> {
     .map_err(|error| format!("failed to accept station: {error}"))?;
     let mut connection = Connection::new(stream)
         .map_err(|error| format!("failed to initialize connection: {error}"))?;
-    let hello = connection.recv().await?;
+    let hello = timeout(
+        Duration::from_secs(options.station_timeout_secs),
+        connection.recv(),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "timed out after {} seconds waiting for station hello",
+            options.station_timeout_secs
+        )
+    })??;
     if protocol::field_str(&hello, "type") != Some("hello") {
         return Err("station did not send a hello message".to_string());
     }

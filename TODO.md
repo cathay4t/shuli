@@ -29,13 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## WiFi test bed: No timeout waiting for hello
-
-Priority: medium.
-
-The server waits indefinitely for the station's first `hello` after
-accepting a connection, blocking all cases.
-
 ## WiFi test bed: `run_optional` ignores non-zero exit status
 
 Priority: medium.
