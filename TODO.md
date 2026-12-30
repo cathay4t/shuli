@@ -29,14 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## Wired: EAP retransmission fires in a tight loop
-
-Priority: high.
-
-`retry_in()`/`tick()` use `last_rx_at.or(last_tx_at)`. After the first
-retransmission at `t+2s`, `last_rx_at` remains older than `last_tx_at`,
-so the next tick retransmits immediately and exhausts the retry budget.
-
 ## Wired: EAPOL frames are accepted without address filtering
 
 Priority: high.

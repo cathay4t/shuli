@@ -207,12 +207,20 @@ impl EapSession {
         self.last_tx_at = Some(now);
     }
 
+    fn retry_reference(&self) -> Option<Instant> {
+        match (self.last_rx_at, self.last_tx_at) {
+            (Some(rx), Some(tx)) => Some(rx.max(tx)),
+            (Some(time), None) | (None, Some(time)) => Some(time),
+            (None, None) => None,
+        }
+    }
+
     /// Return how long remains before the next retransmission.
     pub(crate) fn retry_in(&self, now: Instant) -> Option<Duration> {
         if self.state != EapState::Authenticating {
             return None;
         }
-        let reference = self.last_rx_at.or(self.last_tx_at)?;
+        let reference = self.retry_reference()?;
         let deadline = reference + Duration::from_secs(EAP_RETRY_SECS);
         Some(deadline.saturating_duration_since(now))
     }
@@ -222,7 +230,7 @@ impl EapSession {
         if self.state != EapState::Authenticating {
             return EapTick::None;
         }
-        let Some(reference) = self.last_rx_at.or(self.last_tx_at) else {
+        let Some(reference) = self.retry_reference() else {
             self.state = EapState::Failed;
             return EapTick::Failed;
         };

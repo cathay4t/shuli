@@ -135,6 +135,15 @@ fn retransmitted_request_replays_the_cached_response() {
         session.tick(retry_at),
         EapTick::Send(EapolEapFrame::build(&expected))
     );
+    assert_eq!(
+        session.tick(retry_at + Duration::from_millis(1)),
+        EapTick::None,
+        "consecutive retransmissions must wait a full interval"
+    );
+    assert_eq!(
+        session.tick(retry_at + Duration::from_secs(EAP_RETRY_SECS)),
+        EapTick::Send(EapolEapFrame::build(&expected))
+    );
 }
 
 #[test]
