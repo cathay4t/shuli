@@ -334,7 +334,7 @@ Add this dependency to your Cargo.toml:
 
 ```toml
 [dependencies.shuli-wifi]
-version = "0.5.0"
+version = "0.6.0"
 ```
 
 A `WifiClient` manages one or more wifi-phy interfaces with a single

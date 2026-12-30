@@ -1,4 +1,103 @@
 # Changelog
+## [0.6.0] - 2026-12-30
+### Breaking changes
+ - Rename public API types consistently with crate prefixes: `Wifi*` for
+   WiFi station, scan, and crypto types; `Ap*` for AP configuration and
+   security types; and `Ipsec*` for IPsec configuration, identity, and
+   selector types. Rename XFRM and Child SA handles to `XfrmInstallSpec`,
+   `XfrmInstalledChildSa`, `IpsecChildSaHandle`, and
+   `IpsecChildSaRemovalReason`, and remove the IPsec `EapConfig` alias.
+   (7118d6e, 3e3d63f, 4029dff, f521071, abbe7b0, e6db93e)
+ - Give each crate its own error type: move `WifiError` from `shuli-core`
+   to `shuli-wifi`, add `ApError`, `WiredError`, and daemon-local
+   `DaemonError`, keep `CoreError` internal to `shuli-core`, remove
+   `shuli_core::Error`, and re-export `WifiError` and `ErrorKind` from
+   `shuli-ap` and `shuli-wired`. (79825b9, eaa09ce)
+ - Flatten `shuli-core` exports at the crate root, stop leaking rustls
+   types, and replace rustls-taking EAP-TLS constructors and PEM parsers
+   with opaque core APIs and `EapTlsConfig::from_pem`. Hide IPsec internal
+   modules behind flat crate re-exports and move the fuzz codec entry
+   point to `shuli_ipsec::fuzzing::ikev2`. (e29e58d, e519f03)
+ - Mark extensible AP and IPsec enums non-exhaustive, make AP, IPsec, and
+   MACsec configuration structs non-exhaustive with `new()` and chainable
+   `with_*` builders, and hide `IpNet` fields behind `address()` and
+   `prefix_len()` getters that preserve address-family validation.
+   (fc26660, 2cc7632, 618385d)
+ - Align public constructors and naming: rename AP `SaePwe` variants to
+   `H2E`/`HnP` while preserving YAML names, expose `ApConfig::validate()`,
+   drop the `WiredClient::init` compatibility constructor, add builders for
+   `EapConfig`, WiFi network/hint configs, and scan results, and expose
+   the named `WifiScanResult` type for scan dump entries. (c3d8307,
+   ca1026d)
+ - Rename the `WifiNetworkConfig` `prefered` field and `set_prefered`
+   method to `preferred` and `set_preferred`, including the daemon YAML
+   field and examples. (8af5c90)
+ - Map WiFi scanning and scheduled-scan wait states to a new
+   `WifiLinkStatus::Scanning` instead of `Connecting`. (35be4ac)
+ - Reject IPsec PSKs shorter than 16 bytes, reject SHA-1 PRF and integrity
+   transforms unless the connection sets `allow_legacy_sha1`, and require
+   an IKE Diffie-Hellman group in configured proposals. (8afde30)
+
+### New features
+ - Detect system resume with an event-driven timerfd monitor on
+   `CLOCK_REALTIME` changes and `CLOCK_BOOTTIME` advancement instead of
+   polling. Resume events refresh WiFi snapshots, expedite pending
+   IP-configuration retries, and trigger a fast association re-check and
+   reconnect; document the `WifiClient::notify_resume()` contract.
+   (40cfd6e, 5b0ba0e)
+
+### Bug fixes
+ - Bind IKEv2 peer certificates to the claimed Email, DER ASN.1 DN, or
+   KeyId identity instead of skipping identity validation after chain
+   verification. Treat `Any` as a wildcard only for the configured remote
+   identity, enforce a single EKU policy (`ipsecIKE`,
+   `anyExtendedKeyUsage`, the role-specific TLS EKU, or no EKU), and
+   enforce keyUsage digitalSignature or nonRepudiation when KeyUsage is
+   present. (f282068)
+ - Replace `/etc/resolv.conf` atomically via a temporary file in `/etc`
+   (falling back to `/tmp` when needed), `fsync`ing the temporary file
+   and affected directories before and after rename. (afcb0a7)
+ - Warn when the `shulid` configuration file has insecure permissions or
+   ownership. (02f936a)
+
+### Testing
+ - Set Key MIC Present in the unencrypted Message 3 fixture so the
+   EAPOL-Key parser exercises the intended rejection path. (3b3b1be)
+ - Pin fuzz smoke builds to the rustc host target and add a regression
+   test verifying every cargo-fuzz invocation passes the target triple.
+   (74114d1)
+ - Update the IKEv2 fuzz target for the `IpsecIdentity` rename. (23cfa06)
+
+### Documentation
+ - Add the shuli logo as `docs/logo.svg` and `docs/logo.png`. (65fa625)
+ - Document mode 600 installation for `/etc/shuli/config.yml` in the
+   README and `shulid(8)`. (f7a9efb)
+ - Rename nipart references to zyri across documentation, comments, tests,
+   and tools, including the `zyri_flow` example. (4d40ef0)
+ - Update the `ipsec_plan.md` public API sketch for the prefixed type
+   names. (ca4041e)
+ - Remove outdated `PLAN.md`, `AP_PLAN.md`, and `TODO.md` documents.
+   (38f1fd0, f739d8a, 6ec9a3b)
+ - Update the Rust library example to depend on `shuli-wifi` 0.6.0.
+
+### CI, build, dependencies, and other changes
+ - Reorganize the repository layout: move developer helpers and benchmark
+   code under `tools/`, documentation assets, design notes, examples, man
+   pages, and RFC references under `docs/`, and test fixtures under
+   `tests/`; update CI, fixture paths, benchmark entry points, and
+   documentation links. (617cb8c)
+ - Replace hand-built XFRM netlink messages with `xfrmnetlink` 1.0.0-rc1
+   state, policy, and event builders and typed error classification.
+   (77cf7e8)
+ - Pin `wl-nl80211` to `1.0.0-rc2` in the workspace and fuzz manifests
+   after API-breaking `1.0.0-rc3`, and define project-private `ETH_ALEN`
+   constants instead of importing the now crate-private constant.
+   (2ab2178, 351a808)
+ - Run only the integration test module in the hwsim CI job with directed
+   readiness scans, AP channel hints, and channel-scoped scans to cut test
+   time, add a configurable directed-scan timeout for DFS, and use verbose
+   pytest output so stalled tests are easier to locate. (e36f253, c5921b5)
+
 ## [0.5.0] - 2026-12-19
 ### Breaking changes
  - N/A
