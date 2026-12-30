@@ -97,6 +97,34 @@ fn lease_resource_plan_detects_address_and_route_changes() {
 }
 
 #[test]
+fn lease_renewal_keeps_resources_shared_by_old_and_new_plans() {
+    let address = IpResource::Address {
+        if_index: 7,
+        address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+        prefix_length: 24,
+    };
+    let old_route = IpResource::Route {
+        if_index: 7,
+        destination: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        prefix_length: 0,
+        gateway: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+        metric: None,
+    };
+    let new_route = IpResource::Route {
+        if_index: 7,
+        destination: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        prefix_length: 0,
+        gateway: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 254)),
+        metric: None,
+    };
+    let old = vec![address.clone(), old_route];
+    let new = vec![address, new_route];
+    let stale = stale_resources(&old, &new);
+    assert_eq!(stale.len(), 1);
+    assert!(matches!(stale[0], IpResource::Route { .. }));
+}
+
+#[test]
 fn lease_dns_is_derived_from_dhcp_dns_servers() {
     let mut lease = DhcpV4Lease::default();
     assert_eq!(lease_dns(&lease), None);

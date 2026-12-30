@@ -11,14 +11,6 @@ currently discard reply header flags. Once those crates expose
 the shuli call sites instead of applying possibly inconsistent state.
 Track the crate-side work in their TODO.md files.
 
-## Daemon: DHCP renewal removes the still-active address
-
-Priority: high.
-
-When a renewed lease changes only the route plan, `run_lease_session()`
-applies the new resources and then removes every old resource, deleting
-the address that both plans share.
-
 ## Daemon: Failed DHCP apply leaks partial resources
 
 Priority: high.

@@ -266,7 +266,9 @@ async fn run_lease_session<C, A>(
                     if new_plan != plan {
                         match applier.apply(&interface, &new_lease).await {
                             Ok(new_resources) => {
-                                applier.remove(&resources).await;
+                                let stale =
+                                    stale_resources(&resources, &new_resources);
+                                applier.remove(&stale).await;
                                 resources = new_resources;
                                 plan = new_plan;
                             }
@@ -309,6 +311,16 @@ async fn run_lease_session<C, A>(
         }
     }
     applier.remove(&resources).await;
+}
+
+fn stale_resources(
+    old: &[IpResource],
+    new: &[IpResource],
+) -> Vec<IpResource> {
+    old.iter()
+        .filter(|resource| !new.contains(resource))
+        .cloned()
+        .collect()
 }
 
 /// Human-readable renewal phase used for logs and tests. `None` means
