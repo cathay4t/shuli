@@ -53,13 +53,6 @@ FT variants are looked up in the PMKSA cache but never inserted, so FT
 PMKSA caching is dead code. Decide whether to implement FT PMKSA entries
 or drop the lookup.
 
-## Core: EAP-TLS server accepts non-empty ACK for protected success
-
-Priority: high.
-
-After protected success, any non-empty EAP-TLS response can complete the
-handshake instead of requiring an empty EAP-TLS ACK.
-
 ## Core: EAP-TLS reassembly state survives framing errors
 
 Priority: medium.

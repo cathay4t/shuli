@@ -224,6 +224,11 @@ impl EapTlsServer {
             }
             return Ok(EapServerMethodAction::Respond(self.next_tx_fragment()));
         }
+        if self.awaiting_success_ack {
+            return Err(tls_err(
+                "EAP-TLS protected success requires an empty ACK",
+            ));
+        }
 
         // RFC 5216 receive-side fragmentation.
         if flags & EAP_TLS_FLAG_L != 0 {
@@ -307,9 +312,6 @@ impl EapTlsServer {
         }
         self.queue_tls_output(out);
         if self.tx_queue.is_empty() {
-            if self.awaiting_success_ack {
-                return Ok(EapServerMethodAction::Complete);
-            }
             return Ok(EapServerMethodAction::Respond(build_tls_message(&[])));
         }
         Ok(EapServerMethodAction::Respond(self.next_tx_fragment()))
