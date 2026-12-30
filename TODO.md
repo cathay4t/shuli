@@ -45,14 +45,6 @@ Priority: high. Needs maintainer feedback.
 `Email`, `DerAsn1Dn`, or `KeyId` identities. DN/Email matching semantics
 need maintainer confirmation.
 
-## WiFi: Background roam scan aborted on healthy signal
-
-Priority: high.
-
-`process_roam_scan_results()` returns early when the live signal is above
-the threshold even for proactive background scans, so the healthy-link
-safety net never selects a strictly stronger BSS.
-
 ## WiFi: BTM and RRM frames not sender-validated
 
 Priority: high.

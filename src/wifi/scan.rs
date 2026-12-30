@@ -851,6 +851,8 @@ impl WifiIface {
         // before any early return so it cannot steer a later roam scan.
         let post_connect = self.roam.post_connect_scan;
         self.roam.post_connect_scan = false;
+        let background = self.roam.background_scan;
+        self.roam.background_scan = false;
         if let Err(e) = self.collect_scan_candidates().await {
             log::warn!("roam scan failed: {e}");
             return;
@@ -878,11 +880,12 @@ impl WifiIface {
         let current_signal = match self.current_signal_dbm().await {
             Ok(Some(live)) => {
                 // The current link is healthy again - stay instead of
-                // roaming to a possibly weaker BSS. The post-connect
-                // best-BSS scan deliberately ignores a healthy signal:
-                // it exists to move to a strictly stronger BSS even when
-                // the current one is perfectly usable.
+                // roaming to a possibly weaker BSS. The proactive
+                // post-connect and background scans deliberately ignore
+                // a healthy signal: they exist to move to a strictly
+                // stronger BSS even when the current one is usable.
                 if !post_connect
+                    && !background
                     && let Some(threshold) = self.roam_threshold()
                     && live >= threshold
                 {
@@ -896,7 +899,7 @@ impl WifiIface {
             }
             _ => scan_dump_current,
         };
-        let strict = self.roam.background_scan;
+        let strict = background;
         // Same-network candidates: any BSS of the *connected* SSID (its
         // security family, FT or not) that is not weaker than the current
         // one. A different configured SSID only qualifies through the
