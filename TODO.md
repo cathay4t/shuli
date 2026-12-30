@@ -29,13 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## WiFi test bed: Unbounded protocol line reads
-
-Priority: medium.
-
-`Connection::recv()` uses an unlimited `read_line()`, allowing a peer to
-exhaust memory in the privileged test-bed process.
-
 ## WiFi test bed: No timeout waiting for hello
 
 Priority: medium.

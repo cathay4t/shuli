@@ -12,6 +12,7 @@ use tokio::{
 };
 
 pub(crate) const PROTOCOL_VERSION: u64 = 1;
+const MAX_PROTOCOL_MESSAGE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Connection {
     reader: BufReader<OwnedReadHalf>,
@@ -44,15 +45,31 @@ impl Connection {
     }
 
     pub(crate) async fn recv(&mut self) -> Result<Value, String> {
-        let mut line = String::new();
-        let count =
-            self.reader.read_line(&mut line).await.map_err(|error| {
+        let mut line = Vec::new();
+        loop {
+            let buf = self.reader.fill_buf().await.map_err(|error| {
                 format!("failed to read protocol message: {error}")
             })?;
-        if count == 0 {
-            return Err("peer closed the control connection".to_string());
+            if buf.is_empty() {
+                return Err("peer closed the control connection".to_string());
+            }
+            let (used, complete) = match buf.iter().position(|&b| b == b'\n') {
+                Some(position) => (position + 1, true),
+                None => (buf.len(), false),
+            };
+            if line.len() + used > MAX_PROTOCOL_MESSAGE_BYTES {
+                return Err(format!(
+                    "protocol message exceeds {MAX_PROTOCOL_MESSAGE_BYTES} \
+                     bytes"
+                ));
+            }
+            line.extend_from_slice(&buf[..used]);
+            self.reader.consume(used);
+            if complete {
+                break;
+            }
         }
-        serde_json::from_str(&line)
+        serde_json::from_slice(&line)
             .map_err(|error| format!("invalid protocol message: {error}"))
     }
 }

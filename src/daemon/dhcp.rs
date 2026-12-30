@@ -313,10 +313,7 @@ async fn run_lease_session<C, A>(
     applier.remove(&resources).await;
 }
 
-fn stale_resources(
-    old: &[IpResource],
-    new: &[IpResource],
-) -> Vec<IpResource> {
+fn stale_resources(old: &[IpResource], new: &[IpResource]) -> Vec<IpResource> {
     old.iter()
         .filter(|resource| !new.contains(resource))
         .cloned()
