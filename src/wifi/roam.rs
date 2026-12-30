@@ -175,6 +175,13 @@ fn signal_poll_interval(threshold: i32, signal: i32) -> SignalPollInterval {
     }
 }
 
+fn management_frame_from_current_ap(
+    header: &Ieee80211MgmtHeader,
+    bssid: [u8; 6],
+) -> bool {
+    header.sa == bssid && header.bssid == bssid
+}
+
 impl WifiIface {
     /// Register for the action frames roaming needs: WNM (category 10)
     /// so BTM Requests reach us (802.11-2020 §11.11.9), and the 802.11k
@@ -714,6 +721,19 @@ impl WifiIface {
             log::debug!("BTM Request ignored: FullMAC firmware owns roaming");
             return;
         }
+        if !management_frame_from_current_ap(
+            &frame.header,
+            self.link.bss_info.bssid,
+        ) {
+            log::debug!(
+                "BTM Request ignored: sender {:02x?} BSSID {:02x?} does not \
+                 match {:02x?}",
+                frame.header.sa,
+                frame.header.bssid,
+                self.link.bss_info.bssid
+            );
+            return;
+        }
         if !matches!(
             self.state,
             WifiState::ConnectedWithoutOffloadRekey
@@ -784,6 +804,19 @@ impl WifiIface {
         &mut self,
         frame: &Ieee80211ActionFrameNeighborReportResponse,
     ) {
+        if !management_frame_from_current_ap(
+            &frame.header,
+            self.link.bss_info.bssid,
+        ) {
+            log::debug!(
+                "802.11k response ignored: sender {:02x?} BSSID {:02x?} does \
+                 not match {:02x?}",
+                frame.header.sa,
+                frame.header.bssid,
+                self.link.bss_info.bssid
+            );
+            return;
+        }
         let Some(dialog) = self.roam.pending_nr_dialog else {
             log::trace!(
                 "802.11k Neighbor Report Response without pending request"

@@ -6,6 +6,32 @@ use super::*;
 use crate::config::WifiSaePwe;
 
 #[test]
+fn management_frames_must_come_from_the_connected_bss() {
+    let ap = [0x02, 0, 0, 0, 0, 0x11];
+    let other = [0x02, 0, 0, 0, 0, 0x22];
+    let sta = [0x02, 0, 0, 0, 0, 0x33];
+    let valid =
+        Ieee80211MgmtHeader::new(Ieee80211FrameTypeMgmt::Action, sta, ap, ap);
+    assert!(management_frame_from_current_ap(&valid, ap));
+
+    let spoofed_sa = Ieee80211MgmtHeader::new(
+        Ieee80211FrameTypeMgmt::Action,
+        sta,
+        other,
+        ap,
+    );
+    assert!(!management_frame_from_current_ap(&spoofed_sa, ap));
+
+    let wrong_bssid = Ieee80211MgmtHeader::new(
+        Ieee80211FrameTypeMgmt::Action,
+        sta,
+        ap,
+        other,
+    );
+    assert!(!management_frame_from_current_ap(&wrong_bssid, ap));
+}
+
+#[test]
 fn connected_wait_is_bounded_by_the_post_connect_deadline() {
     let now = std::time::Instant::now();
     let delay = std::time::Duration::from_secs(POST_CONNECT_SCAN_DELAY_SECS);

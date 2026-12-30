@@ -45,13 +45,6 @@ Priority: high. Needs maintainer feedback.
 `Email`, `DerAsn1Dn`, or `KeyId` identities. DN/Email matching semantics
 need maintainer confirmation.
 
-## WiFi: BTM and RRM frames not sender-validated
-
-Priority: high.
-
-WNM BTM requests and RRM neighbor reports are accepted without checking
-the sender BSSID against the connected AP.
-
 ## WiFi: BTM target discards the matched network config
 
 Priority: high.
