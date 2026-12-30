@@ -11,14 +11,6 @@ currently discard reply header flags. Once those crates expose
 the shuli call sites instead of applying possibly inconsistent state.
 Track the crate-side work in their TODO.md files.
 
-## Daemon: DHCP DNS updates overwrite configured static DNS
-
-Priority: high.
-
-`DhcpUpdate::Lease` updates are applied unconditionally by
-`NetworkManager::update_dns()`, replacing static DNS configured for the
-network with DHCP-provided DNS and clearing it on renewals without DNS.
-
 ## Daemon: DHCP renewal removes the still-active address
 
 Priority: high.

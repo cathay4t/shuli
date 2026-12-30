@@ -8,7 +8,12 @@
 //! This module applies those decisions through a narrow async backend so
 //! ownership and cleanup can be tested without touching the kernel.
 
-use std::{collections::HashMap, future::Future, io, pin::Pin};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    io,
+    pin::Pin,
+};
 
 use tokio::sync::mpsc;
 
@@ -56,6 +61,7 @@ pub(crate) trait NetworkBackend {
 pub(crate) struct NetworkManager<B: NetworkBackend> {
     backend: B,
     applied: HashMap<String, (String, B::Applied)>,
+    static_dns: HashSet<String>,
 }
 
 impl<B: NetworkBackend> NetworkManager<B> {
@@ -63,6 +69,7 @@ impl<B: NetworkBackend> NetworkManager<B> {
         Self {
             backend,
             applied: HashMap::new(),
+            static_dns: HashSet::new(),
         }
     }
 
@@ -76,6 +83,8 @@ impl<B: NetworkBackend> NetworkManager<B> {
     ) -> Result<(), DaemonError> {
         let interface = request.interface.to_string();
         let ssid = request.ssid.to_string();
+        let static_dns = request.settings.dns.is_some();
+        self.static_dns.remove(&interface);
         if let Some((_old_ssid, old)) = self.applied.remove(&interface)
             && let Err(error) = self.backend.cleanup(&interface, old).await
         {
@@ -85,6 +94,9 @@ impl<B: NetworkBackend> NetworkManager<B> {
             );
         }
         let applied = self.backend.apply(request, updates).await?;
+        if static_dns {
+            self.static_dns.insert(interface.clone());
+        }
         self.applied.insert(interface, (ssid, applied));
         Ok(())
     }
@@ -100,6 +112,13 @@ impl<B: NetworkBackend> NetworkManager<B> {
         if !self.is_active(interface, ssid) {
             log::debug!(
                 "ignoring stale DHCP DNS update for {ssid} on {interface}"
+            );
+            return;
+        }
+        if self.static_dns.contains(interface) {
+            log::debug!(
+                "ignoring DHCP DNS update for {ssid} on {interface}; static \
+                 DNS is configured"
             );
             return;
         }
@@ -121,12 +140,14 @@ impl<B: NetworkBackend> NetworkManager<B> {
         let Some((_ssid, applied)) = self.applied.remove(interface) else {
             return Ok(());
         };
+        self.static_dns.remove(interface);
         self.backend.cleanup(interface, applied).await
     }
 
     pub(crate) async fn cleanup_all(&mut self) -> Result<(), DaemonError> {
         let entries: Vec<(String, (String, B::Applied))> =
             self.applied.drain().collect();
+        self.static_dns.clear();
         let mut first_error = None;
         for (interface, (_ssid, applied)) in entries {
             if let Err(error) = self.backend.cleanup(&interface, applied).await

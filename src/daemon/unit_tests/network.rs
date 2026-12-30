@@ -261,6 +261,43 @@ async fn dns_updates_are_filtered_by_the_active_ssid() {
     assert!(!manager.is_active("wlan0", "Old"));
 }
 
+#[tokio::test]
+async fn dhcp_dns_updates_do_not_overwrite_static_dns() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let backend = FakeBackend {
+        events: events.clone(),
+        ..Default::default()
+    };
+    let mut manager = NetworkManager::new(backend);
+    let mut settings = settings();
+    settings.dns = Some(DnsConfig {
+        nameservers: vec!["192.0.2.53".to_string()],
+        searches: Vec::new(),
+    });
+    let (updates, _updates_rx) = mpsc::unbounded_channel();
+    manager
+        .apply(
+            NetworkRequest {
+                interface: "wlan0",
+                ssid: "Home",
+                settings: &settings,
+            },
+            &updates,
+        )
+        .await
+        .unwrap();
+
+    manager.update_dns("wlan0", "Home", None);
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|event| !event.starts_with("dns")),
+        "static DNS must not be overwritten by DHCP updates"
+    );
+}
+
 #[test]
 fn dns_registry_restores_the_previous_owner() {
     let mut registry = DnsRegistry::default();
