@@ -473,11 +473,15 @@ impl XfrmManager {
             .map(|owned| owned.record.clone())
             .collect();
         for policy in &policies {
-            if let Err(error) = policy::delete(&self.handle, policy).await {
-                first_error.get_or_insert(error);
+            match policy::delete(&self.handle, policy).await {
+                Ok(()) => {
+                    self.policies.retain(|owned| owned.record.id != policy.id);
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
         }
-        self.policies.clear();
 
         let sas: Vec<SaRecord> = self.sas.keys().cloned().collect();
         for sa in &sas {
@@ -485,7 +489,6 @@ impl XfrmManager {
                 first_error.get_or_insert(error);
             }
         }
-        self.sas.clear();
 
         let interfaces: Vec<XfrmInterface> = self
             .interfaces
@@ -494,11 +497,15 @@ impl XfrmManager {
             .map(|owned| owned.interface.clone())
             .collect();
         for interface in &interfaces {
-            if let Err(error) = interface::delete(&self.rtnl, interface).await {
-                first_error.get_or_insert(error);
+            match interface::delete(&self.rtnl, interface).await {
+                Ok(()) => {
+                    self.interfaces.remove(&interface.name);
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
         }
-        self.interfaces.clear();
 
         match first_error {
             Some(error) => Err(error),

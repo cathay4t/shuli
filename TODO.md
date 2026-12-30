@@ -29,14 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## IPsec: Cleanup forgets objects whose deletion failed
-
-Priority: medium.
-
-`XfrmManager::cleanup_owned()` clears `policies`, `sas`, and `interfaces`
-even when deletion failed, so a later cleanup cannot retry and the
-kernel objects leak.
-
 ## IPsec: XFRM selector conversion broadens ranges
 
 Priority: high. Needs maintainer feedback.
