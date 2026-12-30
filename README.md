@@ -304,7 +304,7 @@ Build and install the daemons, the systemd units, and the default config:
 cargo build --release
 sudo install -Dm755 target/release/shulid /usr/bin/shulid
 sudo install -Dm644 packaging/shulid.service /etc/systemd/system/shulid.service
-sudo install -Dm644 docs/examples/wifi_config.yml /etc/shuli/config.yml
+sudo install -Dm600 docs/examples/wifi_config.yml /etc/shuli/config.yml
 sudo install -Dm755 target/release/shuli-apd /usr/bin/shuli-apd
 sudo install -Dm755 target/release/shuli-apctl /usr/bin/shuli-apctl
 sudo install -Dm644 packaging/shuli-apd.service /etc/systemd/system/shuli-apd.service
