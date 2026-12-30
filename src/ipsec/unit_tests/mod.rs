@@ -699,24 +699,257 @@ fn certificate_eku_depends_on_peer_role() {
     ))
     .unwrap();
 
+    let server_id = IpsecIdentity::Fqdn("eap-tls.test".to_string());
+    let client_id = IpsecIdentity::KeyId(vec![
+        0x85, 0x58, 0xd8, 0xdd, 0xdf, 0xb4, 0xab, 0x82, 0xb3, 0xc0, 0xaf, 0x8a,
+        0x17, 0x8e, 0x72, 0x1f, 0xf4, 0x20, 0x0b, 0xb8,
+    ]);
     verify_peer(
         &ca,
         &server,
-        &IpsecIdentity::Fqdn("eap-tls.test".to_string()),
+        &IpsecIdentity::Any,
+        &server_id,
         PeerRole::Responder,
     )
     .unwrap();
-    verify_peer(&ca, &client, &IpsecIdentity::Any, PeerRole::Initiator)
-        .unwrap();
+    verify_peer(
+        &ca,
+        &client,
+        &IpsecIdentity::Any,
+        &client_id,
+        PeerRole::Initiator,
+    )
+    .unwrap();
 
     assert!(
-        verify_peer(&ca, &server, &IpsecIdentity::Any, PeerRole::Initiator)
-            .is_err()
+        verify_peer(
+            &ca,
+            &server,
+            &IpsecIdentity::Any,
+            &server_id,
+            PeerRole::Initiator,
+        )
+        .is_err()
     );
     assert!(
-        verify_peer(&ca, &client, &IpsecIdentity::Any, PeerRole::Responder)
+        verify_peer(
+            &ca,
+            &client,
+            &IpsecIdentity::Any,
+            &client_id,
+            PeerRole::Responder,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn certificate_identity_matches_the_claimed_identity() {
+    use crate::ikev2::auth::cert::{
+        PeerRole, certificate_subject_der, parse_certificates, verify_peer,
+    };
+
+    let dir = std::env::temp_dir()
+        .join(format!("shuli-ipsec-certid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ca_key = dir.join("ca.key");
+    let ca_cert = dir.join("ca.pem");
+    let ok = openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=shuli-identity-test-ca",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_cert.to_str().unwrap(),
+    ]);
+    if !ok {
+        eprintln!("skipping certificate identity test: openssl unavailable");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let issue = |name: &str, cn: &str, extension: &str| -> Vec<u8> {
+        let key = dir.join(format!("{name}.key"));
+        let csr = dir.join(format!("{name}.csr"));
+        let cert = dir.join(format!("{name}.pem"));
+        let ext = dir.join(format!("{name}.ext"));
+        std::fs::write(&ext, extension).unwrap();
+        assert!(openssl(&[
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            &format!("/CN={cn}"),
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            csr.to_str().unwrap(),
+        ]));
+        assert!(openssl(&[
+            "x509",
+            "-req",
+            "-days",
+            "1",
+            "-in",
+            csr.to_str().unwrap(),
+            "-CA",
+            ca_cert.to_str().unwrap(),
+            "-CAkey",
+            ca_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-extfile",
+            ext.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+        ]));
+        std::fs::read(cert).unwrap()
+    };
+
+    let alice_pem = issue(
+        "alice",
+        "alice",
+        "subjectAltName=email:alice@example.test,DNS:alice.example.test\\
+         nextendedKeyUsage=1.3.6.1.5.5.7.3.17\nkeyUsage=critical,\
+         digitalSignature\nsubjectKeyIdentifier=hash\n",
+    );
+    let bob_pem = issue(
+        "bob",
+        "bob",
+        "subjectAltName=email:bob@example.test,DNS:bob.example.test\\
+         nextendedKeyUsage=1.3.6.1.5.5.7.3.17\nkeyUsage=critical,\
+         digitalSignature\nsubjectKeyIdentifier=hash\n",
+    );
+    let code_signing_pem = issue(
+        "mallory",
+        "mallory",
+        "subjectAltName=email:mallory@example.test\\
+         nextendedKeyUsage=codeSigning\nkeyUsage=critical,digitalSignature\n",
+    );
+    let bad_ku_pem = issue(
+        "badku",
+        "badku",
+        "subjectAltName=email:badku@example.test\nextendedKeyUsage=1.3.6.1.5.\
+         5.7.3.17\nkeyUsage=keyAgreement\n",
+    );
+
+    let ca = parse_certificates(&std::fs::read(&ca_cert).unwrap()).unwrap();
+    let alice = parse_certificates(&alice_pem).unwrap();
+    let bob = parse_certificates(&bob_pem).unwrap();
+    let code_signing = parse_certificates(&code_signing_pem).unwrap();
+    let bad_ku = parse_certificates(&bad_ku_pem).unwrap();
+
+    let alice_email = IpsecIdentity::Email("alice@example.test".into());
+    let bob_email = IpsecIdentity::Email("bob@example.test".into());
+    verify_peer(&ca, &alice, &alice_email, &alice_email, PeerRole::Initiator)
+        .unwrap();
+    verify_peer(&ca, &alice, &alice_email, &alice_email, PeerRole::Responder)
+        .unwrap();
+    assert!(
+        verify_peer(
+            &ca,
+            &bob,
+            &alice_email,
+            &alice_email,
+            PeerRole::Initiator,
+        )
+        .is_err()
+    );
+    assert!(
+        verify_peer(
+            &ca,
+            &bob,
+            &IpsecIdentity::Any,
+            &alice_email,
+            PeerRole::Initiator
+        )
+        .is_err()
+    );
+    assert!(
+        verify_peer(
+            &ca,
+            &bob,
+            &IpsecIdentity::Any,
+            &bob_email,
+            PeerRole::Initiator
+        )
+        .is_ok()
+    );
+    assert!(
+        verify_peer(&ca, &bob, &alice_email, &bob_email, PeerRole::Initiator,)
             .is_err()
     );
+
+    let alice_dn =
+        IpsecIdentity::DerAsn1Dn(certificate_subject_der(&alice[0]).unwrap());
+    let bob_dn =
+        IpsecIdentity::DerAsn1Dn(certificate_subject_der(&bob[0]).unwrap());
+    verify_peer(&ca, &alice, &alice_dn, &alice_dn, PeerRole::Initiator)
+        .unwrap();
+    assert!(
+        verify_peer(&ca, &bob, &alice_dn, &alice_dn, PeerRole::Initiator)
+            .is_err()
+    );
+    verify_peer(&ca, &bob, &bob_dn, &bob_dn, PeerRole::Initiator).unwrap();
+
+    let alice_hash = ring::digest::digest(
+        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+        &alice[0],
+    )
+    .as_ref()
+    .to_vec();
+    let alice_key = IpsecIdentity::KeyId(alice_hash);
+    verify_peer(&ca, &alice, &alice_key, &alice_key, PeerRole::Initiator)
+        .unwrap();
+    assert!(
+        verify_peer(&ca, &bob, &alice_key, &alice_key, PeerRole::Initiator)
+            .is_err()
+    );
+
+    let mallory_email = IpsecIdentity::Email("mallory@example.test".into());
+    assert!(
+        verify_peer(
+            &ca,
+            &code_signing,
+            &mallory_email,
+            &mallory_email,
+            PeerRole::Initiator,
+        )
+        .is_err()
+    );
+    assert!(
+        verify_peer(
+            &ca,
+            &code_signing,
+            &mallory_email,
+            &mallory_email,
+            PeerRole::Responder,
+        )
+        .is_err()
+    );
+
+    let bad_ku_email = IpsecIdentity::Email("badku@example.test".into());
+    assert!(
+        verify_peer(
+            &ca,
+            &bad_ku,
+            &bad_ku_email,
+            &bad_ku_email,
+            PeerRole::Initiator,
+        )
+        .is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

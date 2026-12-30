@@ -976,17 +976,13 @@ impl<T: IkeTransportIo> Runner<T> {
         let initiator_id = find_id(&payloads, true)
             .ok_or_else(|| IpsecError::ike("IKE_AUTH without IDi"))?;
         let id_body = id_payload_body(initiator_id);
-        if !peer
-            .remote
-            .identity
-            .matches(&initiator_id_identity(initiator_id)?)
-        {
+        let initiator_identity = initiator_id_identity(initiator_id)?;
+        if !peer.remote.identity.matches(&initiator_identity) {
             return Err(IpsecError::new(
                 IpsecErrorKind::Identity,
                 format!(
                     "peer identity {} does not match configured identity {}",
-                    initiator_id_identity(initiator_id)?,
-                    peer.remote.identity
+                    initiator_identity, peer.remote.identity
                 ),
             ));
         }
@@ -1037,7 +1033,8 @@ impl<T: IkeTransportIo> Runner<T> {
                 crate::ikev2::auth::cert::verify_peer(
                     &config.ca_certificates,
                     &chain,
-                    &initiator_id_identity(initiator_id)?,
+                    &peer.remote.identity,
+                    &initiator_identity,
                     crate::ikev2::auth::cert::PeerRole::Initiator,
                 )?;
                 let signed = auth::signed_octets(
@@ -1273,6 +1270,7 @@ impl<T: IkeTransportIo> Runner<T> {
                 crate::ikev2::auth::cert::verify_peer(
                     &config.ca_certificates,
                     &chain,
+                    &peer.remote.identity,
                     &responder_identity,
                     crate::ikev2::auth::cert::PeerRole::Responder,
                 )?;
