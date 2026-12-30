@@ -303,22 +303,34 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
 }
 
 fn run_optional(program: &str, args: &[&str]) -> Result<(), String> {
-    if Command::new(program)
+    match Command::new(program)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok()
     {
-        Ok(())
-    } else {
-        Err(format!("{program} {} did not run", args.join(" ")))
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => {
+            Err(format!("{program} {} failed with {status}", args.join(" ")))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "failed to run {program} {}: {error}",
+            args.join(" ")
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ap_interface_limit, ext_feature_supported};
+    use super::{ap_interface_limit, ext_feature_supported, run_optional};
+
+    #[test]
+    fn run_optional_rejects_nonzero_exit_and_ignores_missing_programs() {
+        assert!(run_optional("true", &[]).is_ok());
+        assert!(run_optional("false", &[]).is_err());
+        assert!(run_optional("shuli-program-that-does-not-exist", &[]).is_ok());
+    }
 
     #[test]
     fn ap_interface_limit_uses_the_largest_advertised_combination() {

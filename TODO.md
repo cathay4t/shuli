@@ -29,14 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## WiFi test bed: `run_optional` ignores non-zero exit status
-
-Priority: medium.
-
-`run_optional()` treats any spawned command as successful even when the
-command exits non-zero, hiding failures such as interface mode or address
-flush errors.
-
 ## WiFi test bed: BTM target ignores the primary BSSID
 
 Priority: medium.
