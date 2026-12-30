@@ -1539,6 +1539,9 @@ impl ApDaemon {
                 self.handle_assoc(index, sa, subtype, raw).await
             }
             STYPE_DEAUTH | STYPE_DISASSOC => {
+                let if_index = self.bss[index].if_index;
+                let _ =
+                    nl::delete_station(&mut self.handle, if_index, sa).await;
                 self.bss[index].remove_station(sa);
                 Ok(())
             }

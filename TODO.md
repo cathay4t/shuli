@@ -61,13 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## AP: Station deauth/disassoc does not delete the kernel station
-
-Priority: high.
-
-Userspace station-initiated deauth/disassoc removal only drops local
-state; the kernel station and its keys stay installed.
-
 ## AP: `allocate_aid` can loop forever at full capacity
 
 Priority: medium.
