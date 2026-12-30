@@ -385,7 +385,7 @@ pub(crate) struct TestModeOverride {
 /// advertises a managed-roaming capability (802.11v BSS Transition or
 /// 802.11k Neighbor Report). BTM (802.11v) Requests are honoured
 /// regardless of `roaming`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WifiNetworkConfig {
     pub ssid: String,
@@ -462,6 +462,37 @@ pub struct WifiNetworkConfig {
     /// for lossless PTK rekeys.  Requires driver support and an
     /// AES-CC pairwise cipher; opt-in per network, defaults to `false`.
     pub ext_key_id: bool,
+}
+
+impl std::fmt::Debug for WifiNetworkConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("WifiNetworkConfig");
+        debug
+            .field("ssid", &self.ssid)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("bssid", &self.bssid)
+            .field("hints", &self.hints)
+            .field("preferred", &self.preferred)
+            .field("roaming", &self.roaming)
+            .field("roaming_threshold", &self.roaming_threshold)
+            .field(
+                "switch_ssid_lower_than_dbm",
+                &self.switch_ssid_lower_than_dbm,
+            )
+            .field("wowlan", &self.wowlan)
+            .field("hidden", &self.hidden)
+            .field("sae_pwe", &self.sae_pwe)
+            .field(
+                "sae_password_id",
+                &self.sae_password_id.as_ref().map(|_| "<redacted>"),
+            )
+            .field("sae_group", &self.sae_group)
+            .field("ocv", &self.ocv)
+            .field("ext_key_id", &self.ext_key_id);
+        #[cfg(feature = "enterprise")]
+        debug.field("eap", &self.eap.is_some());
+        debug.finish_non_exhaustive()
+    }
 }
 
 impl WifiNetworkConfig {

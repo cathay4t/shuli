@@ -281,6 +281,18 @@ fn eap_config_defaults_to_none_and_can_be_set() {
 }
 
 #[test]
+fn debug_redacts_wifi_secrets() {
+    let mut network = WifiNetworkConfig::new("Home");
+    network
+        .set_password("super-secret")
+        .set_sae_password_id(Some("secret-id"));
+    let debug = format!("{network:?}");
+    assert!(debug.contains("Home"));
+    assert!(!debug.contains("super-secret"));
+    assert!(!debug.contains("secret-id"));
+}
+
+#[test]
 fn sae_password_id_defaults_to_none_and_can_be_set() {
     let mut network = WifiNetworkConfig::new("Home-WIFI");
     assert!(

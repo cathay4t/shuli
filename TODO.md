@@ -45,13 +45,6 @@ Priority: high. Needs maintainer feedback.
 `Email`, `DerAsn1Dn`, or `KeyId` identities. DN/Email matching semantics
 need maintainer confirmation.
 
-## WiFi: `WifiNetworkConfig` Debug exposes passwords
-
-Priority: medium.
-
-The derived `Debug` implementation prints plaintext Wi-Fi passwords and
-SAE password identifiers.
-
 ## WiFi: FT PMKSA caching semantics
 
 Priority: medium. Needs maintainer feedback.
