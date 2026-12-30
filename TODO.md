@@ -118,13 +118,6 @@ Priority: medium.
 The 5 GHz country channel sequence generates nonexistent `1 mod 4`
 channels and omits real UNII-3 channels 149-177.
 
-## AP: `parse_hex` panics on non-ASCII input
-
-Priority: medium.
-
-Byte slicing of a filtered UTF-8 `String` can panic on multibyte input
-from control commands.
-
 ## AP: `shuli-apd -c` missing argument uses default config
 
 Priority: medium.

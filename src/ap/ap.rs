@@ -870,6 +870,9 @@ fn parse_hex(value: &str) -> Result<Vec<u8>, String> {
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && *c != ':')
         .collect();
+    if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("invalid neighbor subelement hex {value:?}"));
+    }
     if !digits.len().is_multiple_of(2) {
         return Err(format!(
             "neighbor subelements need an even number of hex digits, got \

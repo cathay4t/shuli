@@ -1107,3 +1107,9 @@ fn build_eap_config_loads_mschapv2_and_md5_users() {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(no_users);
 }
+
+#[test]
+fn parse_hex_rejects_non_ascii_input_without_panicking() {
+    assert!(super::parse_hex("aéb").is_err());
+    assert_eq!(super::parse_hex("0a:FF").unwrap(), vec![0x0a, 0xff]);
+}
