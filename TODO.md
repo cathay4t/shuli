@@ -53,13 +53,6 @@ FT variants are looked up in the PMKSA cache but never inserted, so FT
 PMKSA caching is dead code. Decide whether to implement FT PMKSA entries
 or drop the lookup.
 
-## Core: EAP-TLS reassembly state survives framing errors
-
-Priority: medium.
-
-Malformed or truncated EAP-TLS fragments return an error without
-clearing reassembly state, poisoning subsequent messages.
-
 ## Core: SAE H2E hash and P-521 bit length
 
 Priority: high. Needs maintainer feedback.

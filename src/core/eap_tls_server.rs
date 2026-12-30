@@ -233,6 +233,8 @@ impl EapTlsServer {
         // RFC 5216 receive-side fragmentation.
         if flags & EAP_TLS_FLAG_L != 0 {
             if body.len() < 5 {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(tls_err(
                     "EAP-TLS message with L bit but no length field",
                 ));
@@ -240,6 +242,8 @@ impl EapTlsServer {
             let len =
                 u32::from_be_bytes(body[1..5].try_into().unwrap()) as usize;
             if len > 65_535 {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(tls_err(
                     "EAP-TLS message length exceeds the reassembly limit",
                 ));
@@ -247,6 +251,8 @@ impl EapTlsServer {
             if let Some(expected) = self.rx_expected_len
                 && expected as usize != len
             {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(tls_err(
                     "EAP-TLS fragments announce different lengths",
                 ));
@@ -273,6 +279,8 @@ impl EapTlsServer {
                 .is_none_or(|len| self.rx_fragments.len() as u32 == len);
         if !complete {
             if flags & EAP_TLS_FLAG_M == 0 {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(tls_err(
                     "short EAP-TLS message did not reach its announced length",
                 ));

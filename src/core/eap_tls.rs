@@ -366,6 +366,8 @@ impl EapMethod for EapTlsMethod {
         // TLS once all fragments arrived.
         if flags & EAP_TLS_FLAG_L != 0 {
             if body.len() < 5 {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(CoreError::new(
                     CoreErrorKind::HandshakeFailed,
                     "EAP-TLS message with L bit but no length field",
@@ -374,6 +376,8 @@ impl EapMethod for EapTlsMethod {
             let len =
                 u32::from_be_bytes(body[1..5].try_into().unwrap()) as usize;
             if len > 65_535 {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(CoreError::new(
                     CoreErrorKind::HandshakeFailed,
                     "EAP-TLS message length exceeds the reassembly limit",
@@ -382,6 +386,8 @@ impl EapMethod for EapTlsMethod {
             if let Some(expected) = self.rx_expected_len
                 && expected as usize != len
             {
+                self.rx_fragments.clear();
+                self.rx_expected_len = None;
                 return Err(CoreError::new(
                     CoreErrorKind::HandshakeFailed,
                     "EAP-TLS fragments announce different lengths",
