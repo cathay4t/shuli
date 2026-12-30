@@ -1930,6 +1930,7 @@ impl ApDaemon {
                 .await;
         };
         let bssid = self.bss[index].bssid;
+        let pmkr0_name = pmk_r0.name;
         let pmk_r1 = derive_pmk_r1(&pmk_r0, bssid, sta);
         let mut anonce = [0u8; 32];
         getrandom::fill(&mut anonce).expect("RNG");
@@ -1953,7 +1954,9 @@ impl ApDaemon {
             &bssid,
             &[],
         ));
-        if let Some(rsne) = ies::rsne(&self.bss[index].config) {
+        if let Some(rsne) =
+            ies::rsne_with_pmkid(&self.bss[index].config, Some(pmkr0_name))
+        {
             reply.extend_from_slice(&rsne);
         }
         self.send_auth_response_alg(index, sta, WLAN_AUTH_FT, 2, 0, &reply)

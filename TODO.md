@@ -75,13 +75,6 @@ Priority: high.
 `send_ft_reassoc_failure()` uses `assoc_resp_body()`, which hardcodes a
 zero success status, so clients see a successful reassociation.
 
-## AP: FT Authentication Response omits PMKR0Name PMKID
-
-Priority: high.
-
-The FT Authentication Response RSNE has no PMKID, so standard
-supplicants reject it.
-
 ## AP: `allocate_aid` can loop forever at full capacity
 
 Priority: medium.
