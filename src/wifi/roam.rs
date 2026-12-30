@@ -775,14 +775,14 @@ impl WifiIface {
 
         let target = self.pick_btm_target(btm);
         match target {
-            Some(target) => {
+            Some((target, target_network)) => {
                 self.send_btm_response(
                     btm.dialog_token,
                     Ieee80211BtmStatusCode::Accept,
                     Some(target.bssid),
                 )
                 .await;
-                self.start_roam(target, self.link.network.clone()).await;
+                self.start_roam(target, target_network).await;
             }
             None => {
                 log::info!("no usable BTM candidate; rejecting");
@@ -991,12 +991,12 @@ impl WifiIface {
     fn pick_btm_target(
         &mut self,
         btm: &Ieee80211BtmRequest,
-    ) -> Option<WifiBssInfo> {
+    ) -> Option<(WifiBssInfo, WifiNetworkConfig)> {
         for candidate in btm.candidates() {
             if candidate.bssid == self.link.bss_info.bssid {
                 continue;
             }
-            let Some((bss, _)) =
+            let Some((bss, network)) =
                 self.roam.last_scan_candidates.iter().find(|(b, network)| {
                     b.bssid == candidate.bssid
                         && network.matches_bssid(&b.bssid)
@@ -1018,7 +1018,7 @@ impl WifiIface {
                 );
                 continue;
             }
-            return Some(bss.clone());
+            return Some((bss.clone(), network.clone()));
         }
         None
     }

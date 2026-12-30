@@ -45,14 +45,6 @@ Priority: high. Needs maintainer feedback.
 `Email`, `DerAsn1Dn`, or `KeyId` identities. DN/Email matching semantics
 need maintainer confirmation.
 
-## WiFi: BTM target discards the matched network config
-
-Priority: high.
-
-`pick_btm_target()` returns only the BSS, and `handle_wnm_frame()` starts
-the roam with the current network config even if the BTM target belongs
-to another configured SSID.
-
 ## WiFi: `update_networks()` leaves stale `link.network`
 
 Priority: medium.
