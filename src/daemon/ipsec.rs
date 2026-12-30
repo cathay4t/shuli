@@ -99,13 +99,13 @@ pub(crate) fn run_ipsec(
                                         )
                                         .await;
                                     }
+                                    if let Some(lease) = client_lease(&lease) {
+                                        apply_dns(&lease);
+                                    }
                                 }
                                 Err(error) => {
                                     log::warn!("IPsec {connection}: install failed: {error}");
                                 }
-                            }
-                            if let Some(lease) = client_lease(&lease) {
-                                apply_dns(&lease);
                             }
                         }
                         IpsecEvent::ChildSaRemoved { connection, peer_index, reason } => {

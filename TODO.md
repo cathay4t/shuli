@@ -11,13 +11,6 @@ currently discard reply header flags. Once those crates expose
 the shuli call sites instead of applying possibly inconsistent state.
 Track the crate-side work in their TODO.md files.
 
-## Daemon: IPsec applies DNS after Child SA setup fails
-
-Priority: high.
-
-`run_ipsec()` calls `apply_dns()` even when `apply_child()` fails, so
-`/etc/resolv.conf` can point at a tunnel that has no SA, address, or route.
-
 ## Daemon: Wired reauthentication skips IP configuration
 
 Priority: high.
