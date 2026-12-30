@@ -159,10 +159,10 @@ struct GroupRekeyPending {
 
 fn station_blocks_group_rekey(station: &Station) -> bool {
     let initial_4way_pending = station.auth.is_some()
-        && !station
+        && station
             .wpa
             .as_ref()
-            .is_some_and(|handshake| handshake.keys_installed);
+            .is_some_and(|handshake| !handshake.keys_installed);
     initial_4way_pending
         || station.ptk_rekey.is_some()
         || station.group_rekey.is_some()

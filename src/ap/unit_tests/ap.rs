@@ -531,6 +531,13 @@ fn group_rekey_waits_for_station_key_handshakes() {
     assert!(!station_blocks_group_rekey(&station(
         false, false, false, false
     )));
+    let mut ft_station = station(true, false, false, false);
+    ft_station.wpa = None;
+    ft_station.ptk = Some(vec![0; 16]);
+    assert!(
+        !station_blocks_group_rekey(&ft_station),
+        "FT-reassociated stations must not block group rekey"
+    );
 }
 
 fn control_path(label: &str) -> PathBuf {

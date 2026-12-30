@@ -82,13 +82,6 @@ Priority: high.
 The FT Authentication Response RSNE has no PMKID, so standard
 supplicants reject it.
 
-## AP: FT-reassociated stations block group rekey
-
-Priority: high.
-
-`station_blocks_group_rekey()` treats FT stations (`wpa: None`,
-`ptk: Some`) as pending 4-way handshakes forever.
-
 ## AP: `allocate_aid` can loop forever at full capacity
 
 Priority: medium.
