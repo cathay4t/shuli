@@ -118,7 +118,10 @@ pub(crate) fn country_ie_from_rules(
     let spacing = if band == 2 { 1 } else { 4 };
     let channels: Vec<u32> = match band {
         2 => (1..=13).collect(),
-        5 => (36..=177).step_by(spacing as usize).collect(),
+        5 => (36..=144)
+            .step_by(spacing as usize)
+            .chain((149..=177).step_by(spacing as usize))
+            .collect(),
         6 => (1..=233).step_by(spacing as usize).collect(),
         _ => unreachable!(),
     };

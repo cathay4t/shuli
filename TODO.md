@@ -96,13 +96,6 @@ Priority: high.
 `station_blocks_group_rekey()` treats FT stations (`wpa: None`,
 `ptk: Some`) as pending 4-way handshakes forever.
 
-## AP: Country IE omits 5 GHz UNII-3 channels
-
-Priority: medium.
-
-The 5 GHz country channel sequence generates nonexistent `1 mod 4`
-channels and omits real UNII-3 channels 149-177.
-
 ## AP: `allocate_aid` can loop forever at full capacity
 
 Priority: medium.

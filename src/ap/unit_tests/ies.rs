@@ -205,6 +205,28 @@ fn country_element_uses_regulatory_rule_power() {
 }
 
 #[test]
+fn country_element_includes_5ghz_unii3_channels() {
+    let rules = [RegRule {
+        start_freq_mhz: 5735,
+        end_freq_mhz: 5850,
+        max_bandwidth_mhz: 80,
+        max_eirp_dbm: 20,
+        flags: 0,
+    }];
+    let radio = ApRadioConfig {
+        channel: 149,
+        hw_mode: "a".to_string(),
+        band: crate::config::ApRadioBand::Ghz5,
+        ieee80211d: true,
+        country: Some("US".to_string()),
+        ..Default::default()
+    };
+    let element =
+        country_ie_from_rules(*b"US", &rules, &radio, 149, &PhyIes::default());
+    assert_eq!(element, vec![EID_COUNTRY, 6, b'U', b'S', b' ', 149, 6, 20]);
+}
+
+#[test]
 fn six_ghz_country_element_uses_an_operating_triplet() {
     let rules = [RegRule {
         start_freq_mhz: 5950,
