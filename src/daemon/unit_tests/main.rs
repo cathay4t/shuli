@@ -52,6 +52,26 @@ fn macsec_entry(iface: Option<&str>) -> config::MacsecEntry {
 }
 
 #[test]
+fn config_permissions_warn_when_not_0600_or_not_root_owned() {
+    let path = Path::new("/etc/shuli/config.yml");
+    assert!(
+        config_permission_warning(path, 0o100600, 0).is_none(),
+        "root-owned 0600 config must not warn"
+    );
+
+    let mode_warning = config_permission_warning(path, 0o100644, 0).unwrap();
+    assert!(mode_warning.contains("0644"));
+    assert!(mode_warning.contains("expected mode 0600"));
+
+    let owner_warning =
+        config_permission_warning(path, 0o100600, 1000).unwrap();
+    assert!(owner_warning.contains("owner uid 1000"));
+    assert!(owner_warning.contains("expected mode 0600 and owner root (0)"));
+
+    assert!(config_permission_warning(path, 0o100640, 1000).is_some());
+}
+
+#[test]
 fn wired_macsec_ip_configures_macsec_dev() {
     let mut entry = ethernet_entry("eth0");
     entry.macsec = Some(macsec_entry(None));

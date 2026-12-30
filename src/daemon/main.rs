@@ -50,6 +50,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(config_path: &Path) -> Result<(), DaemonError> {
+    warn_if_insecure_config(config_path);
     let shuli_config = config::ShuliConfig::load(config_path)?;
     let wifis = &shuli_config.wifis;
     let ipsec_configs = shuli_config.ipsec_configs()?;
@@ -210,6 +211,44 @@ async fn run(config_path: &Path) -> Result<(), DaemonError> {
             )
         }))
     }
+}
+
+/// Warn when the config file is readable or writable by anyone other
+/// than its owner, or is not owned by root.
+fn warn_if_insecure_config(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            if let Some(warning) =
+                config_permission_warning(path, metadata.mode(), metadata.uid())
+            {
+                log::warn!("{warning}");
+            }
+        }
+        Err(error) => {
+            log::warn!(
+                "failed to inspect permissions of config file {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn config_permission_warning(
+    path: &Path,
+    mode: u32,
+    uid: u32,
+) -> Option<String> {
+    let mode = mode & 0o777;
+    if mode == 0o600 && uid == 0 {
+        return None;
+    }
+    Some(format!(
+        "config file {} has mode {mode:04o} and owner uid {uid}; expected \
+         mode 0600 and owner root (0)",
+        path.display()
+    ))
 }
 
 /// Observe the single multi-interface `WifiClient` until shutdown. The
