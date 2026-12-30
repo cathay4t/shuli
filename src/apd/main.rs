@@ -35,7 +35,11 @@ fn parse_config_path() -> PathBuf {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-c" | "--config" => {
-                path = args.next().map(PathBuf::from);
+                let Some(value) = args.next() else {
+                    eprintln!("{arg} requires a configuration file path");
+                    std::process::exit(2);
+                };
+                path = Some(PathBuf::from(value));
             }
             "-h" | "--help" => {
                 println!("usage: shuli-apd [-c <config.yml>]");

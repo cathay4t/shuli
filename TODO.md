@@ -118,13 +118,6 @@ Priority: medium.
 The 5 GHz country channel sequence generates nonexistent `1 mod 4`
 channels and omits real UNII-3 channels 149-177.
 
-## AP: `shuli-apd -c` missing argument uses default config
-
-Priority: medium.
-
-A trailing `-c` leaves the path unset and silently loads the default
-configuration instead of reporting an error.
-
 ## AP: `allocate_aid` can loop forever at full capacity
 
 Priority: medium.
