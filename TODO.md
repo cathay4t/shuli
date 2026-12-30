@@ -29,13 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## Wired: MKA MI collision leaves installed MACsec SAs
-
-Priority: high.
-
-On an MI collision `reset_mi()` clears in-memory state but never clears
-the kernel SAs, leaving old TX/RX keys installed until device shutdown.
-
 ## Wired: Peer SCI change leaves a stale RX SC
 
 Priority: high.

@@ -683,6 +683,29 @@ async fn duplicate_own_sci_with_a_different_mi_is_ignored() {
 }
 
 #[tokio::test]
+async fn mi_collision_clears_installed_macsec_sas() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let old_mi = session.mi;
+    let pdu = pdu_from(
+        &session,
+        old_mi,
+        [0x03, 0, 0, 0, 0, 2, 0, 1],
+        2,
+        false,
+        0xff,
+    );
+    let src = [0x02, 0, 0, 0, 0, 2];
+    session
+        .handle_frame(incoming(&session, src, &pdu))
+        .await
+        .unwrap();
+    assert_ne!(session.mi, old_mi);
+    assert!(session.io.ops.contains(&MacsecOp::ClearSas));
+    assert!(session.need_send);
+}
+
+#[tokio::test]
 async fn key_server_election_uses_priority_then_sci() {
     let config = test_config(true, 0x10);
     let mut session = test_session(&config);

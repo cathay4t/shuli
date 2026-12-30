@@ -1362,6 +1362,7 @@ impl<I: MkaIo> MkaSession<I> {
             // new one instead of ignoring each other forever.
             log::warn!("MKA MI collision detected; choosing a new MI");
             self.reset_mi();
+            self.io.clear_sas().await?;
             self.need_send = true;
             return Ok(());
         }
@@ -1448,6 +1449,7 @@ impl<I: MkaIo> MkaSession<I> {
         if collision {
             log::warn!("MKA MI collision detected; choosing a new MI");
             self.reset_mi();
+            self.io.clear_sas().await?;
             self.need_send = true;
             return Ok(());
         }
