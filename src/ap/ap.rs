@@ -2697,6 +2697,7 @@ impl ApDaemon {
                 &self.bss[index].config.security,
                 self.bss[index].legacy_band,
             ),
+            0,
             aid,
             &self.bss[index].rates,
             &security_ies,
@@ -2991,6 +2992,7 @@ impl ApDaemon {
                 &self.bss[index].config.security,
                 self.bss[index].legacy_band,
             ),
+            0,
             aid,
             &self.bss[index].rates,
             &response_ies,
@@ -3032,11 +3034,10 @@ impl ApDaemon {
         index: usize,
         sta: [u8; 6],
         capability: u16,
-        aid: u16,
+        _aid: u16,
     ) -> Result<(), ApError> {
         let bssid = self.bss[index].bssid;
-        let body =
-            ies::assoc_resp_body(capability, aid, &self.bss[index].rates, &[]);
+        let body = ies::assoc_resp_body(capability, 1, 0, &[], &[]);
         let mut frame = ies::mgmt_header(STYPE_REASSOC_RESP, sta, bssid, bssid);
         frame.extend_from_slice(&body);
         let if_index = self.bss[index].if_index;

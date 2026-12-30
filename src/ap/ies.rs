@@ -661,15 +661,18 @@ fn extended_capabilities(btm: bool, beacon_prot: bool) -> Vec<u8> {
 /// Association response frame body: capability, status, AID, rates.
 pub(crate) fn assoc_resp_body(
     capability: u16,
+    status: u16,
     aid: u16,
     rates: &[u8],
     extra_ies: &[u8],
 ) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&capability.to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes()); // status: success
+    body.extend_from_slice(&status.to_le_bytes());
     body.extend_from_slice(&(aid | 0xc000).to_le_bytes());
-    body.extend_from_slice(&supported_rates_ies(rates));
+    if !rates.is_empty() {
+        body.extend_from_slice(&supported_rates_ies(rates));
+    }
     body.extend_from_slice(extra_ies);
     body
 }

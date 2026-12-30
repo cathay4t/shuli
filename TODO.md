@@ -68,13 +68,6 @@ Priority: high.
 Userspace station-initiated deauth/disassoc removal only drops local
 state; the kernel station and its keys stay installed.
 
-## AP: FT reassociation failures report status success
-
-Priority: high.
-
-`send_ft_reassoc_failure()` uses `assoc_resp_body()`, which hardcodes a
-zero success status, so clients see a successful reassociation.
-
 ## AP: `allocate_aid` can loop forever at full capacity
 
 Priority: medium.

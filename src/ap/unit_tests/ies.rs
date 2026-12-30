@@ -417,7 +417,10 @@ fn association_response_puts_security_between_rm_and_extensions() {
     security_ies.extend_from_slice(&ie(ELEMENT_ID_FTIE, &[0u8; 4]));
     let response_ies =
         association_tail(&bss, &security_ies, &PhyIes::default());
-    let body = assoc_resp_body(1, 1, &G_RATES, &response_ies);
+    let body = assoc_resp_body(1, 0, 1, &G_RATES, &response_ies);
+    assert_eq!(&body[2..4], &[0, 0]);
+    let failure = assoc_resp_body(1, 1, 0, &[], &[]);
+    assert_eq!(failure, vec![1, 0, 1, 0, 0, 0xc0]);
     assert_eq!(
         ie_ids(&body[6..]),
         vec![
