@@ -29,15 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## Wired: EAPOL frames are accepted without address filtering
-
-Priority: high.
-
-`handle_eapol()` learns `peer_mac` from any unicast source before
-validating the frame and never filters the destination address or pins
-the authenticator MAC. Spoofed frames can corrupt CAK/CKN derivation and
-feed bogus input into the EAP state machine.
-
 ## Wired: MKA MI collision leaves installed MACsec SAs
 
 Priority: high.

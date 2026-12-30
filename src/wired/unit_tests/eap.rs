@@ -75,6 +75,44 @@ fn identity_request(identifier: u8) -> Vec<u8> {
 }
 
 #[test]
+fn eapol_frames_are_filtered_by_address() {
+    let local = [0x02, 0, 0, 0, 0, 1];
+    let authenticator = [0x02, 0, 0, 0, 0, 2];
+    let other = [0x02, 0, 0, 0, 0, 3];
+    let frame = |src, dst| EapolFrame {
+        src,
+        dst,
+        payload: Vec::new(),
+    };
+    assert!(eapol_frame_allowed(
+        local,
+        None,
+        &frame(authenticator, local)
+    ));
+    assert!(eapol_frame_allowed(
+        local,
+        None,
+        &frame(authenticator, PAE_GROUP_ADDR)
+    ));
+    assert!(!eapol_frame_allowed(
+        local,
+        None,
+        &frame(authenticator, other)
+    ));
+    assert!(!eapol_frame_allowed(local, None, &frame(local, local)));
+    assert!(!eapol_frame_allowed(
+        local,
+        None,
+        &frame([0x01, 0, 0, 0, 0, 3], local)
+    ));
+    assert!(!eapol_frame_allowed(
+        local,
+        Some(authenticator),
+        &frame(other, local)
+    ));
+}
+
+#[test]
 fn eapol_start_is_retransmitted_with_a_bounded_budget() {
     let mut session = fake_session(
         FakeMethod {

@@ -397,12 +397,30 @@ impl EapClient {
         frame: &EapolFrame,
         now: Instant,
     ) -> Result<(), WiredError> {
-        if frame.src != self.mac && frame.src[0] & 1 == 0 {
+        if !eapol_frame_allowed(self.mac, self.peer_mac, frame) {
+            log::debug!(
+                "ignoring EAPOL frame from {:02x?} to {:02x?}",
+                frame.src,
+                frame.dst
+            );
+            return Ok(());
+        }
+        let Some(eapol) = EapolEapFrame::parse(&frame.payload) else {
+            log::debug!(
+                "ignoring non-EAP EAPOL frame ({} bytes)",
+                frame.payload.len()
+            );
+            return Ok(());
+        };
+        if EapPacket::parse(&eapol.payload).is_none() {
+            log::warn!("unparseable EAP packet");
+            return Ok(());
+        }
+        let result = self.session.handle_payload(&frame.payload, now);
+        if result.is_ok() {
             self.peer_mac = Some(frame.src);
         }
-        if let EapHandle::Respond(response) =
-            self.session.handle_payload(&frame.payload, now)?
-        {
+        if let EapHandle::Respond(response) = result? {
             self.send_payload(&EapolEapFrame::build(&response))?;
         }
         Ok(())
@@ -529,6 +547,20 @@ pub(crate) struct EapolFrame {
     pub(crate) src: [u8; 6],
     pub(crate) dst: [u8; 6],
     pub(crate) payload: Vec<u8>,
+}
+
+fn eapol_frame_allowed(
+    local_mac: [u8; 6],
+    peer_mac: Option<[u8; 6]>,
+    frame: &EapolFrame,
+) -> bool {
+    if frame.dst != local_mac && frame.dst != PAE_GROUP_ADDR {
+        return false;
+    }
+    if frame.src == local_mac || frame.src[0] & 1 != 0 {
+        return false;
+    }
+    peer_mac.is_none_or(|peer| peer == frame.src)
 }
 
 pub(crate) fn recv_eapol_frame_full(
