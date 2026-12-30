@@ -1,6 +1,7 @@
 [package]
 name = "wifi-test-bed"
 description = "Two-host WiFi integration test bed for shuli-apd and shuli-wifi"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
