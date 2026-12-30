@@ -1,4 +1,15 @@
 # Changelog
+## [0.6.1] - 2026-12-30
+### Bug fixes
+ - Adapt WiFi and AP code to `wl-nl80211` 1.0.0-rc3, using the new
+   station and AP handles, structured event context and kinds, typed
+   hidden SSID enum, and `Ieee80211CapabilityInfo`. (b810255)
+
+### CI, build, dependencies, and other changes
+ - Upgrade `wl-nl80211` from `1.0.0-rc2` to `1.0.0-rc3` in the workspace
+   and fuzz manifests instead of pinning the release candidate.
+   (b810255, 02cf61e)
+
 ## [0.6.0] - 2026-12-30
 ### Breaking changes
  - Rename public API types consistently with crate prefixes: `Wifi*` for
