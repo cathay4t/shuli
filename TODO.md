@@ -11,13 +11,6 @@ currently discard reply header flags. Once those crates expose
 the shuli call sites instead of applying possibly inconsistent state.
 Track the crate-side work in their TODO.md files.
 
-## Daemon: Failed DHCP apply leaks partial resources
-
-Priority: high.
-
-`apply_dhcpv4_lease()` returns an error after installing the address and
-earlier routes without rolling them back.
-
 ## Daemon: IPsec applies DNS after Child SA setup fails
 
 Priority: high.

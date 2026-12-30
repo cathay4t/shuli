@@ -427,28 +427,35 @@ async fn apply_dhcpv4_lease(
     // (RFC 3442 option 121 and the Microsoft option 249 variant) are
     // intentionally rejected because they enable TunnelVision
     // (CVE-2024-3661).
-    for (destination, prefix_length, gateway) in dhcp_routes(lease) {
-        if prefix_length == 0 {
-            if let Some(route) = crate::ip::add_default_route(
-                &handle,
-                if_index,
-                IpAddr::V4(gateway),
-            )
-            .await?
-            {
+    let route_result = async {
+        for (destination, prefix_length, gateway) in dhcp_routes(lease) {
+            let route = if prefix_length == 0 {
+                crate::ip::add_default_route(
+                    &handle,
+                    if_index,
+                    IpAddr::V4(gateway),
+                )
+                .await?
+            } else {
+                crate::ip::add_route(
+                    &handle,
+                    if_index,
+                    destination,
+                    prefix_length,
+                    gateway,
+                )
+                .await?
+            };
+            if let Some(route) = route {
                 resources.push(route);
             }
-        } else if let Some(route) = crate::ip::add_route(
-            &handle,
-            if_index,
-            destination,
-            prefix_length,
-            gateway,
-        )
-        .await?
-        {
-            resources.push(route);
         }
+        Ok::<(), DaemonError>(())
+    }
+    .await;
+    if let Err(error) = route_result {
+        crate::ip::remove_ip_resources(&resources).await;
+        return Err(error);
     }
 
     Ok(resources)
