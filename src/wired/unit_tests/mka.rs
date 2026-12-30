@@ -683,6 +683,27 @@ async fn duplicate_own_sci_with_a_different_mi_is_ignored() {
 }
 
 #[tokio::test]
+async fn peer_sci_change_removes_the_stale_rx_sc() {
+    let config = test_config(false, 0xff);
+    let mut session = test_session(&config);
+    let old_sci = [0x51, 0, 0, 0, 0, 1, 0, 1];
+    let new_sci = [0x52, 0, 0, 0, 0, 2, 0, 1];
+    let mut peer = live_peer(0x51, old_sci);
+    peer.mn = 1;
+    peer.rx_installed = true;
+    session.peers.push(peer);
+    let pdu = pdu_from(&session, [0x51; MI_LEN], new_sci, 2, false, 0xff);
+    let src = [0x02, 0, 0, 0, 0, 2];
+    session
+        .handle_frame(incoming(&session, src, &pdu))
+        .await
+        .unwrap();
+    assert_eq!(session.peers[0].sci, new_sci);
+    assert!(!session.peers[0].rx_installed);
+    assert!(session.io.ops.contains(&MacsecOp::RemoveRxSc(old_sci)));
+}
+
+#[tokio::test]
 async fn mi_collision_clears_installed_macsec_sas() {
     let config = test_config(false, 0xff);
     let mut session = test_session(&config);

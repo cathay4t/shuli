@@ -1421,9 +1421,11 @@ impl<I: MkaIo> MkaSession<I> {
         if !is_new && self.peers[idx].mn >= pdu.basic.mn {
             return Ok(());
         }
+        let old_sci = self.peers[idx].sci;
+        let sci_changed = old_sci != pdu.basic.sci;
         let peer = &mut self.peers[idx];
         let changed = peer.mn != pdu.basic.mn
-            || peer.sci != pdu.basic.sci
+            || sci_changed
             || peer.priority != pdu.basic.priority
             || peer.key_server != pdu.basic.key_server
             || peer.macsec_desired != pdu.basic.macsec_desired
@@ -1436,8 +1438,15 @@ impl<I: MkaIo> MkaSession<I> {
         peer.macsec_desired = pdu.basic.macsec_desired;
         peer.macsec_capability = pdu.basic.macsec_capability;
         peer.last_seen = now;
+        if sci_changed {
+            peer.rx_installed = false;
+            peer.rx_ready = false;
+        }
         if changed {
             self.need_send = true;
+        }
+        if sci_changed && old_sci != [0u8; 8] {
+            self.io.remove_rx_sc(&old_sci).await?;
         }
 
         // MI collision: our MI was used with an MN we have not sent yet.

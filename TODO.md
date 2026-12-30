@@ -29,13 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## Wired: Peer SCI change leaves a stale RX SC
-
-Priority: high.
-
-When a live peer changes SCI, the old RX SC is never removed and
-`rx_installed` remains set, so no RX SA is installed for the new SCI.
-
 ## IPsec: Cleanup forgets objects whose deletion failed
 
 Priority: medium.
