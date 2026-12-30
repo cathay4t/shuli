@@ -96,13 +96,6 @@ Priority: high.
 `station_blocks_group_rekey()` treats FT stations (`wpa: None`,
 `ptk: Some`) as pending 4-way handshakes forever.
 
-## AP: 40 MHz center-channel index is off by two
-
-Priority: high.
-
-VHT/HE Operation center-channel indices use `channel + secondary * 4`
-instead of the correct `channel + secondary * 2`.
-
 ## AP: Country IE omits 5 GHz UNII-3 channels
 
 Priority: medium.

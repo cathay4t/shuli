@@ -257,7 +257,7 @@ fn vht40_derives_the_secondary_center_channel() {
     let phy = PhyIes::new(&radio, 5180, &capabilities).unwrap();
     assert_eq!(phy.ht_operation[3], 5);
     assert_eq!(phy.vht_operation[2], 0);
-    assert_eq!(phy.vht_operation[3], 40);
+    assert_eq!(phy.vht_operation[3], 38);
     assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(40)));
 }
 

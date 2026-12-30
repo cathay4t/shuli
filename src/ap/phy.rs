@@ -302,7 +302,7 @@ impl PhyIes {
                         radio.center_channel.unwrap_or_else(|| {
                             radio
                                 .channel
-                                .saturating_add_signed(i32::from(secondary) * 4)
+                                .saturating_add_signed(i32::from(secondary) * 2)
                         })
                     }
                     ApChannelWidth::Mhz80 => {
@@ -1111,7 +1111,7 @@ fn he_operation_ie(radio: &ApRadioConfig, six_ghz: bool) -> Vec<u8> {
             ApChannelWidth::Mhz20 => radio.channel as i32,
             ApChannelWidth::Mhz40 => {
                 radio.channel as i32
-                    + i32::from(radio.secondary_channel.unwrap_or(0) * 4)
+                    + i32::from(radio.secondary_channel.unwrap_or(0) * 2)
             }
             ApChannelWidth::Mhz80 => {
                 radio.center_channel.expect("validated center channel") as i32
