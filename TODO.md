@@ -82,13 +82,6 @@ Priority: high.
 The FT Authentication Response RSNE has no PMKID, so standard
 supplicants reject it.
 
-## AP: Group rekey leaves `psk_auth.group` stale
-
-Priority: high.
-
-Group rekey updates BSS and existing station keys but not the cached
-`psk_auth.group`; new WPA2-PSK stations receive stale group keys.
-
 ## AP: FT-reassociated stations block group rekey
 
 Priority: high.

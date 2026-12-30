@@ -2314,6 +2314,9 @@ impl ApDaemon {
                 .await;
         }
         let mut psk_auth = self.bss[index].psk_auth.clone();
+        if let Some(auth) = psk_auth.as_mut() {
+            auth.group = self.bss[index].group.clone();
+        }
         let mode = self.bss[index].config.security.mode;
         let open = mode == ApSecurityMode::Open;
         if matches!(
@@ -3653,6 +3656,9 @@ impl ApDaemon {
             }
         }
         self.bss[index].group = next.clone();
+        if let Some(psk_auth) = self.bss[index].psk_auth.as_mut() {
+            psk_auth.group = next.clone();
+        }
         self.bss[index].group_rekey_at = if security.mode
             == ApSecurityMode::Open
             || self.bss[index].config.wpa_group_rekey == 0
