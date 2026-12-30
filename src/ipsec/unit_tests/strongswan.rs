@@ -389,6 +389,7 @@ fn config() -> IpsecConfig {
         }],
         ike: IpsecIkeConfig::default(),
         child,
+        allow_legacy_sha1: false,
         xfrm: XfrmConfig::default(),
         rekey: IpsecRekeyConfig {
             child_margin_percent: 50,

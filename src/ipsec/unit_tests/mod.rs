@@ -60,6 +60,7 @@ fn psk_config(
         }],
         ike: IpsecIkeConfig::default(),
         child: IpsecChildConfig::default(),
+        allow_legacy_sha1: false,
         xfrm: XfrmConfig::default(),
         rekey: IpsecRekeyConfig::default(),
         dpd: IpsecDpdConfig {
@@ -1193,6 +1194,90 @@ fn config_validation_rejects_bad_selectors() {
         IpsecIdentity::Fqdn("b.example".into()),
     );
     config.peers[0].auth = IpsecAuthConfig::Psk(IpsecSecret::from(""));
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn config_validation_enforces_psk_minimum_length() {
+    for psk in ["", "short", "0123456789abcde"] {
+        let mut config = psk_config(
+            "a",
+            500,
+            Some(500),
+            IpsecIdentity::Fqdn("a.example".into()),
+            IpsecIdentity::Fqdn("b.example".into()),
+        );
+        config.peers[0].auth = IpsecAuthConfig::Psk(IpsecSecret::from(psk));
+        assert!(
+            config.validate().is_err(),
+            "accepted PSK of {} bytes",
+            psk.len()
+        );
+    }
+
+    let mut config = psk_config(
+        "a",
+        500,
+        Some(500),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+    );
+    config.peers[0].auth =
+        IpsecAuthConfig::Psk(IpsecSecret::from("0123456789abcdef"));
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn config_validation_rejects_sha1_transforms_by_default() {
+    use crate::config::{
+        EncryptionAlgorithm, IntegrityAlgorithm, PrfAlgorithm,
+    };
+
+    let make_config = || {
+        psk_config(
+            "a",
+            500,
+            Some(500),
+            IpsecIdentity::Fqdn("a.example".into()),
+            IpsecIdentity::Fqdn("b.example".into()),
+        )
+    };
+
+    let mut config = make_config();
+    config.ike.proposals.proposals[0].prf = PrfAlgorithm::HmacSha1;
+    assert!(config.validate().is_err());
+    config.allow_legacy_sha1 = true;
+    assert!(config.validate().is_ok());
+
+    let mut config = make_config();
+    config.ike.proposals.proposals[0].encryption =
+        EncryptionAlgorithm::AesCbc128;
+    config.ike.proposals.proposals[0].integrity =
+        IntegrityAlgorithm::HmacSha1_96;
+    assert!(config.validate().is_err());
+    config.allow_legacy_sha1 = true;
+    assert!(config.validate().is_ok());
+
+    let mut config = make_config();
+    config.child.proposals.proposals[0].encryption =
+        EncryptionAlgorithm::AesCbc128;
+    config.child.proposals.proposals[0].integrity =
+        IntegrityAlgorithm::HmacSha1_96;
+    assert!(config.validate().is_err());
+    config.allow_legacy_sha1 = true;
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn config_validation_rejects_ike_proposal_without_dh() {
+    let mut config = psk_config(
+        "a",
+        500,
+        Some(500),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+    );
+    config.ike.proposals.proposals[0].dh = crate::config::DhGroup::None;
     assert!(config.validate().is_err());
 }
 

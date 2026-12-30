@@ -136,6 +136,7 @@ ipsecs:
           local: [10.10.0.0/24]
           remote: [10.20.0.0/24]
         auth:
+          # At least 16 bytes; use a random secret rather than a passphrase.
           psk: "replace-with-a-long-random-secret"
     xfrm:
       interface: ipsec-office

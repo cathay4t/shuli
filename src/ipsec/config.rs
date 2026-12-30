@@ -1433,6 +1433,10 @@ fn common_prefix_len(start: &IpAddr, end: &IpAddr) -> u8 {
 pub struct IpsecSecret(Zeroizing<Vec<u8>>);
 
 impl IpsecSecret {
+    /// Minimum accepted pre-shared key length in octets (128 bits),
+    /// matching libreswan's HMAC-SHA2-256 FIPS floor.
+    pub const MIN_PSK_LEN: usize = 16;
+
     pub fn new(value: impl Into<Vec<u8>>) -> Self {
         Self(Zeroizing::new(value.into()))
     }
@@ -1507,6 +1511,11 @@ pub struct IpsecConfig {
     pub peers: Vec<IpsecPeerConfig>,
     pub ike: IpsecIkeConfig,
     pub child: IpsecChildConfig,
+    /// Permit legacy SHA-1 PRF and integrity transforms.  Disabled by
+    /// default because RFC 8247 and RFC 8221 deprecate the SHA-1
+    /// transforms; enable only for interoperability with legacy peers.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub allow_legacy_sha1: bool,
     pub xfrm: XfrmConfig,
     pub rekey: IpsecRekeyConfig,
     pub dpd: IpsecDpdConfig,
@@ -1526,6 +1535,7 @@ impl IpsecConfig {
             peers,
             ike: IpsecIkeConfig::default(),
             child: IpsecChildConfig::default(),
+            allow_legacy_sha1: false,
             xfrm: XfrmConfig::default(),
             rekey: IpsecRekeyConfig::default(),
             dpd: IpsecDpdConfig::default(),
@@ -1554,6 +1564,11 @@ impl IpsecConfig {
 
     pub fn with_child(mut self, child: IpsecChildConfig) -> Self {
         self.child = child;
+        self
+    }
+
+    pub fn with_allow_legacy_sha1(mut self, allow: bool) -> Self {
+        self.allow_legacy_sha1 = allow;
         self
     }
 
@@ -1608,12 +1623,34 @@ impl IpsecConfig {
                      use an AEAD cipher",
                 ));
             }
+            if proposal.dh == DhGroup::None {
+                return Err(IpsecError::config(
+                    "IKE proposals require a Diffie-Hellman group",
+                ));
+            }
+            if !self.allow_legacy_sha1
+                && (proposal.prf == PrfAlgorithm::HmacSha1
+                    || proposal.integrity == IntegrityAlgorithm::HmacSha1_96)
+            {
+                return Err(IpsecError::config(
+                    "SHA-1 IKE transforms are disabled; enable \
+                     allow_legacy_sha1 only for legacy interoperability",
+                ));
+            }
         }
         for proposal in &self.child.proposals.proposals {
             if !proposal.is_valid() {
                 return Err(IpsecError::config(
                     "ESP proposals require an integrity transform unless they \
                      use an AEAD cipher",
+                ));
+            }
+            if !self.allow_legacy_sha1
+                && proposal.integrity == IntegrityAlgorithm::HmacSha1_96
+            {
+                return Err(IpsecError::config(
+                    "SHA-1 ESP integrity transforms are disabled; enable \
+                     allow_legacy_sha1 only for legacy interoperability",
                 ));
             }
         }
@@ -1629,8 +1666,19 @@ impl IpsecConfig {
         for peer in &self.peers {
             peer.selectors.validate()?;
             match &peer.auth {
-                IpsecAuthConfig::Psk(secret) if secret.is_empty() => {
-                    return Err(IpsecError::config("PSK must not be empty"));
+                IpsecAuthConfig::Psk(secret) => {
+                    if secret.is_empty() {
+                        return Err(IpsecError::config(
+                            "PSK must not be empty",
+                        ));
+                    }
+                    if secret.len() < IpsecSecret::MIN_PSK_LEN {
+                        return Err(IpsecError::config(format!(
+                            "PSK must be at least {} bytes, got {}",
+                            IpsecSecret::MIN_PSK_LEN,
+                            secret.len()
+                        )));
+                    }
                 }
                 IpsecAuthConfig::Certificate(cert) => {
                     if cert.ca_certificates.is_empty() {
@@ -1652,7 +1700,6 @@ impl IpsecConfig {
                     }
                 }
                 IpsecAuthConfig::EapTls(eap) => eap.validate()?,
-                IpsecAuthConfig::Psk(_) => {}
             }
         }
         Ok(())

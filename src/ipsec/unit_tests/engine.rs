@@ -300,6 +300,7 @@ fn psk_config(
         }],
         ike: IpsecIkeConfig::default(),
         child: IpsecChildConfig::default(),
+        allow_legacy_sha1: false,
         xfrm: XfrmConfig::default(),
         rekey: IpsecRekeyConfig::default(),
         dpd: IpsecDpdConfig {

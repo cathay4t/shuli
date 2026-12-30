@@ -359,7 +359,7 @@ fn ipsec_entry_rejects_ambiguous_auth() {
                  address: 192.0.2.1\n    peers:\n      - remote:\n          \
                  address: 192.0.2.2\n        selectors:\n          local: \
                  [10.0.0.0/24]\n          remote: [10.1.0.0/24]\n        \
-                 auth:\n          psk: secret\n          eap_tls:\n            \
+                 auth:\n          psk: 0123456789abcdef\n          eap_tls:\n            \
                  identity: user\n",
             );
     assert!(config.validate().is_err());
@@ -368,11 +368,20 @@ fn ipsec_entry_rejects_ambiguous_auth() {
 #[test]
 fn ipsec_selector_parsing() {
     let config = parse(
-            "---\nversion: 1\nipsecs:\n  - name: p2p\n    local:\n      address: 192.0.2.1\n      identity: a.example\n    peers:\n      - remote:\n          address: 192.0.2.2\n          identity: b.example\n        selectors:\n          local: [10.0.0.1]\n          remote: [10.0.0.2]\n        auth:\n          psk: secret\n",
+            "---\nversion: 1\nipsecs:\n  - name: p2p\n    local:\n      address: 192.0.2.1\n      identity: a.example\n    peers:\n      - remote:\n          address: 192.0.2.2\n          identity: b.example\n        selectors:\n          local: [10.0.0.1]\n          remote: [10.0.0.2]\n        auth:\n          psk: 0123456789abcdef\n",
         );
     let configs = config.ipsec_configs().expect("valid config");
     let selector = &configs[0].peers[0].selectors.local[0];
     assert_eq!(selector.start, selector.end);
+}
+
+#[test]
+fn ipsec_entry_rejects_short_psk() {
+    let config = parse(
+            "---\nversion: 1\nipsecs:\n  - name: p2p\n    local:\n      address: 192.0.2.1\n      identity: a.example\n    peers:\n      - remote:\n          address: 192.0.2.2\n          identity: b.example\n        selectors:\n          local: [10.0.0.1]\n          remote: [10.0.0.2]\n        auth:\n          psk: 0123456789abcde\n",
+        );
+    assert!(config.validate().is_err());
+    assert!(config.ipsec_configs().is_err());
 }
 
 #[test]

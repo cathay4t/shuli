@@ -245,6 +245,10 @@ Local and remote traffic selectors as CIDR prefixes.
 .B auth
 Exactly one of \fBpsk\fR, \fBcertificate\fR (PEM CA, certificate, and
 private-key paths), or \fBeap_tls\fR (client EAP-TLS credentials).
+A pre-shared key must be at least 16 bytes and should be generated
+randomly; password-derived PSKs are vulnerable to offline dictionary
+attacks.  SHA-1 IKE/ESP transforms are disabled by default in the
+\fBshuli-ipsec\fR library configuration.
 .TP
 .B child_mode
 \fBtunnel\fR (default, route-based XFRM interface) or

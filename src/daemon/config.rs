@@ -707,10 +707,16 @@ impl IpsecAuthEntry {
                  eap_tls",
             ));
         }
-        if let Some(psk) = &self.psk
-            && psk.is_empty()
-        {
-            return Err(ipsec_config_error("ipsec psk must not be empty"));
+        if let Some(psk) = &self.psk {
+            if psk.is_empty() {
+                return Err(ipsec_config_error("ipsec psk must not be empty"));
+            }
+            if psk.len() < shuli_ipsec::IpsecSecret::MIN_PSK_LEN {
+                return Err(ipsec_config_error(format!(
+                    "ipsec psk must be at least {} bytes",
+                    shuli_ipsec::IpsecSecret::MIN_PSK_LEN
+                )));
+            }
         }
         if let Some(eap) = &self.eap_tls
             && eap.identity.is_empty()

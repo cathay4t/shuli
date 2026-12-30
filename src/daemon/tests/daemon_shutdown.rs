@@ -97,8 +97,8 @@ impl DaemonProcess {
              127.0.0.1\n\x20   peers:\n      - remote:\n          address: \
              127.0.0.1\n\x20       selectors:\n          local:\n            \
              - 127.0.0.1/32\n          remote:\n            - \
-             127.0.0.1/32\n\x20       auth:\n          psk: test-secret\n    \
-             dpd:\n      enabled: false\n",
+             127.0.0.1/32\n\x20       auth:\n          psk: \
+             test-secret-0123456789\n    dpd:\n      enabled: false\n",
         );
         fs::write(&config, contents).unwrap();
         let stderr = fs::File::create(&log).unwrap();

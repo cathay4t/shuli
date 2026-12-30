@@ -27,6 +27,8 @@ ipsecs:
           remote:
             - 10.20.0.0/24
         auth:
+          # Must be at least 16 bytes.  Use a random secret, not a
+          # passphrase; low-entropy PSKs are vulnerable to dictionary attacks.
           psk: "replace-with-a-long-random-secret"
     # tunnel (default) or transport; route-based XFRM is used for tunnel.
     child_mode: tunnel
