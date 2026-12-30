@@ -29,14 +29,6 @@ static configuration and writes DNS outside the shared DNS ownership
 layer, so wired resources are never cleaned up. Decide whether wired
 should use the shared `NetworkManager` lifecycle.
 
-## Daemon: DNS restore failure loses the original resolv.conf
-
-Priority: medium.
-
-`SystemNetworkBackend::restore_dns()` takes `original_resolv_conf`
-before attempting to write or remove `/etc/resolv.conf`. On failure the
-saved original is gone and cannot be retried.
-
 ## WiFi test bed: Unbounded protocol line reads
 
 Priority: medium.

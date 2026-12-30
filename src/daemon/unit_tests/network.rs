@@ -325,6 +325,7 @@ fn dns_registry_restores_the_previous_owner() {
 struct FakeResolvConf {
     contents: Arc<Mutex<Option<Vec<u8>>>>,
     writes: Arc<Mutex<Vec<String>>>,
+    fail_writes: Arc<Mutex<bool>>,
 }
 
 impl ResolvConf for FakeResolvConf {
@@ -333,6 +334,9 @@ impl ResolvConf for FakeResolvConf {
     }
 
     fn write(&mut self, contents: &str) -> io::Result<()> {
+        if *self.fail_writes.lock().unwrap() {
+            return Err(io::Error::other("scripted write failure"));
+        }
         self.writes.lock().unwrap().push(contents.to_string());
         *self.contents.lock().unwrap() = Some(contents.as_bytes().to_vec());
         Ok(())
@@ -377,6 +381,25 @@ fn dns_application_restores_the_original_file() {
         Some(b"search old\n".to_vec())
     );
     assert_eq!(resolv.writes.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn failed_dns_restore_keeps_the_saved_original() {
+    let (mut backend, resolv) = backend_with_resolv(Some("search old\n"));
+    let home = DnsConfig {
+        nameservers: vec!["192.0.2.1".to_string()],
+        searches: Vec::new(),
+    };
+    backend.sync_dns("wlan0", Some(home)).unwrap();
+
+    *resolv.fail_writes.lock().unwrap() = true;
+    assert!(backend.sync_dns("wlan0", None).is_err());
+    *resolv.fail_writes.lock().unwrap() = false;
+    backend.sync_dns("wlan0", None).unwrap();
+    assert_eq!(
+        *resolv.contents.lock().unwrap(),
+        Some(b"search old\n".to_vec())
+    );
 }
 
 #[test]

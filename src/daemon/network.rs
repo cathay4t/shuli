@@ -290,23 +290,19 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
     }
 
     fn restore_dns(&mut self) -> Result<(), DaemonError> {
-        let original = std::mem::take(&mut self.original_resolv_conf);
-        match original {
-            OriginalResolvConf::Uncaptured => Ok(()),
-            OriginalResolvConf::Missing => self
-                .resolv_conf
-                .remove()
-                .map_err(|error| {
+        match &self.original_resolv_conf {
+            OriginalResolvConf::Uncaptured => return Ok(()),
+            OriginalResolvConf::Missing => {
+                self.resolv_conf.remove().map_err(|error| {
                     DaemonError::new(
                         DaemonErrorKind::Io,
                         format!("remove {RESOLV_CONF}: {error}"),
                     )
-                })
-                .inspect(|_| {
-                    log::info!("Restored missing {RESOLV_CONF}");
-                }),
+                })?;
+                log::info!("Restored missing {RESOLV_CONF}");
+            }
             OriginalResolvConf::Contents(contents) => {
-                let contents = String::from_utf8_lossy(&contents);
+                let contents = String::from_utf8_lossy(contents).into_owned();
                 self.resolv_conf.write(&contents).map_err(|error| {
                     DaemonError::new(
                         DaemonErrorKind::Io,
@@ -314,9 +310,10 @@ impl<R: ResolvConf + Send> SystemNetworkBackend<R> {
                     )
                 })?;
                 log::info!("Restored original {RESOLV_CONF}");
-                Ok(())
             }
         }
+        self.original_resolv_conf = OriginalResolvConf::Uncaptured;
+        Ok(())
     }
 }
 
