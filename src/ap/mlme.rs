@@ -47,14 +47,10 @@ impl<'a> AssocRequest<'a> {
         if raw.len() < 24 + fixed_len {
             return None;
         }
-        let fixed = 24 + if reassoc { 6 } else { 0 };
         Some(Self {
             reassoc,
-            capability: u16::from_le_bytes([raw[fixed], raw[fixed + 1]]),
-            listen_interval: u16::from_le_bytes([
-                raw[fixed + 2],
-                raw[fixed + 3],
-            ]),
+            capability: u16::from_le_bytes([raw[24], raw[25]]),
+            listen_interval: u16::from_le_bytes([raw[26], raw[27]]),
             ies: &raw[24 + fixed_len..],
         })
     }

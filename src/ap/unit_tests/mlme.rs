@@ -11,11 +11,11 @@ fn assoc_frame(
     ies: &[u8],
 ) -> Vec<u8> {
     let mut raw = vec![0u8; 24];
+    raw.extend_from_slice(&capability.to_le_bytes());
+    raw.extend_from_slice(&listen_interval.to_le_bytes());
     if reassoc {
         raw.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
     }
-    raw.extend_from_slice(&capability.to_le_bytes());
-    raw.extend_from_slice(&listen_interval.to_le_bytes());
     raw.extend_from_slice(ies);
     raw
 }

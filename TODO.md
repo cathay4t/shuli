@@ -96,14 +96,6 @@ Priority: high.
 `station_blocks_group_rekey()` treats FT stations (`wpa: None`,
 `ptk: Some`) as pending 4-way handshakes forever.
 
-## AP: Reassociation Request fixed-field offsets are wrong
-
-Priority: high.
-
-The reassociation parser reads capability and listen interval from the
-Current AP Address field, and the unit-test helper encodes the same
-wrong layout.
-
 ## AP: 40 MHz center-channel index is off by two
 
 Priority: high.
