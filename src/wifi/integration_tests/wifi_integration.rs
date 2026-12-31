@@ -3416,6 +3416,24 @@ async fn wifi_manager_runs_two_interfaces_without_run_polling() {
     );
 }
 
+/// A freshly booted system can leave the WiFi NIC administratively down
+/// because no network manager brings it up. The manager must raise `IFF_UP`
+/// itself before scanning instead of looping on `-ENETDOWN`.
+#[rstest]
+#[tokio::test]
+async fn wifi_manager_start_brings_up_administratively_down_interface() {
+    init_logger();
+    require_root();
+    let _env = WifiTestEnv::setup_ap(open_ap_config("Test-WIFI-DOWN"));
+
+    sh_ok(&format!("ip link set {TEST_NIC} down"));
+    let config = _env.client_config("Test-WIFI-DOWN", None);
+    let manager = WifiManager::start(vec![config]).await.expect("manager");
+    let iface = manager.interface(TEST_NIC).expect("interface");
+    wait_manager_connected(&iface, std::time::Duration::from_secs(30)).await;
+    shutdown_manager(&manager).await;
+}
+
 /// Shutdown tears down the link before the worker exits. The worker must not
 /// publish the pre-shutdown `Connected` snapshot after that teardown: event
 /// subscribers should observe only the interface removal and client shutdown.

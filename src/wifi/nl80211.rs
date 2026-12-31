@@ -511,6 +511,38 @@ async fn get_if_index_and_mac(
     ))
 }
 
+/// Bring a network interface administratively up.
+///
+/// A freshly booted system leaves the WiFi interface down unless a
+/// network manager brings it up. cfg80211 rejects scan and authentication
+/// requests with `-ENETDOWN` until `IFF_UP` is set, so the client owns
+/// this part of interface initialization instead of assuming another
+/// daemon already did it.
+pub(crate) async fn bring_link_up(
+    if_index: u32,
+    iface_name: &str,
+) -> Result<(), WifiError> {
+    let (connection, handle, _) = rtnetlink::new_connection().map_err(|e| {
+        WifiError::new(WifiErrorKind::Nl80211, format!("rtnetlink: {e}"))
+    })?;
+    tokio::spawn(connection);
+    handle
+        .link()
+        .change(
+            rtnetlink::LinkUnspec::new_with_ifindex(if_index)
+                .up()
+                .build(),
+        )
+        .execute()
+        .await
+        .map_err(|e| {
+            WifiError::new(
+                WifiErrorKind::Nl80211,
+                format!("failed to bring interface {iface_name} up: {e}"),
+            )
+        })
+}
+
 /// IEs used when a scan asks the driver to send directed probes.
 ///
 /// The MT7921U firmware only emits directed probe requests during a hardware

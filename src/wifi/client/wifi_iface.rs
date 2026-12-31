@@ -77,6 +77,8 @@ impl WifiIface {
             config.iface_name,
             if_index
         );
+        crate::nl80211::bring_link_up(if_index, &config.iface_name).await?;
+        log::debug!("ensured interface {} is up", config.iface_name);
 
         // Decide whether the MLME lives in userspace (SoftMAC) or in the
         // driver/firmware (FullMAC), and how EAPOL is transported.  This
