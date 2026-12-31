@@ -1994,12 +1994,9 @@ fn ecdh_wire_public_values_use_rfc5903_encoding() {
         (crate::config::DhGroup::X25519, 32),
     ] {
         let pair = crypto::DhKeyPair::generate(group).unwrap();
+        // RFC 5903 encodes EC points as x | y without the SEC1 0x04
+        // uncompressed-point prefix. The fixed coordinate length is what
+        // catches a leaked prefix; the x coordinate itself may start with 0x04.
         assert_eq!(pair.public().len(), length, "{group:?}");
-        if matches!(
-            group,
-            crate::config::DhGroup::Ecp256 | crate::config::DhGroup::Ecp384
-        ) {
-            assert_ne!(pair.public().first(), Some(&4));
-        }
     }
 }
