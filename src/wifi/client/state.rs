@@ -73,7 +73,7 @@ pub(crate) enum ResumeAction {
     /// Nothing to do (already scanning/authenticating, or the kernel
     /// state could not be determined).
     None,
-    /// The association survived; keep it.
+    /// The association survived; keep it and run a full best-BSS scan.
     KeepConnected,
     /// The link is gone or the state machine is waiting out a
     /// backoff: retry now.
@@ -728,6 +728,18 @@ impl RoamEngine {
         self.cqm = CqmState::Untried;
         self.signal_poll_interval = SignalPollInterval::default();
         self.last_roam_attempt = None;
+    }
+
+    /// Reset time-based roam state after a system resume.
+    ///
+    /// `Instant` uses `CLOCK_MONOTONIC`, which does not advance while the
+    /// host is suspended: a pre-suspend cooldown or failed-scan backoff
+    /// must not suppress roaming on the resumed link. CQM is marked
+    /// untried so the connected loop re-arms it with the current
+    /// network's threshold.
+    pub(crate) fn reset_after_resume(&mut self) {
+        self.last_roam = None;
+        self.reset_cqm();
     }
 
     /// Drop the per-attempt roam, BTM/RRM and cooldown bookkeeping that

@@ -1390,9 +1390,11 @@ impl WifiIface {
     /// suspend.
     ///
     /// A resume is not a command to reconnect: when the kernel still has
-    /// the association there is nothing to do. It is only used to recover
-    /// from a missed disconnect event or to cancel a pending retry
-    /// backoff when the link is gone.
+    /// the association it is kept, but the RF environment may have
+    /// changed while the host slept, so a full all-channel best-BSS scan
+    /// runs immediately. When the link is gone (or the state machine is
+    /// waiting out a retry backoff), recover with an immediate fast
+    /// reconnect instead.
     pub(crate) async fn handle_resume(&mut self) {
         let kernel_associated = match self.state {
             WifiState::ConnectedWithoutOffloadRekey
@@ -1419,7 +1421,9 @@ impl WifiIface {
                     "resume: kernel association preserved on {}",
                     self.core.config.iface_name
                 );
+                self.roam.reset_after_resume();
                 self.arm_wowlan_if_enabled().await;
+                self.resume_best_bss_scan().await;
             }
             ResumeAction::RetryNow => match self.state {
                 WifiState::SchedScanWait => {

@@ -247,8 +247,9 @@ impl WifiDriver {
     ///
     /// The notification is a generation bump on an internal watch
     /// channel: it never blocks and does not touch the connection state
-    /// itself. The next drive cycle re-checks the kernel association
-    /// and cancels any retry backoff when the link is gone.
+    /// itself. The next drive cycle re-checks the kernel association,
+    /// runs a full best-BSS scan when the association was preserved, and
+    /// cancels any retry backoff when the link is gone.
     pub fn notify_resume(&self) {
         self.resume_tx
             .send_modify(|generation| *generation = generation.wrapping_add(1));

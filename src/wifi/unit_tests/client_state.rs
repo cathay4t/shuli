@@ -135,6 +135,23 @@ fn roam_reset_clears_runtime_cqm_and_post_connect_flags() {
 }
 
 #[test]
+fn resume_reset_clears_stale_cooldowns_and_cqm() {
+    let now = std::time::Instant::now();
+    let mut roam = RoamEngine {
+        cqm: CqmState::Armed,
+        signal_poll_interval: SignalPollInterval::Idle,
+        last_roam: Some(now),
+        last_roam_attempt: Some(now),
+        ..RoamEngine::default()
+    };
+    roam.reset_after_resume();
+    assert_eq!(roam.cqm, CqmState::Untried);
+    assert_eq!(roam.signal_poll_interval, SignalPollInterval::NearEdge);
+    assert!(roam.last_roam.is_none());
+    assert!(roam.last_roam_attempt.is_none());
+}
+
+#[test]
 fn cqm_setup_is_attempted_once_per_association() {
     let mut roam = RoamEngine::default();
     assert!(roam.cqm.needs_setup());

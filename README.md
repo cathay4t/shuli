@@ -430,8 +430,10 @@ Suspend/resume is not delivered by nl80211. Call
 `WifiClient::notify_resume()` from the platform resume notification
 (systemd-logind's `PrepareForSleep`, a systemd sleep hook, or the
 equivalent on your platform). The client then re-checks each interface's
-kernel association, cancels a pending retry backoff when the link is
-gone, and starts a fast reconnect. `shulid` detects resume by comparing
+kernel association: a preserved association gets an immediate full
+all-channel best-BSS scan so a stronger AP found while asleep is selected,
+while a lost link cancels any pending retry backoff and starts a fast
+reconnect. `shulid` detects resume by comparing
 `CLOCK_BOOTTIME` with `CLOCK_MONOTONIC`. The comparison is driven by a
 `TFD_TIMER_CANCEL_ON_SET` timerfd, so there is no periodic polling.
 

@@ -425,6 +425,34 @@ impl WifiIface {
         self.trigger_roam_scan(true).await;
     }
 
+    /// Run a full all-channel best-BSS scan immediately after a system
+    /// resume.
+    ///
+    /// The kernel may preserve the association across suspend even when
+    /// the host moved into range of a better AP while asleep. Do not
+    /// wait for CQM or the periodic background scan: scan every channel
+    /// now with the proactive best-BSS rules (a healthy live signal
+    /// does not cancel the scan, and only a strictly stronger BSS of the
+    /// same ESS - or a critical cross-SSID switch - qualifies). Finding
+    /// no better BSS leaves the current association untouched.
+    pub(crate) async fn resume_best_bss_scan(&mut self) {
+        if self.caps.mlme != MlmeMode::SoftMac
+            || !self.link.network.roaming
+            || !self.link.bss_info.ap_supports_signal_roam()
+            || self.roam.ft_roam.is_some()
+            || self.roam.roam_scan
+        {
+            return;
+        }
+        self.roam.post_connect_scan = true;
+        self.roam.background_scan = true;
+        log::info!(
+            "resume scan: looking for a better BSS of SSID {}",
+            self.link.network.ssid
+        );
+        self.trigger_roam_scan(true).await;
+    }
+
     /// Arm the one-shot post-connect best-BSS scan.
     ///
     /// Called when a fresh connection is established. Only a network
@@ -554,17 +582,27 @@ impl WifiIface {
                 // roam scan started by the earlier LOW crossing is still
                 // in flight: the current BSS is healthy again, so cancel
                 // the pending roam scan and stay on it (iwd does the same
-                // in `station_ok_rssi`).
+                // in `station_ok_rssi`). Proactive best-BSS scans
+                // (post-connect, background, resume) deliberately ignore
+                // a healthy signal and must not be cancelled.
                 if self.roam.roam_scan {
-                    log::info!(
-                        "kernel CQM: signal {rssi} dBm recovered during roam \
-                         scan; cancelling roam"
-                    );
-                    self.roam.roam_scan = false;
-                    self.roam.background_scan = false;
-                    self.roam.post_connect_scan = false;
-                    if let Some(prev) = self.roam.pre_roam_state.take() {
-                        self.state = prev;
+                    if self.roam.background_scan || self.roam.post_connect_scan
+                    {
+                        log::debug!(
+                            "kernel CQM: signal {rssi} dBm recovered during \
+                             proactive roam scan; keeping scan"
+                        );
+                    } else {
+                        log::info!(
+                            "kernel CQM: signal {rssi} dBm recovered during \
+                             roam scan; cancelling roam"
+                        );
+                        self.roam.roam_scan = false;
+                        self.roam.background_scan = false;
+                        self.roam.post_connect_scan = false;
+                        if let Some(prev) = self.roam.pre_roam_state.take() {
+                            self.state = prev;
+                        }
                     }
                 }
             }
@@ -659,6 +697,7 @@ impl WifiIface {
             let prev = self.roam.pre_roam_state.take();
             self.roam.roam_scan = false;
             self.roam.post_connect_scan = false;
+            self.roam.background_scan = false;
             if let Some(prev) = prev {
                 self.state = prev;
             }

@@ -544,8 +544,9 @@ impl WifiClient {
     /// (for example systemd-logind's `PrepareForSleep` signal, or a
     /// `TFD_TIMER_CANCEL_ON_SET` wakeup followed by a
     /// `CLOCK_BOOTTIME`/`CLOCK_MONOTONIC` delta check). The interface
-    /// workers then re-check the kernel association and cancel any retry
-    /// backoff if the link is gone.
+    /// workers then re-check the kernel association: a preserved
+    /// association gets a full best-BSS scan, while a lost association
+    /// cancels any retry backoff and reconnects.
     pub fn notify_resume(&self) {
         self.service
             .resume_tx
