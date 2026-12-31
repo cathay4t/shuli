@@ -1866,6 +1866,23 @@ impl ApConfig {
                             ),
                         ));
                     }
+                    if *group == 19 {
+                        log::warn!(
+                            "SSID {} configures SAE group 19 (NIST P-256), \
+                             which is deprecated by NIST and disallowed for \
+                             new key establishment after 2027-12-31; prefer \
+                             group 20 (P-384) or group 21 (P-521)",
+                            bss.ssid
+                        );
+                    }
+                }
+                if bss.security.mode == ApSecurityMode::Owe {
+                    log::warn!(
+                        "SSID {} uses OWE, which requires NIST P-256 (group \
+                         19), deprecated by NIST and disallowed after \
+                         2027-12-31; RFC 8110 has no post-quantum alternative",
+                        bss.ssid
+                    );
                 }
                 if bss.security.mode == ApSecurityMode::Open
                     && bss.security.eap.is_some()

@@ -41,6 +41,11 @@ pub struct WifiOweAuth {
 
 impl WifiOweAuth {
     pub fn new() -> Self {
+        log::warn!(
+            "OWE uses NIST P-256 (group 19), which is deprecated by NIST and \
+             disallowed for new key establishment after 2027-12-31; RFC 8110 \
+             has no post-quantum alternative"
+        );
         let secret = SecretKey::generate();
         let pubkey = secret.public_key();
         let encoded = pubkey.to_sec1_point(false);

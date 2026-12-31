@@ -523,10 +523,20 @@ impl LocalAuth {
         let key = key.as_slice();
         let rng = SystemRandom::new();
         let credentials = if let Ok(key) = RsaKeyPair::from_pkcs8(key) {
+            log::warn!(
+                "IPsec certificate authentication signs with RSA, which is \
+                 quantum-vulnerable; NIST deprecates it after 2028-12-31 and \
+                 disallows it after 2032-12-31; migrate to ML-DSA (FIPS 204)"
+            );
             LocalCredentials::Rsa(key)
         } else if let Ok(key) =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key, &rng)
         {
+            log::warn!(
+                "IPsec certificate authentication signs with ECDSA P-256, \
+                 which is deprecated by NIST and disallowed for new \
+                 signatures after 2027-12-31; migrate to ML-DSA (FIPS 204)"
+            );
             LocalCredentials::Ecdsa {
                 key,
                 method: super::AUTH_ECDSA_P256_SHA256,
@@ -534,11 +544,21 @@ impl LocalAuth {
         } else if let Ok(key) =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, key, &rng)
         {
+            log::warn!(
+                "IPsec certificate authentication signs with ECDSA P-384, \
+                 which NIST deprecates after 2028-12-31 and disallows after \
+                 2032-12-31; migrate to ML-DSA (FIPS 204)"
+            );
             LocalCredentials::Ecdsa {
                 key,
                 method: super::AUTH_ECDSA_P384_SHA384,
             }
         } else if let Ok(key) = Ed25519KeyPair::from_pkcs8(key) {
+            log::warn!(
+                "IPsec certificate authentication signs with Ed25519, which \
+                 is deprecated by NIST and disallowed for new signatures \
+                 after 2027-12-31; migrate to ML-DSA (FIPS 204)"
+            );
             LocalCredentials::Ed25519(key)
         } else {
             return Err(IpsecError::new(
@@ -703,14 +723,40 @@ pub(crate) fn verify_signature(
         )
     })?;
     let algorithms: &[&dyn rustls::pki_types::SignatureVerificationAlgorithm] = match method {
-        super::AUTH_RSA => &[
-            webpki::ring::RSA_PKCS1_2048_8192_SHA256,
-            webpki::ring::RSA_PKCS1_2048_8192_SHA384,
-            webpki::ring::RSA_PKCS1_2048_8192_SHA512,
-        ],
-        super::AUTH_ECDSA_P256_SHA256 => &[webpki::ring::ECDSA_P256_SHA256],
-        super::AUTH_ECDSA_P384_SHA384 => &[webpki::ring::ECDSA_P384_SHA384],
-        13 => &[webpki::ring::ED25519],
+        super::AUTH_RSA => {
+            log::warn!(
+                "peer authenticated with RSA, which is quantum-vulnerable; \
+                 NIST deprecates it after 2028-12-31 and disallows new \
+                 signatures after 2032-12-31"
+            );
+            &[
+                webpki::ring::RSA_PKCS1_2048_8192_SHA256,
+                webpki::ring::RSA_PKCS1_2048_8192_SHA384,
+                webpki::ring::RSA_PKCS1_2048_8192_SHA512,
+            ]
+        }
+        super::AUTH_ECDSA_P256_SHA256 => {
+            log::warn!(
+                "peer authenticated with ECDSA P-256, which is deprecated by \
+                 NIST; legacy verification only after 2027-12-31"
+            );
+            &[webpki::ring::ECDSA_P256_SHA256]
+        }
+        super::AUTH_ECDSA_P384_SHA384 => {
+            log::warn!(
+                "peer authenticated with ECDSA P-384, which NIST deprecates \
+                 after 2028-12-31; legacy verification only after \
+                 2032-12-31"
+            );
+            &[webpki::ring::ECDSA_P384_SHA384]
+        }
+        13 => {
+            log::warn!(
+                "peer authenticated with Ed25519, which is deprecated by NIST; \
+                 legacy verification only after 2027-12-31"
+            );
+            &[webpki::ring::ED25519]
+        }
         _ => {
             return Err(IpsecError::new(
                 IpsecErrorKind::NoSupport,

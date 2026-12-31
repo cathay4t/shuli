@@ -582,6 +582,13 @@ impl WifiNetworkConfig {
     /// Select the SAE finite-cyclic group (19 = P-256, 20 = P-384,
     /// 21 = P-521).
     pub fn set_sae_group(&mut self, group: u16) -> &mut Self {
+        if group == 19 {
+            log::warn!(
+                "SAE group 19 (NIST P-256) is deprecated by NIST and \
+                 disallowed for new key establishment after 2027-12-31; \
+                 prefer group 20 (P-384) or group 21 (P-521)"
+            );
+        }
         self.sae_group = group;
         self
     }

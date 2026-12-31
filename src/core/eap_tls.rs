@@ -69,6 +69,11 @@ pub fn parse_tls_message(body: &[u8]) -> Result<(u8, &[u8]), CoreError> {
     reason = "rustls offers no non-deprecated ring-backed provider"
 )]
 pub(crate) fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    log::warn!(
+        "EAP-TLS uses the rustls ring provider, which has no post-quantum key \
+         exchange and uses NIST-deprecated or soon-to-be-deprecated classical \
+         algorithms"
+    );
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

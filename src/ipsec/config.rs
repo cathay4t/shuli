@@ -1616,6 +1616,7 @@ impl IpsecConfig {
                 "at least one Child SA proposal is required",
             ));
         }
+        let mut warned_dh_groups = std::collections::HashSet::new();
         for proposal in &self.ike.proposals.proposals {
             if !proposal.is_valid() {
                 return Err(IpsecError::config(
@@ -1637,6 +1638,9 @@ impl IpsecConfig {
                      allow_legacy_sha1 only for legacy interoperability",
                 ));
             }
+            if warned_dh_groups.insert(proposal.dh) {
+                warn_deprecated_dh_group(proposal.dh);
+            }
         }
         for proposal in &self.child.proposals.proposals {
             if !proposal.is_valid() {
@@ -1652,6 +1656,9 @@ impl IpsecConfig {
                     "SHA-1 ESP integrity transforms are disabled; enable \
                      allow_legacy_sha1 only for legacy interoperability",
                 ));
+            }
+            if warned_dh_groups.insert(proposal.dh) {
+                warn_deprecated_dh_group(proposal.dh);
             }
         }
         if self.child.mode == IpsecChildMode::Transport
@@ -1703,5 +1710,31 @@ impl IpsecConfig {
             }
         }
         Ok(())
+    }
+}
+
+fn warn_deprecated_dh_group(group: DhGroup) {
+    match group {
+        DhGroup::Ecp256 => log::warn!(
+            "IPsec DH group 19 (ECP-256 / NIST P-256) is deprecated by NIST \
+             and disallowed for new key establishment after 2027-12-31; \
+             migrate to ML-KEM (FIPS 203) or P-384 as an interim"
+        ),
+        DhGroup::Ecp384 => log::warn!(
+            "IPsec DH group 20 (ECP-384 / NIST P-384) is quantum-vulnerable; \
+             NIST deprecates it after 2028-12-31 and disallows it after \
+             2032-12-31; migrate to ML-KEM (FIPS 203)"
+        ),
+        DhGroup::X25519 => log::warn!(
+            "IPsec DH group 31 (X25519) is deprecated by NIST (<384-bit \
+             curve) and disallowed for new key establishment after \
+             2027-12-31; migrate to ML-KEM (FIPS 203)"
+        ),
+        DhGroup::Modp2048 => log::warn!(
+            "IPsec DH group 14 (MODP-2048, RFC 3526 safe-prime) is \
+             quantum-vulnerable; NIST deprecates it after 2028-12-31 and \
+             disallows it after 2032-12-31; migrate to ML-KEM (FIPS 203)"
+        ),
+        DhGroup::None => {}
     }
 }
