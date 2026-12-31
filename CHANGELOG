@@ -1,4 +1,55 @@
 # Changelog
+## [0.6.2] - 2026-12-31
+### Breaking changes
+- N/A
+
+### New features
+- N/A
+
+### Bug fixes
+- Fix AP station and key management: bound AID allocation and reuse
+  existing station AIDs on reassociation, delete kernel station entries on
+  deauthentication/disassociation, update cached PSK group keys during
+  group rekey, and do not let FT-reassociated stations block group rekey.
+  (0300dbe, 3733b4a, ca53996, 2ea6ca7)
+- Fix AP FT authentication and reassociation: include the PMKR0Name in
+  the FT Authentication Response RSNE, read reassociation request fixed
+  fields at the correct offsets, and report failure status with AID zero
+  for rejected FT reassociations. (9d65eea, 1638148, 33b8c14)
+- Fix AP IEs: include 5 GHz UNII-3 channels in the Country IE and correct
+  40 MHz center-channel indices in VHT and 6 GHz HE operation IEs.
+  (6a38d68, 20683e2)
+- Reject missing `-c`/`--config` arguments in `shuli-apd` and non-ASCII
+  hex input in AP control commands without falling back or panicking.
+  (9b512d4, 1e1a381)
+- Refresh the live network configuration when updating WiFi networks,
+  use the matched network config for BTM roam targets, validate BTM and
+  RRM action frame senders, and let background roam scans use
+  healthy-signal results. (cd49a2a, 30cb6d9, 08f8b6e, e749557)
+- Redact WiFi passphrases and SAE password identifiers in
+  `WifiNetworkConfig` `Debug` output. (94ac41b)
+- Validate OCV, Extended Key ID, and RSNE/RSNXE downgrade checks for
+  Message 3 with empty Key Data, deferring replay counter updates until
+  validation succeeds. (8637427)
+- Clear EAP-TLS reassembly state on framing errors and require an empty
+  EAP-TLS ACK after protected success. (e045699, 1b5833a)
+- Filter and pin wired EAPOL bridge addresses, and space EAP
+  retransmissions by the retry interval. (3a2b308, f8545d3)
+- Retry interrupted MACsec netlink dumps, remove stale RX SCs when a peer
+  changes its MKA SCI, and clear MACsec SAs when MKA restarts after an MI
+  collision. (81fb72b, e3b423e, b97791c)
+- Reapply wired IP configuration after authentication failures, retain
+  failed XFRM cleanup records for retry, and apply IPsec DNS only after
+  Child SA setup succeeds. (6c00523, fe8cca2, 0cb1465)
+- Ignore DHCP DNS updates when static DNS is configured, keep shared
+  DHCP resources across lease renewals, roll back partial DHCP resources
+  when route setup fails, and retain the saved `resolv.conf` copy when
+  DNS restore fails. (a037f56, 9678298, 1d53283, 1ab01e2)
+- Harden the WiFi test bed: bound protocol line reads, time out waiting
+  for the station hello, report non-zero exit status from optional
+  commands, and include the primary BSS when selecting a BTM target.
+  (80cc75c, 1bf57c7, 22ddb2e, 7815fae)
+
 ## [0.6.1] - 2026-12-30
 ### Breaking changes
 - N/A
