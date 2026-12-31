@@ -62,19 +62,10 @@ pub fn parse_tls_message(body: &[u8]) -> Result<(u8, &[u8]), CoreError> {
 
 /// Return the explicit rustls crypto provider used by EAP-TLS.
 ///
-/// rustls deprecates the ring provider because it lacks post-quantum key
-/// exchange, but shuli deliberately uses ring rather than aws-lc-rs.
-#[expect(
-    deprecated,
-    reason = "rustls offers no non-deprecated ring-backed provider"
-)]
+/// Uses the aws-lc-rs provider, which supports post-quantum hybrid key
+/// exchange (X25519MLKEM768) and ML-DSA signatures.
 pub(crate) fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    log::warn!(
-        "EAP-TLS uses the rustls ring provider, which has no post-quantum key \
-         exchange and uses NIST-deprecated or soon-to-be-deprecated classical \
-         algorithms"
-    );
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Build a TLS 1.3-only client config with mutual TLS (client

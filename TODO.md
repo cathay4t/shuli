@@ -60,15 +60,3 @@ Priority: high. Needs maintainer feedback.
 Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
-
-## Core: Migrate EAP-TLS from rustls ring to aws-lc-rs
-
-Priority: high. Needs maintainer feedback.
-
-`src/core/eap_tls.rs` still uses the deprecated rustls `ring` provider,
-which lacks post-quantum key exchange. Switching to `aws-lc-rs` enables
-`X25519MLKEM768`/`SECP384R1MLKEM1024` and ML-DSA, but adds `aws-lc-rs`
-and `aws-lc-sys` (C/assembly build) alongside the existing `ring` stack
-used by `shuli-ipsec`. Decide whether to migrate both crypto stacks, gate
-the provider behind a feature, or wait for a lighter PQ option. A warning
-is already logged from `crypto_provider()`.

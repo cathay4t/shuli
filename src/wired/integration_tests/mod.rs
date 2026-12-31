@@ -15,7 +15,7 @@ use std::{
 
 use rustls::{
     ServerConfig, ServerConnection,
-    crypto::ring,
+    crypto::aws_lc_rs,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 use shuli_core::{
@@ -113,10 +113,6 @@ impl Drop for WiredVethEnv {
 }
 
 /// TLS 1.3 server config for the in-test wired authenticator.
-#[expect(
-    deprecated,
-    reason = "rustls offers no non-deprecated ring-backed provider"
-)]
 fn wired_server_config() -> ServerConfig {
     let cert = CertificateDer::from_pem_slice(
         include_str!("../../../tests/testdata/certs/server.pem").as_bytes(),
@@ -126,7 +122,7 @@ fn wired_server_config() -> ServerConfig {
         include_str!("../../../tests/testdata/certs/server.key").as_bytes(),
     )
     .unwrap();
-    ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_no_client_auth()

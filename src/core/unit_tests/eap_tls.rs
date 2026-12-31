@@ -81,6 +81,25 @@ fn test_eap_tls_config_is_reusable() {
 }
 
 #[test]
+fn test_eap_tls_crypto_provider_supports_post_quantum() {
+    let provider = crypto_provider();
+    assert!(
+        provider
+            .kx_groups
+            .iter()
+            .any(|group| group.name() == rustls::NamedGroup::X25519MLKEM768),
+        "EAP-TLS provider must offer X25519MLKEM768"
+    );
+    let schemes = provider
+        .signature_verification_algorithms
+        .supported_schemes();
+    assert!(
+        schemes.contains(&rustls::SignatureScheme::ML_DSA_65),
+        "EAP-TLS provider must offer ML-DSA signatures"
+    );
+}
+
+#[test]
 fn test_tls_message_framing_roundtrip() {
     let data = b"hello tls";
     let msg = build_tls_message(data);
@@ -130,7 +149,7 @@ fn test_outgoing_tls_message_is_fragmented() {
         }
         data.extend_from_slice(&next[1..]);
         rounds += 1;
-        assert!(rounds < 100, "fragmentation did not finish");
+        assert!(rounds <= total.div_ceil(10), "fragmentation did not finish");
     }
     assert_eq!(data.len(), total, "all announced bytes were sent");
 }

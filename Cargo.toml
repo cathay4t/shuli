@@ -68,4 +68,4 @@ crypto-bigint = { version = "0.7", default-features = false, features = ["zeroiz
 ring = "0.17"
 libc = "0.2"
 nix = { version = "0.32", features = ["user"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "logging", "std", "tls12"] }

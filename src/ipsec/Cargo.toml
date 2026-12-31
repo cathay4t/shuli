@@ -31,7 +31,9 @@ libc.workspace = true
 xfrmnetlink.workspace = true
 rtnetlink.workspace = true
 rustls.workspace = true
-rustls-webpki = "0.103"
+# IPsec keeps its ring-backed certificate verification stack even though
+# rustls itself now uses aws-lc-rs for EAP-TLS.
+rustls-webpki = { version = "0.103", features = ["ring"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [features]
