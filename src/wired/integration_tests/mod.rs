@@ -24,6 +24,11 @@ use shuli_core::{
     parse_tls_message,
 };
 
+/// EAP-TLS flags used by the in-test authenticator (RFC 5216 §2.1).
+const EAP_TLS_FLAG_L: u8 = 0x80;
+const EAP_TLS_FLAG_M: u8 = 0x40;
+const EAP_TLS_MAX_FRAGMENT: usize = 1200;
+
 use crate::{
     MacsecConfig, MacsecEapConfig, WiredAuth, WiredClient, WiredState,
     eap::{
@@ -144,6 +149,104 @@ fn recv_wired_auth(fd: &std::os::fd::OwnedFd) -> Vec<u8> {
     }
 }
 
+/// Receive one complete EAP-TLS message from the supplicant,
+/// reassembling RFC 5216 fragments and acknowledging each non-final
+/// fragment.
+fn recv_wired_tls_message(
+    fd: &OwnedFd,
+    if_index: u32,
+    mac: [u8; 6],
+) -> Vec<u8> {
+    let mut tls_data = Vec::new();
+    let mut expected_len = None;
+    loop {
+        let frame = recv_wired_auth(fd);
+        let eap = EapolEapFrame::parse(&frame).expect("authenticator EAPOL");
+        let packet = EapPacket::parse(&eap.payload).expect("authenticator EAP");
+        assert_eq!(
+            packet.type_,
+            Some(TYPE_TLS),
+            "authenticator expected EAP-TLS"
+        );
+        let (flags, fragment) =
+            parse_tls_message(&packet.body).expect("authenticator TLS");
+        if flags & EAP_TLS_FLAG_L != 0 {
+            expected_len =
+                Some(u32::from_be_bytes(packet.body[1..5].try_into().unwrap())
+                    as usize);
+        }
+        tls_data.extend_from_slice(fragment);
+        let complete = flags & EAP_TLS_FLAG_M == 0
+            && expected_len.is_none_or(|len| tls_data.len() == len);
+        if complete {
+            return tls_data;
+        }
+        let ack = EapPacket::build(
+            CODE_REQUEST,
+            2,
+            Some(TYPE_TLS),
+            &build_tls_message(&[]),
+        );
+        send_eapol_frame(
+            fd.as_raw_fd(),
+            if_index,
+            &mac,
+            &EapolEapFrame::build(&ack),
+        )
+        .unwrap();
+    }
+}
+
+/// Send one EAP-TLS message to the supplicant, splitting it into
+/// RFC 5216 fragments and waiting for an ACK between non-final fragments.
+fn send_wired_tls_message(
+    fd: &OwnedFd,
+    if_index: u32,
+    mac: [u8; 6],
+    tls_data: &[u8],
+) {
+    let total = tls_data.len();
+    let mut offset = 0;
+    loop {
+        let take = (total - offset).min(EAP_TLS_MAX_FRAGMENT);
+        let first = offset == 0;
+        let more = offset + take < total;
+        let mut flags = 0u8;
+        if first {
+            flags |= EAP_TLS_FLAG_L;
+        }
+        if more {
+            flags |= EAP_TLS_FLAG_M;
+        }
+        let mut body = Vec::with_capacity(1 + 4 + take);
+        body.push(flags);
+        if first {
+            body.extend_from_slice(&(total as u32).to_be_bytes());
+        }
+        body.extend_from_slice(&tls_data[offset..offset + take]);
+        let msg = EapPacket::build(CODE_REQUEST, 2, Some(TYPE_TLS), &body);
+        send_eapol_frame(
+            fd.as_raw_fd(),
+            if_index,
+            &mac,
+            &EapolEapFrame::build(&msg),
+        )
+        .unwrap();
+        offset += take;
+        if !more {
+            break;
+        }
+        let frame = recv_wired_auth(fd);
+        let eap = EapolEapFrame::parse(&frame).expect("authenticator EAPOL");
+        let packet = EapPacket::parse(&eap.payload).expect("authenticator EAP");
+        assert_eq!(packet.type_, Some(TYPE_TLS), "expected EAP-TLS ACK");
+        let (flags, data) =
+            parse_tls_message(&packet.body).expect("authenticator TLS ACK");
+        assert_eq!(flags, 0, "expected EAP-TLS fragment ACK");
+        assert!(data.is_empty(), "expected EAP-TLS fragment ACK");
+    }
+}
+
 /// Run the EAP-Identity and EAP-TLS 1.3 exchange, then EAP-Success.
 fn run_wired_eap_tls(
     fd: &OwnedFd,
@@ -183,18 +286,9 @@ fn run_wired_eap_tls(
         ServerConnection::new(Arc::new(wired_server_config())).unwrap();
     let mut tx = Vec::new();
     loop {
-        let frame = recv_wired_auth(fd);
-        let eap = EapolEapFrame::parse(&frame).expect("authenticator EAPOL");
-        let packet = EapPacket::parse(&eap.payload).expect("authenticator EAP");
-        assert_eq!(
-            packet.type_,
-            Some(TYPE_TLS),
-            "authenticator expected EAP-TLS"
-        );
-        let (_, tls_data) =
-            parse_tls_message(&packet.body).expect("authenticator TLS");
+        let tls_data = recv_wired_tls_message(fd, if_index, mac);
         if !tls_data.is_empty() {
-            let used = server.read_tls(&mut Cursor::new(tls_data)).unwrap();
+            let used = server.read_tls(&mut Cursor::new(&tls_data)).unwrap();
             assert_eq!(used, tls_data.len());
             server.process_new_packets().unwrap();
             server.write_tls(&mut tx).unwrap();
@@ -206,19 +300,7 @@ fn run_wired_eap_tls(
             std::io::Write::write_all(&mut server.writer(), &[0]).unwrap();
             server.write_tls(&mut tx).unwrap();
             if !tx.is_empty() {
-                let msg = EapPacket::build(
-                    CODE_REQUEST,
-                    2,
-                    Some(TYPE_TLS),
-                    &build_tls_message(&tx),
-                );
-                send_eapol_frame(
-                    fd.as_raw_fd(),
-                    if_index,
-                    &mac,
-                    &EapolEapFrame::build(&msg),
-                )
-                .unwrap();
+                send_wired_tls_message(fd, if_index, mac, &tx);
                 tx.clear();
                 // Client ACKs the final flight.
                 let _ack = recv_wired_auth(fd);
@@ -236,19 +318,7 @@ fn run_wired_eap_tls(
         }
 
         if !tx.is_empty() {
-            let msg = EapPacket::build(
-                CODE_REQUEST,
-                2,
-                Some(TYPE_TLS),
-                &build_tls_message(&tx),
-            );
-            send_eapol_frame(
-                fd.as_raw_fd(),
-                if_index,
-                &mac,
-                &EapolEapFrame::build(&msg),
-            )
-            .unwrap();
+            send_wired_tls_message(fd, if_index, mac, &tx);
             tx.clear();
         }
     }
