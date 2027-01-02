@@ -3,7 +3,8 @@
 use wl_nl80211::Nl80211Attr;
 
 use super::{
-    desired_link_flags, gtk_attrs, has_beacon_protection, ptk_attrs,
+    bigtk_default_attrs, desired_link_flags, gtk_attrs, gtk_default_attrs,
+    has_beacon_protection, igtk_default_attrs, ptk_attrs,
     regulatory_country_error,
 };
 
@@ -39,6 +40,39 @@ fn regulatory_failure_reports_a_missing_database() {
 
     let error = regulatory_country_error(*b"CN", Some(*b"US"), false);
     assert!(error.contains("kernel reports country US instead"));
+}
+
+#[test]
+fn group_keys_have_set_key_default_attributes() {
+    use wl_nl80211::{Nl80211KeyAttr, Nl80211KeyDefaultType};
+
+    fn key_attrs(attrs: &[Nl80211Attr]) -> &Vec<wl_nl80211::Nl80211KeyAttr> {
+        attrs
+            .iter()
+            .find_map(|attr| match attr {
+                Nl80211Attr::Key(key) => Some(key),
+                _ => None,
+            })
+            .expect("nested key attributes")
+    }
+
+    let gtk = gtk_default_attrs(7, 2);
+    let gtk = key_attrs(&gtk);
+    assert!(gtk.contains(&Nl80211KeyAttr::Idx(2)));
+    assert!(gtk.contains(&Nl80211KeyAttr::Default));
+    assert!(gtk.contains(&Nl80211KeyAttr::DefaultTypes(vec![
+        Nl80211KeyDefaultType::Multicast
+    ])));
+
+    let igtk = igtk_default_attrs(7, 5);
+    let igtk = key_attrs(&igtk);
+    assert!(igtk.contains(&Nl80211KeyAttr::Idx(5)));
+    assert!(igtk.contains(&Nl80211KeyAttr::DefaultMgmt));
+
+    let bigtk = bigtk_default_attrs(7, 6);
+    let bigtk = key_attrs(&bigtk);
+    assert!(bigtk.contains(&Nl80211KeyAttr::Idx(6)));
+    assert!(bigtk.contains(&Nl80211KeyAttr::DefaultBeacon));
 }
 
 #[test]

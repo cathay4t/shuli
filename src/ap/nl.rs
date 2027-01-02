@@ -936,7 +936,15 @@ pub(crate) async fn install_gtk(
     cipher: wl_nl80211::Ieee80211CipherSuite,
 ) -> Result<(), ApError> {
     let attrs = gtk_attrs(if_index, gtk, index, cipher);
-    drain(handle.connection().new_key(attrs).execute().await).await
+    drain(handle.connection().new_key(attrs).execute().await).await?;
+    drain(
+        handle
+            .connection()
+            .set_key(gtk_default_attrs(if_index, index))
+            .execute()
+            .await,
+    )
+    .await
 }
 
 fn gtk_attrs(
@@ -947,6 +955,29 @@ fn gtk_attrs(
 ) -> Vec<Nl80211Attr> {
     wl_nl80211::Nl80211Key::new_gtk(if_index, gtk.to_vec(), index)
         .cipher(cipher)
+        .build()
+}
+
+fn gtk_default_attrs(if_index: u32, index: u8) -> Vec<Nl80211Attr> {
+    wl_nl80211::Nl80211Key::new(if_index)
+        .key_index(index)
+        .default(true)
+        .default_types(vec![wl_nl80211::Nl80211KeyDefaultType::Multicast])
+        .build()
+}
+
+fn igtk_default_attrs(if_index: u32, index: u8) -> Vec<Nl80211Attr> {
+    wl_nl80211::Nl80211Key::new(if_index)
+        .key_index(index)
+        .default_mgmt(true)
+        .build()
+}
+
+fn bigtk_default_attrs(if_index: u32, index: u8) -> Vec<Nl80211Attr> {
+    wl_nl80211::Nl80211Key::new(if_index)
+        .key_index(index)
+        .default_beacon(true)
+        .default_types(vec![wl_nl80211::Nl80211KeyDefaultType::Multicast])
         .build()
 }
 
@@ -966,7 +997,15 @@ pub(crate) async fn install_igtk(
     )
     .cipher(cipher)
     .build();
-    drain(handle.connection().new_key(attrs).execute().await).await
+    drain(handle.connection().new_key(attrs).execute().await).await?;
+    drain(
+        handle
+            .connection()
+            .set_key(igtk_default_attrs(if_index, index))
+            .execute()
+            .await,
+    )
+    .await
 }
 
 /// Install the Beacon Integrity GTK (BIGTK) and mark it as the default
@@ -988,7 +1027,15 @@ pub(crate) async fn install_bigtk(
     .default_types(vec![wl_nl80211::Nl80211KeyDefaultType::Multicast])
     .default_beacon(true)
     .build();
-    drain(handle.connection().new_key(attrs).execute().await).await
+    drain(handle.connection().new_key(attrs).execute().await).await?;
+    drain(
+        handle
+            .connection()
+            .set_key(bigtk_default_attrs(if_index, index))
+            .execute()
+            .await,
+    )
+    .await
 }
 
 /// Authorize a station after the 4-way handshake.

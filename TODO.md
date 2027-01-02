@@ -61,16 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## AP: Group, management, and beacon keys are never set as default
-
-Priority: high.
-
-`install_gtk()`, `install_igtk()`, and `install_bigtk()` only send
-`NL80211_CMD_NEW_KEY` with default flags. The kernel applies default key
-selection only through a following `NL80211_CMD_SET_KEY`, so mac80211
-never activates the default multicast, management, or beacon keys and
-group rekey never switches the TX key index.
-
 ## AP: FT PTK derivation and installation wrong for 32-byte pairwise keys
 
 Priority: high.
