@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## IPsec: INVALID_KE_PAYLOAD retry narrows the proposal set
-
-Priority: high.
-
-`retry_sa_init_with_ke()` removes every IKE proposal except the requested
-DH group. RFC 7296 requires resending the full set of acceptable suites
-after an unauthenticated `INVALID_KE_PAYLOAD`; narrowing the offers lets
-an attacker force a weaker offered group and drops valid proposals.
-
 ## IPsec: Configuration Payload missing CFG Type header
 
 Priority: high.

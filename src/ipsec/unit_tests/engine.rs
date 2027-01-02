@@ -554,12 +554,43 @@ async fn cookie_response_retries_with_the_cookie_notify() {
     assert_eq!(b.runner.phase, Phase::Established);
 }
 
+fn offers_with_dh(
+    message: &codec::Message,
+    group: DhGroup,
+) -> Vec<codec::Proposal> {
+    message
+        .payloads
+        .iter()
+        .find_map(|payload| match payload {
+            Payload::Sa(offers) => Some(offers.clone()),
+            _ => None,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|offer| {
+            offer.transforms.iter().any(|transform| {
+                transform.transform_type == codec::transform_type::DH
+                    && transform.id == group.transform_id()
+            })
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn invalid_ke_retries_with_the_requested_group() {
     let mut a = initiator();
     let mut b = responder();
     a.runner.send_sa_init().await.unwrap();
     let initial = a.take_one();
+    let initial_message = codec::Message::decode(&initial).unwrap();
+    let initial_offers = initial_message
+        .payloads
+        .iter()
+        .find_map(|payload| match payload {
+            Payload::Sa(offers) => Some(offers.len()),
+            _ => None,
+        })
+        .unwrap();
     let response = sa_init_response(
         &initial,
         vec![Payload::Notify {
@@ -580,13 +611,53 @@ async fn invalid_ke_retries_with_the_requested_group() {
             _ => None,
         })
         .unwrap();
-    let suite = proposal::parse_selected_ike(&offers).unwrap();
-    assert_eq!(suite.dh, DhGroup::X25519);
-    assert_eq!(offers.len(), 1);
+    assert_eq!(
+        offers.len(),
+        initial_offers,
+        "INVALID_KE_PAYLOAD must not narrow the offered suites"
+    );
+    assert!(!offers_with_dh(&message, DhGroup::X25519).is_empty());
     assert!(message.payloads.iter().any(|payload| matches!(
         payload,
         Payload::Ke { group, .. }
             if *group == DhGroup::X25519.transform_id()
+    )));
+
+    // The responder prefers its first matching proposal, which is P-256;
+    // since the retry carries an X25519 KE, it asks for P-256 once more
+    // while the initiator still keeps all proposals.
+    let error = b
+        .runner
+        .handle_datagram(&retried, A_ADDR)
+        .await
+        .unwrap_err();
+    assert!(error.msg.contains("unexpected DH group"), "{error}");
+    let message = b.take_one();
+    let reject = codec::Message::decode(&message).unwrap();
+    assert!(reject.payloads.iter().any(|payload| matches!(
+        payload,
+        Payload::Notify {
+            notify_type: codec::notify_type::INVALID_KE_PAYLOAD,
+            data,
+            ..
+        } if data == &DhGroup::Ecp256.transform_id().to_be_bytes()
+    )));
+    a.runner.handle_datagram(&message, B_ADDR).await.unwrap();
+    let retried = a.take_one();
+    let message = codec::Message::decode(&retried).unwrap();
+    let offers = message
+        .payloads
+        .iter()
+        .find_map(|payload| match payload {
+            Payload::Sa(offers) => Some(offers.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(offers.len(), initial_offers);
+    assert!(message.payloads.iter().any(|payload| matches!(
+        payload,
+        Payload::Ke { group, .. }
+            if *group == DhGroup::Ecp256.transform_id()
     )));
 
     b.runner.handle_datagram(&retried, A_ADDR).await.unwrap();

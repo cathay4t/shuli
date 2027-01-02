@@ -779,8 +779,14 @@ impl<T: IkeTransportIo> Runner<T> {
                 "peer rejected the IKE DH group repeatedly",
             ));
         }
-        pending.proposals.retain(|proposal| proposal.dh == group);
-        if pending.proposals.is_empty() {
+        // RFC 7296 §2.7: the rejection is unauthenticated, so resend the
+        // full set of acceptable suites instead of narrowing it to the
+        // requested group.
+        if !pending
+            .proposals
+            .iter()
+            .any(|proposal| proposal.dh == group)
+        {
             return Err(IpsecError::new(
                 IpsecErrorKind::Proposal,
                 format!("peer requested unoffered DH group {group:?}"),
