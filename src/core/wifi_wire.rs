@@ -697,7 +697,7 @@ pub trait EapolKeyFrameExt {
 
     fn build_group_message_2(
         replay_counter: u64,
-        key_rsc: &[u8; 8],
+        key_data: &[u8],
         desc_version: u16,
     ) -> Vec<u8>;
 
@@ -842,9 +842,10 @@ impl EapolKeyFrameExt for Ieee80211EapolKeyFrame {
 
     fn build_group_message_2(
         replay_counter: u64,
-        key_rsc: &[u8; 8],
+        key_data: &[u8],
         desc_version: u16,
     ) -> Vec<u8> {
+        // 802.11-2020 §12.7.7.3: Group Message 2 carries Key RSC = 0.
         Self::build(
             KEY_INFO_MIC
                 | KEY_INFO_SECURE
@@ -853,10 +854,10 @@ impl EapolKeyFrameExt for Ieee80211EapolKeyFrame {
             replay_counter,
             &[0u8; 32],
             &[0u8; 16],
-            key_rsc,
+            &[0u8; 8],
             &[0u8; 8],
             &[0u8; 16],
-            b"",
+            key_data,
         )
     }
 

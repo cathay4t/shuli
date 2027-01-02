@@ -61,16 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## Core: OCV Group Message 2 omits OCI and echoes non-zero Key RSC
-
-Priority: high.
-
-`WifiFourWayState::process_group_rekey()` builds the group-key Message 2
-with empty Key Data and copies Message 1's Key RSC into the reply. Under
-OCV, Message 2 must carry the STA's OCI KDE in Key Data, and 802.11
-requires Key RSC to be zero. The AP's `process_group_msg2()` rejects the
-frame, breaking OCV group rekeying.
-
 ## Core: FTIE MIC uses AES-CMAC for FT-SAE-EXT-KEY
 
 Priority: high.

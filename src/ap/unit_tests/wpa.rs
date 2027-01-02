@@ -143,8 +143,7 @@ fn group_rekey_encrypts_rotated_keys_and_validates_message_2() {
     assert_eq!(kdes.gtk, Some((2, auth.group.gtk.clone())));
     assert_eq!(kdes.igtk.as_ref().map(|key| key.key_index), Some(5));
 
-    let mut msg2 =
-        Ieee80211EapolKeyFrame::build_group_message_2(7, &[0u8; 8], 3);
+    let mut msg2 = Ieee80211EapolKeyFrame::build_group_message_2(7, &[], 3);
     let (kck, _) = ptk_parts(&ptk).unwrap();
     let mic = compute_mic(
         auth.mic_alg,
@@ -427,7 +426,7 @@ fn group_message_2_rejects_replay_and_mic_failures() {
     let (auth, ptk) = setup();
     let mut pdu = Ieee80211EapolKeyFrame::build_group_message_2(
         7,
-        &[0u8; 8],
+        &[],
         auth.desc_version,
     );
     let (kck, _) = ptk_parts(&ptk).unwrap();
@@ -657,7 +656,7 @@ fn group_rekey_delivers_bigtk_and_oci_and_rejects_missing_oci() {
 
     let mut pdu = Ieee80211EapolKeyFrame::build_group_message_2(
         4,
-        &[0u8; 8],
+        &[],
         auth.desc_version,
     );
     Ieee80211EapolKeyFrame::set_mic(&mut pdu, &[0u8; 16]);

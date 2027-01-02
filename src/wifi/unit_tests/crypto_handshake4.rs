@@ -291,6 +291,74 @@ fn test_group_rekey() {
 }
 
 #[test]
+fn test_group_rekey_ocv_carries_oci_and_zero_key_rsc() {
+    let pmk = [0x11u8; 32];
+    let sta = [0x03u8; 6];
+    let ap = [0x04u8; 6];
+    let mut state = WifiFourWayState::new_with_ap_ies(
+        &pmk,
+        WifiMicAlg::AesCmac,
+        sta,
+        ap,
+        vec![],
+        vec![],
+        vec![],
+    );
+    state.anonce = Some([0x05u8; 32]);
+    state.ptk = Some(state.derive_ptk());
+    state.set_ocv(true, oci(81, 1), 2412);
+    let kck = state.kck().unwrap();
+    let kek = state.kek().unwrap();
+
+    let new_gtk = [0x99u8; 16];
+    let mut plain = vec![
+        0xDD,
+        (6 + new_gtk.len()) as u8,
+        0x00,
+        0x0F,
+        0xAC,
+        0x01,
+        0x02,
+        0x00,
+    ];
+    plain.extend_from_slice(&new_gtk);
+    plain.extend_from_slice(&build_oci_kde(oci(81, 1)));
+    while !plain.len().is_multiple_of(8) {
+        plain.push(0);
+    }
+    let wrapped = aes_key_wrap(&kek, &plain).unwrap();
+    let key_info = 0x0100 | 0x0080 | 0x0200 | 0x1000;
+    let mut g1 = Ieee80211EapolKeyFrame::build(
+        key_info,
+        16,
+        5,
+        &[0u8; 32],
+        &[0u8; 16],
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+        &[0u8; 8],
+        &[0u8; 16],
+        &wrapped,
+    );
+    let g1_mic =
+        aes_cmac(&kck, &Ieee80211EapolKeyFrame::pdu_with_zeroed_mic(&g1))
+            .unwrap();
+    Ieee80211EapolKeyFrame::set_mic(&mut g1, &g1_mic);
+
+    let parsed = Ieee80211EapolKeyFrame::parse(&g1).unwrap();
+    let (msg2, _) = state.process_group_rekey(&parsed).unwrap();
+    let m2 = Ieee80211EapolKeyFrame::parse(&msg2).unwrap();
+    assert_eq!(
+        m2.key_rsc, [0u8; 8],
+        "Group Message 2 must carry Key RSC = 0"
+    );
+    assert_eq!(
+        parse_oci_kde(&m2.key_data),
+        Some(oci(81, 1)),
+        "Group Message 2 must carry the STA OCI KDE"
+    );
+}
+
+#[test]
 fn test_group_rekey_returns_management_keys() {
     let pmk = [0x11u8; 32];
     let mut state = WifiFourWayState::new_with_ap_ies(

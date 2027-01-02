@@ -668,10 +668,18 @@ impl WifiFourWayState {
         self.gtk_index = *idx;
         self.gtk = Some(gtk.clone());
 
-        // Build Group Message 2 (zeroed MIC) and compute its MIC.
+        // Build Group Message 2 (zeroed MIC) and compute its MIC. Under
+        // OCV the supplicant includes its OCI KDE in Key Data just like
+        // the 4-way handshake messages.
+        let mut key_data = Vec::new();
+        if self.ocv
+            && let Some(oci) = self.oci
+        {
+            key_data.extend_from_slice(&build_oci_kde(oci));
+        }
         let mut msg2 = Ieee80211EapolKeyFrame::build_group_message_2(
             self.replay_counter,
-            &frame.key_rsc,
+            &key_data,
             frame.desc_version(),
         );
         let mic = self.compute_mic(
