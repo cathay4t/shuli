@@ -61,16 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## AP: FT PTK derivation and installation wrong for 32-byte pairwise keys
-
-Priority: high.
-
-The AP's FT `derive_ptk()` branch for 32-byte TK ciphers uses sorted MACs
-instead of the FT-PTK context (SNonce || ANonce || BSSID || STA-ADDR).
-`handle_ft_reassoc()` also installs only a 16-byte TK from the fixed
-48-byte `derive_ft_ptk()`, so TKIP/CCMP-256/GCMP-256 FT associations fail
-or derive the wrong key.
-
 ## AP: Missing or invalid security credentials accepted
 
 Priority: high.

@@ -621,17 +621,31 @@ fn ft_ptk_derivation_extends_to_256_bit_ciphers() {
         key: [0x22; 32],
         name: [0x33; 16],
     };
+    let bssid = [0x02, 0, 0, 0, 1, 0];
+    let sta = [0x02, 0, 0, 0, 0, 1];
+    let anonce = [0x44; 32];
+    let snonce = [0x55; 32];
     let ptk = derive_ptk(
         &[0u8; 32],
         Some(&pmk_r1),
-        [0x02, 0, 0, 0, 1, 0],
-        [0x02, 0, 0, 0, 0, 1],
-        &[0x44; 32],
-        &[0x55; 32],
+        bssid,
+        sta,
+        &anonce,
+        &snonce,
         WifiMicAlg::AesCmac,
         32,
     );
     assert_eq!(ptk.len(), 64);
+    let mut context = Vec::new();
+    context.extend_from_slice(&snonce);
+    context.extend_from_slice(&anonce);
+    context.extend_from_slice(&bssid);
+    context.extend_from_slice(&sta);
+    assert_eq!(
+        ptk,
+        kdf(&pmk_r1.key, "FT-PTK", &context, 64),
+        "FT-PTK must use the SNonce || ANonce || BSSID || STA-ADDR context"
+    );
 }
 
 #[test]

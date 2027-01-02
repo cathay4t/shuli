@@ -18,10 +18,9 @@ use shuli_core::{
     EapMd5ServerConfig, EapMschapv2ServerConfig, EapPacket, EapServer,
     EapServerAction, EapServerMethod, EapTlsServerConfig, EapolEapFrame,
     WifiMicAlg, WifiOweAuth, WifiPmkR0, WifiPmkR1, WifiSaeAuth, aes_key_wrap,
-    derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, find_ie, find_ie_pos,
-    find_owe_dh_element, ft_mic, ie_at, mdie as build_mdie, oci_bytes,
-    parse_eap_credentials, parse_eap_users, parse_ftie, rsne_first_pmkid,
-    sae_group_lengths,
+    derive_pmk_r0, derive_pmk_r1, find_ie, find_ie_pos, find_owe_dh_element,
+    ft_mic, ie_at, mdie as build_mdie, oci_bytes, parse_eap_credentials,
+    parse_eap_users, parse_ftie, rsne_first_pmkid, sae_group_lengths,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -2846,12 +2845,17 @@ impl ApDaemon {
         if let Some(pos) = find_ie_pos(assoc_ies, ELEMENT_ID_RSN_EXT) {
             mic_data.extend_from_slice(ie_at(assoc_ies, pos));
         }
-        let ptk = derive_ft_ptk(
-            &session.pmk_r1,
-            &session.snonce,
-            &session.anonce,
+        let pairwise_key_len =
+            self.bss[index].config.security.pairwise_cipher.key_len() as usize;
+        let ptk = wpa::derive_ptk(
+            &[0u8; 32],
+            Some(&session.pmk_r1),
             bssid,
             sta,
+            &session.anonce,
+            &session.snonce,
+            WifiMicAlg::AesCmac,
+            pairwise_key_len,
         );
         let kck: [u8; 16] = ptk[..16].try_into().unwrap();
         let expected =

@@ -7,8 +7,8 @@ use std::{collections::HashMap, path::Path};
 use netlink_packet_core::Parseable;
 use shuli_core::{
     EapolKeyFrameExt, WifiMicAlg, WifiPmkR1, aes_cmac, aes_key_wrap,
-    build_oci_kde, derive_ft_ptk, hmac_sha1_mic, hmac_sha256_mic, kdf,
-    pbkdf2_pmk, prf_sha1, verify_oci,
+    build_oci_kde, hmac_sha1_mic, hmac_sha256_mic, kdf, pbkdf2_pmk, prf_sha1,
+    verify_oci,
 };
 use subtle::ConstantTimeEq;
 use wl_nl80211::{Ieee80211EapolKeyFrame, Ieee80211Oci};
@@ -469,24 +469,20 @@ pub(crate) fn derive_ptk(
     tk_len: usize,
 ) -> Vec<u8> {
     if let Some(pmk_r1) = ft_pmk_r1 {
-        let mut ptk =
-            derive_ft_ptk(pmk_r1, snonce, anonce, bssid, sta).to_vec();
-        if tk_len > 16 {
-            // FT-PTK is derived with the same KDF; extend it for 256-bit
-            // pairwise ciphers instead of truncating a 48-octet key.
-            let (mac1, mac2) = if bssid < sta {
-                (bssid, sta)
-            } else {
-                (sta, bssid)
-            };
-            let mut context = Vec::with_capacity(76);
-            context.extend_from_slice(&mac1);
-            context.extend_from_slice(&mac2);
-            context.extend_from_slice(snonce);
-            context.extend_from_slice(anonce);
-            ptk = kdf(&pmk_r1.key, "FT-PTK", &context, 16 + 16 + tk_len);
-        }
-        return ptk;
+        // 802.11-2020 §12.8.2.3: FT-PTK context is fixed as
+        // SNonce || ANonce || BSSID || STA-ADDR, independent of the
+        // pairwise cipher key length.
+        let mut context = Vec::with_capacity(32 + 32 + 6 + 6);
+        context.extend_from_slice(snonce);
+        context.extend_from_slice(anonce);
+        context.extend_from_slice(&bssid);
+        context.extend_from_slice(&sta);
+        return kdf(
+            &pmk_r1.key,
+            "FT-PTK",
+            &context,
+            KCK_LEN + KEK_LEN + tk_len,
+        );
     }
     let (mac1, mac2) = if bssid < sta {
         (bssid, sta)
