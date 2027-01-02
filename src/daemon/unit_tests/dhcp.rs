@@ -125,6 +125,50 @@ fn lease_renewal_keeps_resources_shared_by_old_and_new_plans() {
 }
 
 #[test]
+fn lease_renewal_keeps_a_shared_default_route() {
+    let mut lease =
+        test_lease(Ipv4Addr::new(192, 0, 2, 11), Ipv4Addr::new(192, 0, 2, 53));
+    let old_address = IpResource::Address {
+        if_index: 7,
+        address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+        prefix_length: 24,
+    };
+    let new_address = IpResource::Address {
+        if_index: 7,
+        address: IpAddr::V4(lease.yiaddr),
+        prefix_length: 24,
+    };
+    let shared_route = IpResource::Route {
+        if_index: 7,
+        destination: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        prefix_length: 0,
+        gateway: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+        metric: None,
+    };
+    let old = vec![old_address.clone(), shared_route.clone()];
+    let (desired, stale) =
+        reconcile_lease_resources(&old, vec![new_address.clone()], &lease);
+    assert_eq!(desired, vec![new_address.clone(), shared_route.clone()]);
+    assert_eq!(stale, vec![old_address.clone()]);
+
+    lease.gateways = Some(vec![Ipv4Addr::new(192, 0, 2, 254)]);
+    let new_route = IpResource::Route {
+        if_index: 7,
+        destination: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        prefix_length: 0,
+        gateway: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 254)),
+        metric: Some(500),
+    };
+    let (desired, stale) = reconcile_lease_resources(
+        &old,
+        vec![new_address.clone(), new_route.clone()],
+        &lease,
+    );
+    assert_eq!(desired, vec![new_address, new_route]);
+    assert_eq!(stale, vec![old_address, shared_route]);
+}
+
+#[test]
 fn lease_dns_is_derived_from_dhcp_dns_servers() {
     let mut lease = DhcpV4Lease::default();
     assert_eq!(lease_dns(&lease), None);

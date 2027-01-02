@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## Daemon: DHCP lease change deletes a shared default route
-
-Priority: high.
-
-When a DHCP renewal changes the address or prefix but keeps the same
-gateway, `apply_dhcpv4_lease()` treats the existing route as already
-installed and omits it from the new resource list. `stale_resources()`
-then removes the old route, leaving the interface with no default route.
-
 ## Daemon: Wired DHCP updates discarded and DHCP failure leaves port unconfigured
 
 Priority: high.

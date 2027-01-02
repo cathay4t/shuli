@@ -266,10 +266,14 @@ async fn run_lease_session<C, A>(
                     if new_plan != plan {
                         match applier.apply(&interface, &new_lease).await {
                             Ok(new_resources) => {
-                                let stale =
-                                    stale_resources(&resources, &new_resources);
+                                let (desired, stale) =
+                                    reconcile_lease_resources(
+                                        &resources,
+                                        new_resources,
+                                        &new_lease,
+                                    );
                                 applier.remove(&stale).await;
-                                resources = new_resources;
+                                resources = desired;
                                 plan = new_plan;
                             }
                             Err(error) => {
@@ -318,6 +322,58 @@ fn stale_resources(old: &[IpResource], new: &[IpResource]) -> Vec<IpResource> {
         .filter(|resource| !new.contains(resource))
         .cloned()
         .collect()
+}
+
+/// Combine resources newly installed for `lease` with previously owned
+/// resources that are still required by the lease. `applier.apply()`
+/// returns only resources it created, so an unchanged default route that
+/// already existed is omitted from `new_resources` and must be retained
+/// instead of being treated as stale.
+fn reconcile_lease_resources(
+    old: &[IpResource],
+    new_resources: Vec<IpResource>,
+    lease: &DhcpV4Lease,
+) -> (Vec<IpResource>, Vec<IpResource>) {
+    let mut desired = new_resources;
+    for resource in old {
+        if lease_resource_matches(resource, lease)
+            && !desired.contains(resource)
+        {
+            desired.push(resource.clone());
+        }
+    }
+    let stale = stale_resources(old, &desired);
+    (desired, stale)
+}
+
+fn lease_resource_matches(resource: &IpResource, lease: &DhcpV4Lease) -> bool {
+    match resource {
+        IpResource::Address {
+            address,
+            prefix_length,
+            ..
+        } => {
+            *address == IpAddr::V4(lease.yiaddr)
+                && *prefix_length == lease.prefix_length()
+        }
+        IpResource::Route {
+            destination,
+            prefix_length,
+            gateway,
+            ..
+        } => {
+            let (IpAddr::V4(destination), IpAddr::V4(gateway)) =
+                (destination, gateway)
+            else {
+                return false;
+            };
+            dhcp_routes(lease).contains(&(
+                *destination,
+                *prefix_length,
+                *gateway,
+            ))
+        }
+    }
 }
 
 /// Human-readable renewal phase used for logs and tests. `None` means
