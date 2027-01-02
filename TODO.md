@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## Daemon: Wired DHCP updates discarded and DHCP failure leaves port unconfigured
-
-Priority: high.
-
-`apply_network_config()` drops the DHCP update receiver immediately.
-Wired renewals therefore lose DNS updates, and a later DHCP failure
-removes IP resources while `run_wired_interface()` keeps the port marked
-connected forever.
-
 ## AP: Extended Key ID capability and negotiation design
 
 Priority: medium. Needs maintainer feedback.

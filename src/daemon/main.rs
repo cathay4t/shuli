@@ -399,20 +399,28 @@ async fn apply_network_config(
     dns_cfg: Option<&config::DnsConfig>,
     ipv4: Option<&config::IpConfig>,
     ipv6: Option<&config::IpConfig>,
-) -> Result<Option<dhcp::DhcpV4Session>, DaemonError> {
+) -> Result<
+    (
+        Option<dhcp::DhcpV4Session>,
+        Option<mpsc::UnboundedReceiver<dhcp::DhcpUpdate>>,
+    ),
+    DaemonError,
+> {
     let mut dns = dns_cfg.cloned();
     let mut dhcp_session = None;
+    let mut dhcp_updates = None;
 
     // IPv4: static or DHCP.
     if let Some(ipv4) = ipv4
         && ipv4.auto
     {
-        let (updates, _updates_rx) = mpsc::unbounded_channel();
+        let (updates, updates_rx) = mpsc::unbounded_channel();
         let lease = dhcp::run_dhcpv4(iface_name, "", updates).await?;
         if dns.is_none() {
             dns = lease.dns;
         }
         dhcp_session = Some(lease.session);
+        dhcp_updates = Some(updates_rx);
     }
 
     let result = async {
@@ -429,7 +437,7 @@ async fn apply_network_config(
     }
     .await;
     match result {
-        Ok(_) => Ok(dhcp_session),
+        Ok(_) => Ok((dhcp_session, dhcp_updates)),
         Err(error) => {
             if let Some(session) = dhcp_session.take() {
                 session.shutdown().await;
@@ -439,9 +447,66 @@ async fn apply_network_config(
     }
 }
 
-async fn shutdown_dhcp_session(session: &mut Option<dhcp::DhcpV4Session>) {
+async fn shutdown_dhcp_session(
+    session: &mut Option<dhcp::DhcpV4Session>,
+    updates: &mut Option<mpsc::UnboundedReceiver<dhcp::DhcpUpdate>>,
+) {
+    *updates = None;
     if let Some(session) = session.take() {
         session.shutdown().await;
+    }
+}
+
+async fn next_dhcp_update(
+    updates: &mut Option<mpsc::UnboundedReceiver<dhcp::DhcpUpdate>>,
+) -> Option<dhcp::DhcpUpdate> {
+    let update = {
+        let Some(receiver) = updates.as_mut() else {
+            return std::future::pending().await;
+        };
+        receiver.recv().await
+    };
+    match update {
+        Some(update) => Some(update),
+        None => {
+            *updates = None;
+            std::future::pending().await
+        }
+    }
+}
+
+fn wired_dhcp_dns_update(
+    entry: &config::EthernetEntry,
+    dns: Option<config::DnsConfig>,
+) -> Option<config::DnsConfig> {
+    if entry.dns.is_some() {
+        return None;
+    }
+    dns
+}
+
+async fn handle_wired_dhcp_update(
+    update: dhcp::DhcpUpdate,
+    entry: &config::EthernetEntry,
+    ip_iface: &str,
+    connected: &mut bool,
+    dhcp_session: &mut Option<dhcp::DhcpV4Session>,
+) {
+    match update {
+        dhcp::DhcpUpdate::Lease { dns, .. } => {
+            if let Some(dns) = wired_dhcp_dns_update(entry, dns)
+                && let Err(error) = ip::write_resolv_conf(&dns)
+            {
+                log::warn!("DHCP DNS update on {ip_iface} failed: {error}");
+            }
+        }
+        dhcp::DhcpUpdate::Failed { error, .. } => {
+            log::warn!("DHCP session failed on {ip_iface}: {error}");
+            if let Some(session) = dhcp_session.take() {
+                session.shutdown().await;
+            }
+            *connected = false;
+        }
     }
 }
 
@@ -495,8 +560,9 @@ async fn run_wired_interface(
     log::info!("shulid: wired port {} starting ({ip_iface})", entry.name);
     let mut connected = false;
     let mut dhcp_session = None;
+    let mut dhcp_updates = None;
     loop {
-        shutdown_dhcp_session(&mut dhcp_session).await;
+        shutdown_dhcp_session(&mut dhcp_session, &mut dhcp_updates).await;
         let mut client = match shuli_wired::WiredClient::init_with_auth(
             &entry.name,
             auth.clone(),
@@ -510,7 +576,11 @@ async fn run_wired_interface(
                             "shutting down wired port {} during retry",
                             entry.name
                         );
-                        shutdown_dhcp_session(&mut dhcp_session).await;
+                        shutdown_dhcp_session(
+                            &mut dhcp_session,
+                            &mut dhcp_updates,
+                        )
+                        .await;
                         return Ok(connected);
                     },
                     _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
@@ -528,8 +598,31 @@ async fn run_wired_interface(
                             "wired shutdown {} failed: {e}", entry.name
                         );
                     }
-                    shutdown_dhcp_session(&mut dhcp_session).await;
+                    shutdown_dhcp_session(
+                        &mut dhcp_session,
+                        &mut dhcp_updates,
+                    )
+                    .await;
                     return Ok(connected);
+                }
+                maybe_update = next_dhcp_update(&mut dhcp_updates) => {
+                    if let Some(update) = maybe_update {
+                        let failed = matches!(
+                            update,
+                            dhcp::DhcpUpdate::Failed { .. }
+                        );
+                        handle_wired_dhcp_update(
+                            update,
+                            entry,
+                            &ip_iface,
+                            &mut connected,
+                            &mut dhcp_session,
+                        )
+                        .await;
+                        if failed {
+                            dhcp_updates = None;
+                        }
+                    }
                 }
                 result = client.run() => {
                     match result {
@@ -556,8 +649,9 @@ async fn run_wired_interface(
                                 )
                                 .await
                                 {
-                                    Ok(session) => {
+                                    Ok((session, updates)) => {
                                         dhcp_session = session;
+                                        dhcp_updates = updates;
                                         connected = true;
                                     }
                                     Err(e) => log::warn!(
@@ -583,9 +677,29 @@ async fn run_wired_interface(
                                             }
                                             shutdown_dhcp_session(
                                                 &mut dhcp_session,
+                                                &mut dhcp_updates,
                                             )
                                             .await;
                                             return Ok(connected);
+                                        }
+                                        maybe_update = next_dhcp_update(&mut dhcp_updates) => {
+                                            if let Some(update) = maybe_update {
+                                                let failed = matches!(
+                                                    update,
+                                                    dhcp::DhcpUpdate::Failed { .. }
+                                                );
+                                                handle_wired_dhcp_update(
+                                                    update,
+                                                    entry,
+                                                    &ip_iface,
+                                                    &mut connected,
+                                                    &mut dhcp_session,
+                                                )
+                                                .await;
+                                                if failed {
+                                                    dhcp_updates = None;
+                                                }
+                                            }
                                         }
                                         _ = tokio::time::sleep(
                                             std::time::Duration::from_secs(
@@ -600,8 +714,9 @@ async fn run_wired_interface(
                                             )
                                             .await
                                             {
-                                                Ok(session) => {
+                                                Ok((session, updates)) => {
                                                     dhcp_session = session;
+                                                    dhcp_updates = updates;
                                                     connected = true;
                                                 }
                                                 Err(e) => log::warn!(
@@ -631,7 +746,11 @@ async fn run_wired_interface(
                                     entry.name
                                 );
                             }
-                            shutdown_dhcp_session(&mut dhcp_session).await;
+                            shutdown_dhcp_session(
+                                &mut dhcp_session,
+                                &mut dhcp_updates,
+                            )
+                            .await;
                             connected = false;
                             break;
                         }
@@ -647,7 +766,11 @@ async fn run_wired_interface(
                                     entry.name
                                 );
                             }
-                            shutdown_dhcp_session(&mut dhcp_session).await;
+                            shutdown_dhcp_session(
+                                &mut dhcp_session,
+                                &mut dhcp_updates,
+                            )
+                            .await;
                             connected = false;
                             break;
                         }
@@ -662,7 +785,8 @@ async fn run_wired_interface(
                     "shutting down wired port {} during retry",
                     entry.name
                 );
-                shutdown_dhcp_session(&mut dhcp_session).await;
+                shutdown_dhcp_session(&mut dhcp_session, &mut dhcp_updates)
+                    .await;
                 return Ok(connected);
             },
             _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}

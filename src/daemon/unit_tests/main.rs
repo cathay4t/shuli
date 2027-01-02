@@ -163,3 +163,38 @@ fn explicit_only_config_ignores_any_iface() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].0, "wlan3");
 }
+
+#[test]
+fn wired_dhcp_dns_updates_respect_static_dns() {
+    let mut entry = ethernet_entry("eth0");
+    let dns = config::DnsConfig {
+        nameservers: vec!["192.0.2.53".to_string()],
+        searches: Vec::new(),
+    };
+    assert_eq!(
+        wired_dhcp_dns_update(&entry, Some(dns.clone())),
+        Some(dns.clone())
+    );
+    entry.dns = Some(config::DnsConfig::default());
+    assert_eq!(wired_dhcp_dns_update(&entry, Some(dns)), None);
+}
+
+#[tokio::test]
+async fn wired_dhcp_failure_clears_connected_state() {
+    let entry = ethernet_entry("eth0");
+    let mut connected = true;
+    let mut session = None;
+    handle_wired_dhcp_update(
+        dhcp::DhcpUpdate::Failed {
+            interface: "eth0".to_string(),
+            ssid: String::new(),
+            error: DaemonError::new(DaemonErrorKind::ConnectFailed, "test"),
+        },
+        &entry,
+        "eth0",
+        &mut connected,
+        &mut session,
+    )
+    .await;
+    assert!(!connected);
+}
