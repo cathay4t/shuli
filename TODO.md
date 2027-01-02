@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## AP: Missing or invalid security credentials accepted
-
-Priority: high.
-
-`ApConfig::validate()` never validates passphrases, SAE passwords, or FT
-mobility domains. PSK BSSes with invalid passphrases silently fail to
-build `PskAuth` and reject every station, while SAE BSSes with no
-password configured authenticate with an empty password.
-
 ## AP: Unvalidated center_channel panics PHY IE construction
 
 Priority: high.

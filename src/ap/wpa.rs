@@ -126,7 +126,7 @@ pub(crate) fn psk_pmk(
     psk_to_pmk(passphrase, ssid).ok()
 }
 
-fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], ApError> {
+pub(crate) fn psk_to_pmk(psk: &str, ssid: &str) -> Result<[u8; 32], ApError> {
     if psk.len() == 64 && psk.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut pmk = [0u8; 32];
         for (i, chunk) in psk.as_bytes().as_chunks::<2>().0.iter().enumerate() {

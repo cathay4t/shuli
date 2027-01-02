@@ -679,6 +679,7 @@ fn psk_file_is_limited_to_psk_modes_and_requires_a_path() {
         Some(PathBuf::from("station-psks"));
     assert!(config.validate().is_ok());
     config.radios[0].bss[0].security.mode = ApSecurityMode::FtPsk;
+    config.radios[0].bss[0].security.ft = Some(ApFtConfig::new("a1b2"));
     assert!(config.validate().is_ok());
 
     config.radios[0].bss[0].security.wpa_psk_file = Some(PathBuf::new());
@@ -909,6 +910,43 @@ fn config_with_security(security: ApSecurityConfig) -> ApConfig {
             ..Default::default()
         }],
     }
+}
+
+#[test]
+fn security_credentials_are_validated_per_mode() {
+    let mut security = ApSecurityConfig::new(ApSecurityMode::Wpa2Psk);
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.passphrase = Some("short".to_string());
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.passphrase = Some("12345678".to_string());
+    assert!(config_with_security(security.clone()).validate().is_ok());
+    security.passphrase = None;
+    security.wpa_psk_file = Some(PathBuf::from("stations"));
+    assert!(config_with_security(security).validate().is_ok());
+
+    let mut security = ApSecurityConfig::new(ApSecurityMode::Sae);
+    security.pmf = ApPmf::Required;
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.sae_password = Some(String::new());
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.sae_password = Some("12345678".to_string());
+    assert!(config_with_security(security).validate().is_ok());
+
+    let mut security = ApSecurityConfig::new(ApSecurityMode::FtPsk);
+    security.passphrase = Some("12345678".to_string());
+    security.pmf = ApPmf::Optional;
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.ft = Some(ApFtConfig::new("xyz"));
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.ft = Some(ApFtConfig::new("a1b2"));
+    assert!(config_with_security(security).validate().is_ok());
+
+    let mut security = ApSecurityConfig::new(ApSecurityMode::FtSae);
+    security.sae_password = Some("12345678".to_string());
+    security.pmf = ApPmf::Required;
+    assert!(config_with_security(security.clone()).validate().is_err());
+    security.ft = Some(ApFtConfig::new("a1:b2"));
+    assert!(config_with_security(security).validate().is_ok());
 }
 
 #[test]

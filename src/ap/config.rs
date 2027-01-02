@@ -1726,6 +1726,80 @@ impl ApConfig {
                     ));
                 }
                 let security = &bss.security;
+                match security.mode {
+                    ApSecurityMode::Wpa2Psk
+                    | ApSecurityMode::Wpa2PskSha256
+                    | ApSecurityMode::FtPsk => {
+                        if security.passphrase.is_none()
+                            && security.wpa_psk_file.is_none()
+                        {
+                            return Err(ApError::new(
+                                ApErrorKind::InvalidConfig,
+                                format!(
+                                    "SSID {} security mode {:?} requires a \
+                                     passphrase or wpa_psk_file",
+                                    bss.ssid, security.mode
+                                ),
+                            ));
+                        }
+                        if let Some(passphrase) = &security.passphrase {
+                            crate::wpa::psk_to_pmk(passphrase, &bss.ssid)
+                                .map_err(|error| {
+                                    ApError::new(
+                                        ApErrorKind::InvalidConfig,
+                                        format!(
+                                            "SSID {} has invalid PSK \
+                                             passphrase: {}",
+                                            bss.ssid, error.msg
+                                        ),
+                                    )
+                                })?;
+                        }
+                    }
+                    ApSecurityMode::Sae | ApSecurityMode::FtSae => {
+                        let password = security
+                            .sae_password
+                            .as_deref()
+                            .or(security.passphrase.as_deref());
+                        if password.is_none_or(str::is_empty) {
+                            return Err(ApError::new(
+                                ApErrorKind::InvalidConfig,
+                                format!(
+                                    "SSID {} security mode {:?} requires a \
+                                     non-empty SAE password",
+                                    bss.ssid, security.mode
+                                ),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                if matches!(
+                    security.mode,
+                    ApSecurityMode::FtPsk | ApSecurityMode::FtSae
+                ) {
+                    let valid_domain = security
+                        .ft
+                        .as_ref()
+                        .and_then(|ft| ft.mobility_domain.as_deref())
+                        .is_some_and(|domain| {
+                            domain
+                                .chars()
+                                .filter(|c| c.is_ascii_hexdigit())
+                                .count()
+                                == 4
+                        });
+                    if !valid_domain {
+                        return Err(ApError::new(
+                            ApErrorKind::InvalidConfig,
+                            format!(
+                                "SSID {} FT security mode requires an ft \
+                                 section with a two-octet hex mobility_domain",
+                                bss.ssid
+                            ),
+                        ));
+                    }
+                }
                 if !security.pairwise_cipher.is_pairwise() {
                     return Err(ApError::new(
                         ApErrorKind::InvalidConfig,
