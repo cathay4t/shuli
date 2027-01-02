@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## AP: Unvalidated center_channel panics PHY IE construction
-
-Priority: high.
-
-For 80 MHz channels validation only checks that `center_channel` is set.
-An out-of-range value passes `ApConfig::validate()` and then panics at
-`PhyIes::new()`'s `expect("validated center channel")` (or is truncated
-into an 8-bit IE field).
-
 ## IPsec: INVALID_KE_PAYLOAD retry narrows the proposal set
 
 Priority: high.

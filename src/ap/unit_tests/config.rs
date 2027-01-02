@@ -278,6 +278,67 @@ fn required_vht_validates_dependencies_and_80mhz_center() {
 }
 
 #[test]
+fn center_channel_must_be_valid_for_the_selected_band() {
+    let mut radio = ApRadioConfig {
+        channel: 36,
+        hw_mode: "a".to_string(),
+        ieee80211n: true,
+        ieee80211ac: true,
+        channel_width: ApChannelWidth::Mhz80,
+        center_channel: Some(999),
+        bss: vec![bss("vht")],
+        ..Default::default()
+    };
+    radio.bss[0].wmm_enabled = true;
+    assert!(
+        ApConfig {
+            control_socket: None,
+            radios: vec![radio.clone()],
+        }
+        .validate()
+        .is_err()
+    );
+    radio.center_channel = Some(42);
+    assert!(
+        ApConfig {
+            control_socket: None,
+            radios: vec![radio.clone()],
+        }
+        .validate()
+        .is_ok()
+    );
+
+    let mut radio = ApRadioConfig {
+        channel: 37,
+        hw_mode: "a".to_string(),
+        band: ApRadioBand::Ghz6,
+        ieee80211ax: true,
+        channel_width: ApChannelWidth::Mhz80,
+        center_channel: Some(234),
+        bss: vec![bss("6ghz")],
+        ..Default::default()
+    };
+    radio.bss[0].wmm_enabled = true;
+    assert!(
+        ApConfig {
+            control_socket: None,
+            radios: vec![radio.clone()],
+        }
+        .validate()
+        .is_err()
+    );
+    radio.center_channel = Some(47);
+    assert!(
+        ApConfig {
+            control_socket: None,
+            radios: vec![radio],
+        }
+        .validate()
+        .is_ok()
+    );
+}
+
+#[test]
 fn required_he_adds_its_selector_and_requires_ax() {
     let mut radio = ApRadioConfig {
         channel: 36,

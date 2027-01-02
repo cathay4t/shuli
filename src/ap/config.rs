@@ -292,6 +292,28 @@ impl ApRadioConfig {
         self.band == ApRadioBand::Ghz6
     }
 
+    /// Validate and return the configured 80 MHz center channel for this
+    /// radio's band and hardware mode.
+    pub(crate) fn validated_center_channel(&self) -> Result<u32, ApError> {
+        let center = self.center_channel.ok_or_else(|| {
+            ApError::new(
+                ApErrorKind::InvalidConfig,
+                "80 MHz operation requires center_channel",
+            )
+        })?;
+        if self.is_6ghz() {
+            if !(1..=233).contains(&center) {
+                return Err(ApError::new(
+                    ApErrorKind::InvalidConfig,
+                    format!("invalid 6 GHz center_channel {center}"),
+                ));
+            }
+        } else {
+            crate::nl::channel_frequency(center, &self.hw_mode)?;
+        }
+        Ok(center)
+    }
+
     pub(crate) fn frequency(&self) -> Result<u32, ApError> {
         match self.band {
             ApRadioBand::Auto => {
@@ -1585,12 +1607,7 @@ impl ApConfig {
                             "80 MHz operation does not use secondary_channel",
                         ));
                     }
-                    if radio.center_channel.is_none() {
-                        return Err(ApError::new(
-                            ApErrorKind::InvalidConfig,
-                            "80 MHz operation requires center_channel",
-                        ));
-                    }
+                    radio.validated_center_channel()?;
                 }
                 ApChannelWidth::Mhz160 | ApChannelWidth::Mhz320 => {
                     return Err(ApError::new(

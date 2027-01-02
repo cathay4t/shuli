@@ -81,6 +81,33 @@ fn ht40_rejects_a_disabled_secondary_channel() {
 }
 
 #[test]
+fn invalid_center_channel_is_rejected_without_panicking() {
+    let mut capabilities = ht_capabilities();
+    capabilities.vht = Some(VhtCapability {
+        caps: Ieee80211VhtCapInfo::ShortGi80,
+        mcs: Ieee80211VhtMcsInfo {
+            rx_mcs_map: 0xfffc,
+            rx_highest: 0,
+            tx_mcs_map: 0xfffc,
+            tx_highest: 0,
+        },
+    });
+    let radio = ApRadioConfig {
+        channel: 36,
+        hw_mode: "a".to_string(),
+        ieee80211n: true,
+        ieee80211ac: true,
+        channel_width: ApChannelWidth::Mhz80,
+        center_channel: Some(999),
+        ..Default::default()
+    };
+    let error = PhyIes::new(&radio, 5180, &capabilities).unwrap_err();
+    assert!(
+        error.msg.contains("center_channel") || error.msg.contains("channel")
+    );
+}
+
+#[test]
 fn radar_channel_requires_dfs_policy() {
     let mut capabilities = ht_capabilities();
     capabilities.frequency.radar = true;

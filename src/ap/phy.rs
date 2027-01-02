@@ -306,10 +306,20 @@ impl PhyIes {
                         })
                     }
                     ApChannelWidth::Mhz80 => {
-                        radio.center_channel.expect("validated center channel")
+                        radio.validated_center_channel()?
                     }
                     _ => unreachable!("validated VHT channel width"),
-                } as u8;
+                };
+                let center_channel =
+                    u8::try_from(center_channel).map_err(|_| {
+                        ApError::new(
+                            ApErrorKind::InvalidConfig,
+                            format!(
+                                "center channel {center_channel} does not fit \
+                                 the VHT operation element"
+                            ),
+                        )
+                    })?;
                 (
                     ies::ie(EID_VHT_CAPABILITY, &capability),
                     ies::ie(
@@ -366,19 +376,21 @@ impl PhyIes {
         } else {
             (Vec::new(), Vec::new())
         };
-        let center_frequency_mhz =
-            channel_width.map(|_| match radio.channel_width {
+        let center_frequency_mhz = if channel_width.is_some() {
+            Some(match radio.channel_width {
                 ApChannelWidth::Mhz20 => frequency_mhz,
                 ApChannelWidth::Mhz40 => frequency_mhz.saturating_add_signed(
                     i32::from(radio.secondary_channel.unwrap_or(0) * 10),
                 ),
-                ApChannelWidth::Mhz80 => nl::channel_frequency(
-                    radio.center_channel.expect("validated center channel"),
-                    &radio.hw_mode,
-                )
-                .expect("validated center channel"),
+                ApChannelWidth::Mhz80 => {
+                    let center = radio.validated_center_channel()?;
+                    nl::channel_frequency(center, &radio.hw_mode)?
+                }
                 _ => unreachable!("validated VHT channel width"),
-            });
+            })
+        } else {
+            None
+        };
         Ok(Self {
             ht_capability: ies::ie(EID_HT_CAPABILITY, &ht_capability),
             ht_operation,
@@ -474,7 +486,7 @@ impl PhyIes {
                     i32::from(radio.secondary_channel.unwrap_or(0) * 10),
                 ),
                 ApChannelWidth::Mhz80 => {
-                    5950 + 5 * radio.center_channel.expect("validated center")
+                    5950 + 5 * radio.validated_center_channel()?
                 }
                 _ => unreachable!("validated 6 GHz channel width"),
             }),
