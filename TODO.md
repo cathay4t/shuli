@@ -80,15 +80,6 @@ FT-SAE-EXT-KEY uses HMAC-SHA-256 (16-byte truncated) for the FTIE MIC, so
 FT roaming on those networks fails MIC validation against
 hostapd/wpa_supplicant.
 
-## WiFi: SAE-EXT-KEY and FT-SAE-EXT-KEY auth routed to open-system path
-
-Priority: high.
-
-The `Authenticated` event handler only excludes `Sae` and `FtSae` from the
-open-system branch. `SaeExtKey` and `FtSaeExtKey` enter that branch, so
-normal SAE commit status 126 is reported as a rejection and the SAE
-exchange never runs.
-
 ## AP: Group, management, and beacon keys are never set as default
 
 Priority: high.

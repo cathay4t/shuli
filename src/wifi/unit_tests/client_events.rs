@@ -60,6 +60,30 @@ fn eap_requests_wait_until_association_reaches_userspace() {
 }
 
 #[test]
+fn sae_family_security_uses_the_sae_auth_path() {
+    for security in [
+        WifiSecurityType::Sae,
+        WifiSecurityType::SaeExtKey,
+        WifiSecurityType::FtSae,
+        WifiSecurityType::FtSaeExtKey,
+    ] {
+        assert!(is_sae_security(security), "{security:?}");
+    }
+    for security in [
+        WifiSecurityType::Open,
+        WifiSecurityType::Wpa2Psk,
+        WifiSecurityType::Wpa2PskSha256,
+        WifiSecurityType::Wpa2Ent,
+        WifiSecurityType::Wpa2EntSha256,
+        WifiSecurityType::Owe,
+        WifiSecurityType::FtPsk,
+        WifiSecurityType::Unsupported,
+    ] {
+        assert!(!is_sae_security(security), "{security:?}");
+    }
+}
+
+#[test]
 fn explicit_rejection_errors_preserve_the_status_code() {
     let status = Ieee80211StatusCode::AssocDeniedListenIntervalTooLarge;
     let auth = authentication_rejection_error(status);

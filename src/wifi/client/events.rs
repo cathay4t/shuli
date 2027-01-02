@@ -648,10 +648,7 @@ impl WifiIface {
                         );
                         self.pmksa_fallback().await;
                     }
-                } else if !matches!(
-                    self.link.bss_info.security,
-                    WifiSecurityType::Sae | WifiSecurityType::FtSae
-                ) {
+                } else if !is_sae_security(self.link.bss_info.security) {
                     // Open-system auth (open + OWE): no frame, just
                     // a status.
                     if status == Ieee80211StatusCode::Success {
@@ -2779,6 +2776,19 @@ impl WifiIface {
         }
         true
     }
+}
+
+/// Whether `security` uses SAE authentication rather than open-system
+/// authentication. All SAE AKM variants (including the WPA3-EXT-KEY and
+/// FT variants) exchange Authentication frames through `handle_auth_frame`.
+fn is_sae_security(security: WifiSecurityType) -> bool {
+    matches!(
+        security,
+        WifiSecurityType::Sae
+            | WifiSecurityType::SaeExtKey
+            | WifiSecurityType::FtSae
+            | WifiSecurityType::FtSaeExtKey
+    )
 }
 
 /// The AKM suite used for the current security type, reported with
