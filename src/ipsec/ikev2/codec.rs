@@ -69,6 +69,14 @@ pub mod protocol_id {
     pub const ESP: u8 = 3;
 }
 
+/// Configuration Payload CFG Type values (RFC 7296 §3.15).
+pub mod config_type {
+    pub const CFG_REQUEST: u8 = 1;
+    pub const CFG_REPLY: u8 = 2;
+    pub const CFG_SET: u8 = 3;
+    pub const CFG_ACK: u8 = 4;
+}
+
 /// Notify message types used by this implementation.
 pub mod notify_type {
     pub const INVALID_KE_PAYLOAD: u16 = 17;
@@ -278,7 +286,10 @@ pub enum Payload {
         initiator: bool,
         selectors: Vec<TsSelector>,
     },
-    Config(Vec<ConfigAttribute>),
+    Config {
+        cfg_type: u8,
+        attributes: Vec<ConfigAttribute>,
+    },
     Eap(Vec<u8>),
     Encrypted {
         next: u8,
@@ -315,7 +326,7 @@ impl Payload {
                     payload_type::TSR
                 }
             }
-            Self::Config(_) => payload_type::CP,
+            Self::Config { .. } => payload_type::CP,
             Self::Eap(_) => payload_type::EAP,
             Self::Encrypted { .. } => payload_type::SK,
             Self::Other { payload_type, .. } => *payload_type,
@@ -405,8 +416,13 @@ impl Payload {
                 }
                 Ok(body)
             }
-            Self::Config(attributes) => {
-                let mut body = Vec::new();
+            Self::Config {
+                cfg_type,
+                attributes,
+            } => {
+                let mut body = Vec::with_capacity(4 + attributes.len() * 4);
+                body.push(*cfg_type);
+                body.extend_from_slice(&[0, 0, 0]);
                 for attribute in attributes {
                     if attribute.value.len() > u16::MAX as usize {
                         return Err(IpsecError::ike(
@@ -863,8 +879,12 @@ fn decode_payload(
             selectors: decode_ts(body)?,
         }),
         payload_type::CP => {
+            if body.len() < 4 {
+                return Err(IpsecError::ike("truncated configuration payload"));
+            }
+            let cfg_type = body[0];
             let mut attributes = Vec::new();
-            let mut offset = 0;
+            let mut offset = 4;
             while offset + 4 <= body.len() {
                 let type_ =
                     u16::from_be_bytes([body[offset], body[offset + 1]])
@@ -883,7 +903,10 @@ fn decode_payload(
                 });
                 offset += 4 + length;
             }
-            Ok(Payload::Config(attributes))
+            Ok(Payload::Config {
+                cfg_type,
+                attributes,
+            })
         }
         payload_type::EAP => Ok(Payload::Eap(body.to_vec())),
         payload_type::SK => Ok(Payload::Encrypted {

@@ -208,12 +208,15 @@ fn payload_boundary_samples() -> Vec<Payload> {
                 end: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1)),
             }],
         },
-        Payload::Config(vec![codec::ConfigAttribute {
-            type_: 1,
-            value: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))
-                .to_string()
-                .into_bytes(),
-        }]),
+        Payload::Config {
+            cfg_type: codec::config_type::CFG_REQUEST,
+            attributes: vec![codec::ConfigAttribute {
+                type_: 1,
+                value: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))
+                    .to_string()
+                    .into_bytes(),
+            }],
+        },
         Payload::Eap(vec![0x02, 0x01, 0x00, 0x05, 0x01]),
         Payload::Encrypted {
             next: codec::payload_type::NONE,
@@ -1761,6 +1764,47 @@ async fn psk_point_to_point_self_connection() {
     assert!(b_ready, "responder did not establish a Child SA");
     client_a.shutdown().await;
     client_b.shutdown().await;
+}
+
+#[test]
+fn configuration_payload_encodes_cfg_type_and_reserved_header() {
+    let payload = Payload::Config {
+        cfg_type: codec::config_type::CFG_REQUEST,
+        attributes: vec![codec::ConfigAttribute {
+            type_: 1,
+            value: vec![10, 0, 0, 9],
+        }],
+    };
+    let body = payload.encode_body().unwrap();
+    assert_eq!(&body[..4], &[1, 0, 0, 0]);
+    assert_eq!(&body[4..8], &[0, 1, 0, 4]);
+    assert_eq!(&body[8..], &[10, 0, 0, 9]);
+
+    let message = codec::Message::new(
+        IkeHeader::new(1, 2, ExchangeType::IkeAuth, 0x08, 1),
+        vec![payload.clone()],
+    )
+    .encode()
+    .unwrap();
+    assert_eq!(
+        codec::Message::decode(&message).unwrap().payloads,
+        vec![payload]
+    );
+}
+
+#[test]
+fn configuration_payload_rejects_truncated_header() {
+    let header = IkeHeader::new(1, 2, ExchangeType::IkeAuth, 0x08, 1);
+    let mut message = codec::Message::new(header, vec![Payload::Eap(vec![1])])
+        .encode()
+        .unwrap();
+    // Replace the EAP payload type with CP and body with 3 bytes.
+    let payload_start = crate::ikev2::codec::IKE_HEADER_LEN;
+    message[payload_start] = codec::payload_type::CP;
+    message.truncate(payload_start + 3);
+    let length = message.len() as u32;
+    message[24..28].copy_from_slice(&length.to_be_bytes());
+    assert!(codec::Message::decode(&message).is_err());
 }
 
 #[test]

@@ -901,17 +901,7 @@ impl<T: IkeTransportIo> Runner<T> {
             let mut attributes = Vec::new();
             if self.config.local.request_inner_address {
                 attributes.push(codec::ConfigAttribute {
-                    type_: if self
-                        .config
-                        .peers
-                        .get(self.peer_index)
-                        .and_then(|peer| peer.remote.address)
-                        .is_some_and(|address| address.is_ipv6())
-                    {
-                        8
-                    } else {
-                        1
-                    },
+                    type_: if inner_address_is_ipv6(&peer) { 8 } else { 1 },
                     value: Vec::new(),
                 });
             }
@@ -925,7 +915,10 @@ impl<T: IkeTransportIo> Runner<T> {
                     value: Vec::new(),
                 });
             }
-            payloads.push(Payload::Config(attributes));
+            payloads.push(Payload::Config {
+                cfg_type: codec::config_type::CFG_REQUEST,
+                attributes,
+            });
         }
         if let Some(notify) = transport_mode_notify(self.config.child.mode) {
             payloads.push(notify);
@@ -2600,15 +2593,29 @@ fn response_notify(
     })
 }
 
+fn inner_address_is_ipv6(peer: &crate::config::IpsecPeerConfig) -> bool {
+    peer.selectors
+        .local
+        .first()
+        .is_some_and(|selector| selector.start.is_ipv6())
+}
+
 fn parse_config_payload(
     payloads: &[Payload],
 ) -> (Vec<IpsecIpNet>, Vec<IpAddr>) {
     let mut addresses = Vec::new();
     let mut dns = Vec::new();
     for payload in payloads {
-        let Payload::Config(attributes) = payload else {
+        let Payload::Config {
+            cfg_type,
+            attributes,
+        } = payload
+        else {
             continue;
         };
+        if *cfg_type != codec::config_type::CFG_REPLY {
+            continue;
+        }
         for attribute in attributes {
             match (attribute.type_, attribute.value.len()) {
                 (1, 4) => {
@@ -2622,11 +2629,12 @@ fn parse_config_payload(
                         addresses.push(network);
                     }
                 }
-                (8, len) if len >= 16 => {
+                (8, 17) => {
                     let octets: [u8; 16] =
                         attribute.value[..16].try_into().unwrap();
                     let address = IpAddr::V6(std::net::Ipv6Addr::from(octets));
-                    if let Ok(network) = IpsecIpNet::new(address, 128) {
+                    let prefix_len = attribute.value[16];
+                    if let Ok(network) = IpsecIpNet::new(address, prefix_len) {
                         addresses.push(network);
                     }
                 }

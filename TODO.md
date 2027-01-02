@@ -61,17 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## IPsec: Configuration Payload missing CFG Type header
-
-Priority: high.
-
-RFC 7296 requires the Configuration Payload body to start with the
-one-octet CFG Type and three reserved zero octets. Encode/decode skip
-that four-byte header, so every CP request is malformed. Parsing also
-accepts IPv6 addresses shorter than 17 bytes and ignores the prefix
-length, and address-family selection uses the underlay address instead of
-the inner selector family.
-
 ## IPsec: IKE SA Delete carries SPIs and ignores zero-SPI deletes
 
 Priority: high.

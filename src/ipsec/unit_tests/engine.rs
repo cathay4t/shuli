@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     future::Future,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
@@ -552,6 +552,71 @@ async fn cookie_response_retries_with_the_cookie_notify() {
     a.runner.handle_datagram(&message, B_ADDR).await.unwrap();
     assert_eq!(a.runner.phase, Phase::Established);
     assert_eq!(b.runner.phase, Phase::Established);
+}
+
+#[test]
+fn config_payload_parses_ipv6_prefix_and_reply_only() {
+    let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 9);
+    let mut v6_with_prefix = v6.octets().to_vec();
+    v6_with_prefix.push(64);
+    let payloads = vec![
+        Payload::Config {
+            cfg_type: codec::config_type::CFG_REQUEST,
+            attributes: vec![codec::ConfigAttribute {
+                type_: 1,
+                value: vec![10, 0, 0, 99],
+            }],
+        },
+        Payload::Config {
+            cfg_type: codec::config_type::CFG_REPLY,
+            attributes: vec![
+                codec::ConfigAttribute {
+                    type_: 1,
+                    value: vec![10, 0, 0, 9],
+                },
+                codec::ConfigAttribute {
+                    type_: 8,
+                    value: v6_with_prefix,
+                },
+                codec::ConfigAttribute {
+                    type_: 8,
+                    value: v6.octets().to_vec(),
+                },
+                codec::ConfigAttribute {
+                    type_: 10,
+                    value: Ipv6Addr::LOCALHOST.octets().to_vec(),
+                },
+            ],
+        },
+    ];
+    let (addresses, dns) = super::parse_config_payload(&payloads);
+    assert_eq!(
+        addresses,
+        vec![
+            IpsecIpNet::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 32)
+                .unwrap(),
+            IpsecIpNet::new(IpAddr::V6(v6), 64).unwrap(),
+        ]
+    );
+    assert_eq!(dns, vec![IpAddr::V6(Ipv6Addr::LOCALHOST)]);
+}
+
+#[test]
+fn inner_address_request_family_uses_selector_not_underlay() {
+    let config = psk_config(
+        "a",
+        A_ADDR,
+        Some(B_ADDR),
+        IpsecIdentity::Fqdn("a.example".into()),
+        IpsecIdentity::Fqdn("b.example".into()),
+    );
+    assert!(!super::inner_address_is_ipv6(&config.peers[0]));
+    let mut peer = config.peers[0].clone();
+    peer.selectors = IpsecTrafficSelectorPair::hosts(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    );
+    assert!(super::inner_address_is_ipv6(&peer));
 }
 
 fn offers_with_dh(
