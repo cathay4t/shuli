@@ -918,9 +918,9 @@ async fn ike_rekey_moves_both_sides_and_preserves_the_child_sa() {
         payload,
         Payload::Delete {
             protocol: protocol_id::IKE,
-            spi_size: 8,
+            spi_size: 0,
             spis,
-        } if spis == &vec![old_a_local]
+        } if spis.is_empty()
     )));
 
     let a_ike = a.runner.ike.as_ref().unwrap();
@@ -952,8 +952,6 @@ async fn ike_delete_closes_the_child_and_reports_peer_delete() {
     establish(&mut a, &mut b).await;
     let _ = a.child_ready_count();
     let _ = b.child_ready_count();
-    let old_a_local = a.runner.ike.as_ref().unwrap().local_spi;
-
     a.runner.shutdown_connection().await;
     assert_eq!(a.runner.phase, Phase::Closed);
     assert_eq!(a.state("a"), Some(IpsecState::Closed));
@@ -964,9 +962,9 @@ async fn ike_delete_closes_the_child_and_reports_peer_delete() {
         payload,
         Payload::Delete {
             protocol: protocol_id::IKE,
-            spi_size: 8,
+            spi_size: 0,
             spis,
-        } if spis == &vec![old_a_local]
+        } if spis.is_empty()
     )));
 
     b.runner

@@ -387,6 +387,18 @@ impl Payload {
                 spi_size,
                 spis,
             } => {
+                if *protocol == protocol_id::IKE
+                    && (*spi_size != 0 || !spis.is_empty())
+                {
+                    return Err(IpsecError::ike(
+                        "IKE SA Delete payload must not carry SPIs",
+                    ));
+                }
+                if *spi_size == 0 && !spis.is_empty() {
+                    return Err(IpsecError::ike(
+                        "delete payload has SPIs with zero SPI size",
+                    ));
+                }
                 let mut body =
                     Vec::with_capacity(4 + spis.len() * *spi_size as usize);
                 body.push(*protocol);
@@ -841,6 +853,11 @@ fn decode_payload(
             let protocol = body[0];
             let spi_size = body[1] as usize;
             let count = u16::from_be_bytes([body[2], body[3]]) as usize;
+            if protocol == protocol_id::IKE && (spi_size != 0 || count != 0) {
+                return Err(IpsecError::ike(
+                    "IKE SA Delete payload must not carry SPIs",
+                ));
+            }
             if !matches!(spi_size, 0 | 4 | 8)
                 || 4 + count * spi_size > body.len()
             {

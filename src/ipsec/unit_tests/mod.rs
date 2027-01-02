@@ -1808,11 +1808,11 @@ fn configuration_payload_rejects_truncated_header() {
 }
 
 #[test]
-fn delete_payload_preserves_full_64_bit_ike_spis() {
+fn ike_delete_payload_uses_zero_spi_and_rejects_spis() {
     let payload = Payload::Delete {
         protocol: crate::ikev2::codec::protocol_id::IKE,
-        spi_size: 8,
-        spis: vec![0xffee_ddcc_bbaa_9988, u64::MAX],
+        spi_size: 0,
+        spis: Vec::new(),
     };
     let message = codec::Message::new(
         IkeHeader::new(1, 2, ExchangeType::Informational, 0x08, 3),
@@ -1823,6 +1823,20 @@ fn delete_payload_preserves_full_64_bit_ike_spis() {
     assert_eq!(
         codec::Message::decode(&message).unwrap().payloads,
         vec![payload]
+    );
+
+    let invalid = Payload::Delete {
+        protocol: crate::ikev2::codec::protocol_id::IKE,
+        spi_size: 8,
+        spis: vec![0xffee_ddcc_bbaa_9988],
+    };
+    assert!(
+        codec::Message::new(
+            IkeHeader::new(1, 2, ExchangeType::Informational, 0x08, 3),
+            vec![invalid],
+        )
+        .encode()
+        .is_err()
     );
 }
 

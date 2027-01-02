@@ -1462,14 +1462,11 @@ impl<T: IkeTransportIo> Runner<T> {
                         data: data.clone(),
                     });
                 }
-                Payload::Delete { protocol, spis, .. }
+                Payload::Delete { protocol, .. }
                     if *protocol == codec::protocol_id::IKE =>
                 {
-                    let matches = self.ike.as_ref().is_some_and(|ike| {
-                        spis.contains(&ike.local_spi)
-                            || spis.contains(&ike.remote_spi)
-                    });
-                    if matches {
+                    // RFC 7296 §3.11: an IKE SA Delete carries no SPIs.
+                    if self.ike.is_some() {
                         deleted_ike = true;
                     }
                 }
@@ -1509,6 +1506,7 @@ impl<T: IkeTransportIo> Runner<T> {
                 crate::client::IpsecChildSaRemovalReason::PeerDelete,
             )
             .await;
+            self.ike = None;
             self.phase = Phase::Closed;
             self.set_state(IpsecState::Closed).await;
         }
@@ -1763,8 +1761,8 @@ impl<T: IkeTransportIo> Runner<T> {
             &delete_header,
             &[Payload::Delete {
                 protocol: codec::protocol_id::IKE,
-                spi_size: 8,
-                spis: vec![old_local_spi],
+                spi_size: 0,
+                spis: Vec::new(),
             }],
         )?;
         self.transport.send(&delete).await?;
@@ -2411,9 +2409,7 @@ impl<T: IkeTransportIo> Runner<T> {
     }
 
     async fn shutdown_connection(&mut self) {
-        if self.phase == Phase::Established
-            && let Some(ike) = self.ike.as_ref()
-        {
+        if self.phase == Phase::Established && self.ike.is_some() {
             let header = self.header_for(
                 ExchangeType::Informational,
                 self.next_message_id,
@@ -2421,8 +2417,8 @@ impl<T: IkeTransportIo> Runner<T> {
             );
             let payload = Payload::Delete {
                 protocol: codec::protocol_id::IKE,
-                spi_size: 8,
-                spis: vec![ike.local_spi],
+                spi_size: 0,
+                spis: Vec::new(),
             };
             if let Ok(encrypted) = self.seal(&header, &[payload]) {
                 let _ = self.transport.send(&encrypted).await;

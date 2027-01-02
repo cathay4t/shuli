@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## IPsec: IKE SA Delete carries SPIs and ignores zero-SPI deletes
-
-Priority: high.
-
-IKE SA Delete payloads are sent with `spi_size = 8` and the local SPI,
-which RFC 7296 §3.11 forbids. Inbound IKE Deletes are only acted on when
-they contain a matching SPI, so compliant peers' zero-SPI deletes leave
-the IKE SA and Child SA running.
-
 ## Daemon: DHCP lease change deletes a shared default route
 
 Priority: high.
