@@ -27,7 +27,7 @@ use crate::{
         codec::{
             self, ExchangeType, FLAG_RESPONSE, IkeHeader, Payload, protocol_id,
         },
-        proposal, sa,
+        sa,
         transport::{IkeTransportIo, NAT_T_PORT},
     },
 };
