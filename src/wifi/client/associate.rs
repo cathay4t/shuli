@@ -96,7 +96,7 @@ impl WifiIface {
             ie,
             mfp,
             self.caps.control_port,
-        );
+        )?;
         // The 4-way Message 2 must echo the WPA/RSN element sent in
         // the association request. SAE also sends an RSNXE, and OWE
         // sends a DH element that must not appear in Message 2.

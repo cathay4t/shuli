@@ -1724,13 +1724,20 @@ impl WifiIface {
     /// record it for retransmission (SAE Sync). The commit being
     /// (re)sent stays in flight until the AP's commit arrives.
     pub(crate) async fn send_sae_commit(&mut self, auth_data: Vec<u8>) {
-        let attrs = sae_auth_attrs(
+        let attrs = match sae_auth_attrs(
             self.core.nl.if_index,
             &self.link.network.ssid,
             self.link.bss_info.bssid,
             self.link.bss_info.freq_mhz,
             auth_data.clone(),
-        );
+        ) {
+            Ok(attrs) => attrs,
+            Err(e) => {
+                log::warn!("send SAE commit failed: {e}");
+                self.state = WifiState::Failed;
+                return;
+            }
+        };
         if let Err(e) = self.core.nl.authenticate(attrs).await {
             log::warn!("send SAE commit failed: {e}");
             self.state = WifiState::Failed;
@@ -1748,13 +1755,20 @@ impl WifiIface {
     /// The caller owns the Sync counter (a first send resets it, a
     /// retransmission has already incremented it).
     pub(crate) async fn send_sae_confirm(&mut self, auth_data: Vec<u8>) {
-        let attrs = sae_auth_attrs(
+        let attrs = match sae_auth_attrs(
             self.core.nl.if_index,
             &self.link.network.ssid,
             self.link.bss_info.bssid,
             self.link.bss_info.freq_mhz,
             auth_data.clone(),
-        );
+        ) {
+            Ok(attrs) => attrs,
+            Err(e) => {
+                log::warn!("send SAE confirm failed: {e}");
+                self.state = WifiState::Failed;
+                return;
+            }
+        };
         if let Err(e) = self.core.nl.authenticate(attrs).await {
             log::warn!("send SAE confirm failed: {e}");
             self.state = WifiState::Failed;

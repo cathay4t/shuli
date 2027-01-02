@@ -58,7 +58,7 @@ fn connect_request_for_wpa2_psk_has_every_expected_attribute() {
     );
     let expected = [
         Nl80211Attr::IfIndex(7),
-        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Ssid(Nl80211Ssid::new(SSID).expect("valid test SSID")),
         Nl80211Attr::Mac(BSSID),
         Nl80211Attr::WiphyFreq(FREQ),
         Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
@@ -96,7 +96,7 @@ fn connect_request_open_has_no_rsn_or_control_port_state() {
     .expect("open is supported");
     let expected = [
         Nl80211Attr::IfIndex(3),
-        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Ssid(Nl80211Ssid::new(SSID).expect("valid test SSID")),
         Nl80211Attr::Mac(BSSID),
         Nl80211Attr::WiphyFreq(FREQ),
         Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
@@ -343,10 +343,11 @@ fn associate_request_echoes_only_the_rsn_part_of_the_ies() {
         ie.clone(),
         Some(Nl80211UseMfp::Required),
         ControlPortMode::Nl80211,
-    );
+    )
+    .expect("valid SSID");
     let expected = [
         Nl80211Attr::IfIndex(9),
-        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Ssid(Nl80211Ssid::new(SSID).expect("valid test SSID")),
         Nl80211Attr::Mac(BSSID),
         Nl80211Attr::WiphyFreq(FREQ),
         Nl80211Attr::Ie(ie),
@@ -372,7 +373,8 @@ fn associate_request_open_never_requests_a_control_port() {
         Vec::new(),
         None,
         ControlPortMode::Nl80211,
-    );
+    )
+    .expect("valid SSID");
     assert!(plan.assoc_wpa_ie.is_empty());
     assert!(!plan.attrs.contains(&Nl80211Attr::Ie(Vec::new())));
     assert!(
@@ -399,7 +401,8 @@ fn associate_ft_starts_the_4way_from_the_ft_key_hierarchy() {
         ie.clone(),
         None,
         ControlPortMode::RawEapol,
-    );
+    )
+    .expect("valid SSID");
     assert!(plan.assoc_wpa_ie.is_empty());
     assert_eq!(
         attr_count(&plan.attrs, &Nl80211Attr::Ie(ie)),
@@ -412,10 +415,11 @@ fn associate_ft_starts_the_4way_from_the_ft_key_hierarchy() {
 #[test]
 fn auth_attribute_builders_cover_both_authentication_paths() {
     let auth_data = vec![1, 0, 0, 0, 2, 0];
-    let open = open_system_auth_attrs(8, SSID, BSSID, FREQ);
+    let open =
+        open_system_auth_attrs(8, SSID, BSSID, FREQ).expect("valid test SSID");
     let expected = [
         Nl80211Attr::IfIndex(8),
-        Nl80211Attr::Ssid(Nl80211Ssid::from(SSID)),
+        Nl80211Attr::Ssid(Nl80211Ssid::new(SSID).expect("valid test SSID")),
         Nl80211Attr::Mac(BSSID),
         Nl80211Attr::WiphyFreq(FREQ),
         Nl80211Attr::AuthType(Nl80211AuthType::OpenSystem),
@@ -424,7 +428,8 @@ fn auth_attribute_builders_cover_both_authentication_paths() {
     for attr in expected {
         assert!(open.contains(&attr), "missing {attr:?}");
     }
-    let sae = sae_auth_attrs(8, SSID, BSSID, FREQ, auth_data.clone());
+    let sae = sae_auth_attrs(8, SSID, BSSID, FREQ, auth_data.clone())
+        .expect("valid test SSID");
     assert!(sae.contains(&Nl80211Attr::AuthType(Nl80211AuthType::Sae)));
     assert!(sae.contains(&Nl80211Attr::AuthData(auth_data)));
 }

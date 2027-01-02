@@ -285,9 +285,9 @@ impl PhyIes {
                 vht.caps.emit(&mut capability).map_err(encode_error)?;
                 vht.mcs.emit(&mut capability).map_err(encode_error)?;
                 let channel_width = match radio.channel_width {
-                    ApChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
-                    ApChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
-                    ApChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
+                    ApChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz20,
+                    ApChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz40,
+                    ApChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz80,
                     _ => unreachable!("validated VHT channel width"),
                 };
                 let vht_width = if radio.channel_width == ApChannelWidth::Mhz80
@@ -451,9 +451,9 @@ impl PhyIes {
         let mut band_body = Vec::new();
         band_capability.emit(&mut band_body).map_err(encode_error)?;
         let channel_width = match radio.channel_width {
-            ApChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz(20),
-            ApChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz(40),
-            ApChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz(80),
+            ApChannelWidth::Mhz20 => Nl80211ChannelWidth::Mhz20,
+            ApChannelWidth::Mhz40 => Nl80211ChannelWidth::Mhz40,
+            ApChannelWidth::Mhz80 => Nl80211ChannelWidth::Mhz80,
             _ => unreachable!("validated 6 GHz channel width"),
         };
         let (eht_capability, eht_operation) = if radio.ieee80211be {

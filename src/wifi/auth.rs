@@ -523,7 +523,7 @@ impl WifiIface {
                     &self.link.network.ssid,
                     self.link.bss_info.bssid,
                     self.link.bss_info.freq_mhz,
-                );
+                )?;
                 return self.core.nl.authenticate(attrs).await;
             }
             ConnectionEntry::SaeAuthenticate => {}
@@ -582,7 +582,7 @@ impl WifiIface {
             self.link.bss_info.bssid,
             self.link.bss_info.freq_mhz,
             auth_data.clone(),
-        );
+        )?;
         self.core.nl.authenticate(attrs).await?;
         // remember the commit so a lost frame is answered with a
         // retransmission (SAE Sync) instead of a full rescan cycle.

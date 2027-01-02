@@ -256,7 +256,7 @@ fn btm_request_rejects_malformed_arguments() {
 fn neighbor_report_operating_classes_follow_the_band() {
     use wl_nl80211::{Nl80211ChannelWidth, Nl80211HtWiphyChannelType};
 
-    let width = Nl80211ChannelWidth::Mhz(20);
+    let width = Nl80211ChannelWidth::Mhz20;
     assert_eq!(
         neighbor_operating_class(NeighborBand::Ghz2, 6, width, None),
         Some(81)
@@ -290,7 +290,7 @@ fn neighbor_report_operating_classes_follow_the_band() {
         neighbor_operating_class(
             NeighborBand::Ghz2,
             6,
-            Nl80211ChannelWidth::Mhz(40),
+            Nl80211ChannelWidth::Mhz40,
             Some(Nl80211HtWiphyChannelType::Ht40Plus),
         ),
         Some(83)
@@ -299,7 +299,7 @@ fn neighbor_report_operating_classes_follow_the_band() {
         neighbor_operating_class(
             NeighborBand::Ghz2,
             6,
-            Nl80211ChannelWidth::Mhz(40),
+            Nl80211ChannelWidth::Mhz40,
             Some(Nl80211HtWiphyChannelType::Ht40Minus),
         ),
         Some(84)
@@ -308,7 +308,7 @@ fn neighbor_report_operating_classes_follow_the_band() {
         neighbor_operating_class(
             NeighborBand::Ghz5,
             40,
-            Nl80211ChannelWidth::Mhz(40),
+            Nl80211ChannelWidth::Mhz40,
             None,
         ),
         Some(117)
@@ -317,7 +317,7 @@ fn neighbor_report_operating_classes_follow_the_band() {
         neighbor_operating_class(
             NeighborBand::Ghz5,
             36,
-            Nl80211ChannelWidth::Mhz(80),
+            Nl80211ChannelWidth::Mhz80,
             None,
         ),
         Some(128)
@@ -326,7 +326,7 @@ fn neighbor_report_operating_classes_follow_the_band() {
         neighbor_operating_class(
             NeighborBand::Ghz6,
             37,
-            Nl80211ChannelWidth::Mhz(80),
+            Nl80211ChannelWidth::Mhz80,
             None,
         ),
         Some(133)
@@ -335,7 +335,7 @@ fn neighbor_report_operating_classes_follow_the_band() {
         neighbor_operating_class(
             NeighborBand::Ghz6,
             37,
-            Nl80211ChannelWidth::Mhz(160),
+            Nl80211ChannelWidth::Mhz160,
             None,
         ),
         Some(134)

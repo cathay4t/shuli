@@ -38,7 +38,8 @@ use wl_nl80211::{
     Ieee80211NeighborReportResponse, Ieee80211StatusCode, Nl80211Associate,
     Nl80211Attr, Nl80211AuthType, Nl80211Authenticate, Nl80211Cqm,
     Nl80211CqmAttr, Nl80211CqmRssiThresholdEvent, Nl80211Event,
-    Nl80211EventCqmRssi, Nl80211EventKind, Nl80211Key, Nl80211UseMfp,
+    Nl80211EventCqmRssi, Nl80211EventKind, Nl80211Key, Nl80211Ssid,
+    Nl80211UseMfp,
 };
 
 use crate::{
@@ -1281,8 +1282,9 @@ impl WifiIface {
         self.roam.reset_cqm();
         // FT authentication carries the MDIE + FTIE in NL80211_ATTR_IE;
         // NL80211_ATTR_AUTH_DATA is rejected for AUTHTYPE_FT.
+        let ssid = Nl80211Ssid::new(&self.link.network.ssid)?;
         let attrs = Nl80211Authenticate::new(self.core.nl.if_index)
-            .ssid(self.link.network.ssid.as_str())
+            .ssid(ssid)
             .mac(target.bssid)
             .frequency(target.freq_mhz)
             .auth_type(Nl80211AuthType::Ft)
@@ -1528,8 +1530,9 @@ impl WifiIface {
             }
             _ => target.ap_mfp_capable().then_some(Nl80211UseMfp::Required),
         };
+        let ssid = Nl80211Ssid::new(&self.link.network.ssid)?;
         let mut builder = Nl80211Associate::new(self.core.nl.if_index)
-            .ssid(self.link.network.ssid.as_str())
+            .ssid(ssid)
             .mac(target.bssid)
             .prev_bssid(self.link.bss_info.bssid)
             .frequency(target.freq_mhz)

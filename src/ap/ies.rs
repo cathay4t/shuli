@@ -204,9 +204,9 @@ fn band_frequency(band: u8, channel: u32) -> u32 {
 
 fn six_ghz_operating_class(channel: u32, phy: &PhyIes) -> u8 {
     match phy.channel_width() {
-        Some(wl_nl80211::Nl80211ChannelWidth::Mhz(40)) => 132,
-        Some(wl_nl80211::Nl80211ChannelWidth::Mhz(80)) => 133,
-        Some(wl_nl80211::Nl80211ChannelWidth::Mhz(160)) => 134,
+        Some(wl_nl80211::Nl80211ChannelWidth::Mhz40) => 132,
+        Some(wl_nl80211::Nl80211ChannelWidth::Mhz80) => 133,
+        Some(wl_nl80211::Nl80211ChannelWidth::Mhz160) => 134,
         _ if channel == 2 => 136,
         _ => 131,
     }

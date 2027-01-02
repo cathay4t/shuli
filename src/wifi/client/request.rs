@@ -16,7 +16,7 @@ use shuli_core::{
 use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Ieee80211Pmkid, Nl80211Associate,
     Nl80211Attr, Nl80211AuthType, Nl80211Authenticate, Nl80211Connect,
-    Nl80211Pmksa, Nl80211UseMfp, Nl80211WpaVersions,
+    Nl80211Pmksa, Nl80211Ssid, Nl80211UseMfp, Nl80211WpaVersions,
 };
 
 use super::{ControlPortMode, MlmeMode};
@@ -189,6 +189,7 @@ pub(crate) fn connect_request_plan(
         rsne_for_security(security, group_mgmt_cipher, pmkid)
     };
     let assoc_wpa_ie = extract_rsn_from_ies(&ie).unwrap_or_default();
+    let ssid = Nl80211Ssid::new(ssid)?;
     let mut builder = Nl80211Connect::new(if_index)
         .ssid(ssid)
         .mac(bssid)
@@ -239,7 +240,7 @@ pub(crate) fn associate_request_plan(
     ie: Vec<u8>,
     mfp: Option<Nl80211UseMfp>,
     control_port: ControlPortMode,
-) -> AssociateRequestPlan {
+) -> Result<AssociateRequestPlan, WifiError> {
     let assoc_wpa_ie = if security == WifiSecurityType::Owe {
         extract_rsn_from_ies(&ie).unwrap_or_default()
     } else if security.is_ft() {
@@ -248,6 +249,7 @@ pub(crate) fn associate_request_plan(
     } else {
         ie.clone()
     };
+    let ssid = Nl80211Ssid::new(ssid)?;
     let mut builder = Nl80211Associate::new(if_index)
         .ssid(ssid)
         .mac(bssid)
@@ -264,10 +266,10 @@ pub(crate) fn associate_request_plan(
     {
         builder = builder.control_port_over_nl80211(true);
     }
-    AssociateRequestPlan {
+    Ok(AssociateRequestPlan {
         attrs: builder.build(),
         assoc_wpa_ie,
-    }
+    })
 }
 
 /// Attributes for an open-system `NL80211_CMD_AUTHENTICATE`.
@@ -276,13 +278,13 @@ pub(crate) fn open_system_auth_attrs(
     ssid: &str,
     bssid: [u8; ETH_ALEN],
     freq_mhz: u32,
-) -> Vec<Nl80211Attr> {
-    Nl80211Authenticate::new(if_index)
-        .ssid(ssid)
+) -> Result<Vec<Nl80211Attr>, WifiError> {
+    Ok(Nl80211Authenticate::new(if_index)
+        .ssid(Nl80211Ssid::new(ssid)?)
         .mac(bssid)
         .frequency(freq_mhz)
         .auth_type(Nl80211AuthType::OpenSystem)
-        .build()
+        .build())
 }
 
 /// Attributes for a SAE commit or confirm `NL80211_CMD_AUTHENTICATE`.
@@ -292,14 +294,14 @@ pub(crate) fn sae_auth_attrs(
     bssid: [u8; ETH_ALEN],
     freq_mhz: u32,
     auth_data: Vec<u8>,
-) -> Vec<Nl80211Attr> {
-    Nl80211Authenticate::new(if_index)
-        .ssid(ssid)
+) -> Result<Vec<Nl80211Attr>, WifiError> {
+    Ok(Nl80211Authenticate::new(if_index)
+        .ssid(Nl80211Ssid::new(ssid)?)
         .mac(bssid)
         .frequency(freq_mhz)
         .auth_type(Nl80211AuthType::Sae)
         .auth_data(auth_data)
-        .build()
+        .build())
 }
 
 /// Attributes for offloading one PMKSA to the driver/firmware cache.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use futures_util::StreamExt;
-use wl_nl80211::{Ieee80211ReasonCode, Nl80211WowlanTrigger};
+use wl_nl80211::{Ieee80211ReasonCode, Nl80211Ssid, Nl80211WowlanTrigger};
 
 use super::{
     AUTH_EVENT_TIMEOUT_SECS, AuthMethod, AuthSession, BssidIgnoreList,
@@ -1527,13 +1527,13 @@ impl WifiIface {
                     .networks
                     .iter()
                     .map(|network| {
-                        Nl80211SchedScanMatch(vec![
-                            Nl80211SchedScanMatchAttr::Ssid(
-                                network.ssid.clone().into(),
-                            ),
-                        ])
+                        Ok(Nl80211SchedScanMatch(vec![
+                            Nl80211SchedScanMatchAttr::Ssid(Nl80211Ssid::new(
+                                &network.ssid,
+                            )?),
+                        ]))
                     })
-                    .collect(),
+                    .collect::<Result<Vec<_>, WifiError>>()?,
             )
         } else {
             None
@@ -1545,7 +1545,10 @@ impl WifiIface {
             // Active probe for this chunk's hidden SSIDs plus the
             // wildcard entry for visible networks...
             Nl80211Attr::ScanSsids(
-                ssids.iter().map(|ssid| ssid.as_str().into()).collect(),
+                ssids
+                    .iter()
+                    .map(|ssid| Nl80211Ssid::new(ssid.as_str()))
+                    .collect::<Result<Vec<_>, _>>()?,
             ),
             Nl80211Attr::SchedScanPlans(vec![Nl80211SchedScanPlan(vec![
                 Nl80211SchedScanPlanAttr::Interval(

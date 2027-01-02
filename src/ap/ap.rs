@@ -32,8 +32,8 @@ use wl_nl80211::{
     Ieee80211AkmSuite, Ieee80211CipherSuite, Nl80211Attr, Nl80211AuthType,
     Nl80211ChannelWidth, Nl80211Command, Nl80211Event, Nl80211EventKind,
     Nl80211Handle, Nl80211HiddenSsid, Nl80211HtWiphyChannelType,
-    Nl80211Message, Nl80211MulticastGroup, Nl80211RadarEvent, Nl80211StaInfo,
-    Nl80211StartAp, Nl80211WpaVersions,
+    Nl80211Message, Nl80211MulticastGroup, Nl80211RadarEvent, Nl80211Ssid,
+    Nl80211StaInfo, Nl80211StartAp, Nl80211WpaVersions,
 };
 
 use crate::{
@@ -384,7 +384,7 @@ fn neighbor_report_element(
     let width = neighbor
         .phy_ies
         .channel_width()
-        .unwrap_or(Nl80211ChannelWidth::Mhz(20));
+        .unwrap_or(Nl80211ChannelWidth::Mhz20);
     let secondary = neighbor.phy_ies.channel_type();
     let operating_class =
         neighbor_operating_class(band, neighbor.channel, width, secondary)?;
@@ -422,8 +422,10 @@ fn neighbor_operating_class(
     secondary: Option<Nl80211HtWiphyChannelType>,
 ) -> Option<u8> {
     let width = match width {
-        Nl80211ChannelWidth::NoHt20 => 20,
-        Nl80211ChannelWidth::Mhz(width) => width,
+        Nl80211ChannelWidth::NoHt20 | Nl80211ChannelWidth::Mhz20 => 20,
+        Nl80211ChannelWidth::Mhz40 => 40,
+        Nl80211ChannelWidth::Mhz80 => 80,
+        Nl80211ChannelWidth::Mhz160 => 160,
         Nl80211ChannelWidth::Mhz80Plus80 => {
             return match band {
                 NeighborBand::Ghz5 => Some(130),
@@ -431,7 +433,6 @@ fn neighbor_operating_class(
                 NeighborBand::Ghz2 => None,
             };
         }
-        Nl80211ChannelWidth::Other(_) => return None,
         _ => return None,
     };
     match (band, width) {
@@ -559,9 +560,9 @@ fn neighbor_wide_bandwidth_subelement(
 ) -> Option<Vec<u8>> {
     let width = bss.phy_ies.channel_width()?;
     let width_code = match width {
-        Nl80211ChannelWidth::Mhz(40) => 1,
-        Nl80211ChannelWidth::Mhz(80) => 2,
-        Nl80211ChannelWidth::Mhz(160) => 3,
+        Nl80211ChannelWidth::Mhz40 => 1,
+        Nl80211ChannelWidth::Mhz80 => 2,
+        Nl80211ChannelWidth::Mhz160 => 3,
         Nl80211ChannelWidth::Mhz80Plus80 => 4,
         _ => return None,
     };
@@ -1083,7 +1084,7 @@ impl ApDaemon {
                     bss.freq,
                     bss.phy_ies
                         .channel_width()
-                        .unwrap_or(Nl80211ChannelWidth::Mhz(20)),
+                        .unwrap_or(Nl80211ChannelWidth::Mhz20),
                     bss.phy_ies.center_frequency_mhz().unwrap_or(bss.freq),
                 )
                 .await?;
@@ -1375,7 +1376,7 @@ impl ApDaemon {
                 recovered_freq,
                 phy_ies
                     .channel_width()
-                    .unwrap_or(Nl80211ChannelWidth::Mhz(20)),
+                    .unwrap_or(Nl80211ChannelWidth::Mhz20),
                 phy_ies.center_frequency_mhz().unwrap_or(recovered_freq),
             )
             .await?;
@@ -4831,6 +4832,12 @@ async fn start_bss(
         &bss.phy_ies,
     );
     let hidden = nl80211_hidden_ssid_mode(&bss.config);
+    let ssid = Nl80211Ssid::new(&bss.config.ssid).map_err(|e| {
+        ApError::new(
+            ApErrorKind::InvalidConfig,
+            format!("invalid SSID {:?}: {e}", bss.config.ssid),
+        )
+    })?;
     let mut attrs = Nl80211StartAp::new(bss.if_index)
         .frequency(bss.freq)
         .beacon_interval(bss.beacon_interval.into())
@@ -4838,7 +4845,7 @@ async fn start_bss(
         .beacon_head(head)
         .beacon_tail(tail)
         .basic_rates(bss.basic_rates.clone())
-        .ssid(bss.config.ssid.as_str())
+        .ssid(ssid)
         .hidden_ssid(hidden)
         .privacy(bss.config.security.mode != ApSecurityMode::Open)
         .auth_type(Nl80211AuthType::OpenSystem)

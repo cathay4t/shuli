@@ -6,7 +6,7 @@ use shuli_core::{ELEMENT_ID_RSN, find_ie_pos, ie_at};
 use wl_nl80211::{
     Ieee80211CapabilityInfo, Ieee80211Element, Ieee80211Elements, Nl80211Attr,
     Nl80211BssInfo, Nl80211ConnectionHandle, Nl80211ControlPortFrame,
-    Nl80211Error, Nl80211Handle, Nl80211ScanFlags,
+    Nl80211Error, Nl80211Handle, Nl80211ScanFlags, Nl80211Ssid,
 };
 
 use crate::{ETH_ALEN, WifiError, WifiErrorKind};
@@ -118,8 +118,12 @@ impl ShuliNl80211Connection {
         let mut builder = wl_nl80211::Nl80211Scan::new(self.if_index);
         match ssids {
             Some(ssids) if !ssids.is_empty() => {
+                let scan_ssids = ssids
+                    .iter()
+                    .map(Nl80211Ssid::new)
+                    .collect::<Result<Vec<_>, _>>()?;
                 builder = builder
-                    .ssids(ssids.to_vec())
+                    .ssids(scan_ssids)
                     .scan_flags(Nl80211ScanFlags::Colocated6Ghz);
                 if ssids.iter().any(|ssid| !ssid.is_empty()) {
                     builder = builder.replace(Nl80211Attr::Ie(scan_ies()));

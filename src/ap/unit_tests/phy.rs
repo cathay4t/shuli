@@ -255,7 +255,7 @@ fn vht80_elements_and_start_channel_are_encoded() {
     assert_eq!(phy.vht_operation[3], 42);
     assert_eq!(&phy.vht_operation[5..7], &[0xfc, 0xff]);
     assert_eq!(phy.ht_operation[3], 5); // 40 MHz subchannel above.
-    assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(80)));
+    assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz80));
     assert_eq!(phy.center_frequency_mhz(), Some(5210));
     assert!(phy.channel_type().is_none());
 }
@@ -285,7 +285,7 @@ fn vht40_derives_the_secondary_center_channel() {
     assert_eq!(phy.ht_operation[3], 5);
     assert_eq!(phy.vht_operation[2], 0);
     assert_eq!(phy.vht_operation[3], 38);
-    assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(40)));
+    assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz40));
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn six_ghz_uses_he_operation_info_without_ht_or_vht() {
         phy.he_6ghz_capability,
         vec![EID_EXTENSION, 3, EXT_ID_HE_6GHZ_CAPABILITY, 0x18, 0x38,]
     );
-    assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz(80)));
+    assert_eq!(phy.channel_width(), Some(Nl80211ChannelWidth::Mhz80));
     assert_eq!(phy.center_frequency_mhz(), Some(6185));
 }
 
