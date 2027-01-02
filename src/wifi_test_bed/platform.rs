@@ -50,6 +50,9 @@ pub(crate) fn prepare_interface(
 ) -> Result<(), String> {
     unmanage(interface);
     run_optional("rfkill", &["unblock", "wifi"])?;
+    // A bridge case leaves the interface enslaved until its guard drops;
+    // changing the interface type while enslaved fails with -EBUSY.
+    run("ip", &["link", "set", interface, "nomaster"])?;
     run("ip", &["link", "set", interface, "down"])?;
     run_optional("iw", &["dev", interface, "set", "type", "managed"])?;
     run_optional("ip", &["addr", "flush", "dev", interface])?;
