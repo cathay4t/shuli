@@ -2854,7 +2854,8 @@ impl ApDaemon {
             sta,
         );
         let kck: [u8; 16] = ptk[..16].try_into().unwrap();
-        let expected = ft_mic(&kck, sta, bssid, 5, &mic_data)?;
+        let expected =
+            ft_mic(&kck, sta, bssid, 5, &mic_data, WifiMicAlg::AesCmac)?;
         if expected != ftie.mic {
             log::warn!("FT reassoc from {}: MIC mismatch", format_mac(sta));
             return self
@@ -2942,7 +2943,8 @@ impl ApDaemon {
         resp_mic_data.extend_from_slice(&resp_mdie);
         resp_mic_data.extend_from_slice(&resp_ftie);
         resp_mic_data.extend_from_slice(&ies::rsnxe(&self.bss[index].config));
-        let resp_mic = ft_mic(&kck, sta, bssid, 6, &resp_mic_data)?;
+        let resp_mic =
+            ft_mic(&kck, sta, bssid, 6, &resp_mic_data, WifiMicAlg::AesCmac)?;
         resp_ftie[4..20].copy_from_slice(&resp_mic);
         auth.ft_ftie = resp_ftie.clone();
         extra_ies_append(&mut resp_rsne, &resp_mdie, &resp_ftie);

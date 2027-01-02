@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use shuli_core::{
-    WifiPmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
+    WifiMicAlg, WifiPmkR1, derive_ft_ptk, derive_pmk_r0, derive_pmk_r1, ft_mic,
+    hmac_sha256_mic,
 };
 
 // Known-answer vectors computed independently from the 802.11-2020
@@ -70,13 +71,31 @@ fn test_ft_mic_deterministic() {
         0x36, 0x03, 0xa1, 0xb2, 0x01, //
         0x37, 0x04, 0x00, 0x00, 0x00, 0x00,
     ];
-    let mic1 = ft_mic(&kck, S1KH_ID, R1KH_ID, 5, &elements).expect("mic");
-    let mic2 = ft_mic(&kck, S1KH_ID, R1KH_ID, 5, &elements).expect("mic");
+    let mic1 =
+        ft_mic(&kck, S1KH_ID, R1KH_ID, 5, &elements, WifiMicAlg::AesCmac)
+            .expect("mic");
+    let mic2 =
+        ft_mic(&kck, S1KH_ID, R1KH_ID, 5, &elements, WifiMicAlg::AesCmac)
+            .expect("mic");
     assert_eq!(mic1, mic2);
 
     // A different transaction sequence number changes the MIC.
-    let mic_seq6 = ft_mic(&kck, S1KH_ID, R1KH_ID, 6, &elements).expect("mic");
+    let mic_seq6 =
+        ft_mic(&kck, S1KH_ID, R1KH_ID, 6, &elements, WifiMicAlg::AesCmac)
+            .expect("mic");
     assert_ne!(mic1, mic_seq6);
+
+    // FT-SAE-EXT-KEY uses truncated HMAC-SHA-256 over the same input.
+    let hmac_mic =
+        ft_mic(&kck, S1KH_ID, R1KH_ID, 5, &elements, WifiMicAlg::HmacSha256)
+            .expect("mic");
+    let mut input = Vec::new();
+    input.extend_from_slice(&S1KH_ID);
+    input.extend_from_slice(&R1KH_ID);
+    input.push(5);
+    input.extend_from_slice(&elements);
+    assert_eq!(hmac_mic, hmac_sha256_mic(&kck, &input));
+    assert_ne!(hmac_mic, mic1);
 }
 
 #[test]

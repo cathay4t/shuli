@@ -153,13 +153,19 @@ pub fn ft_mic(
     ap_addr: [u8; ETH_ALEN],
     transaction_seqnum: u8,
     elements: &[u8],
+    mic_alg: super::handshake4::WifiMicAlg,
 ) -> Result<[u8; 16], CoreError> {
     let mut data = Vec::with_capacity(6 + 6 + 1 + elements.len());
     data.extend_from_slice(&sta_addr);
     data.extend_from_slice(&ap_addr);
     data.push(transaction_seqnum);
     data.extend_from_slice(elements);
-    super::handshake4::aes_cmac(kck, &data)
+    match mic_alg {
+        super::handshake4::WifiMicAlg::HmacSha256 => {
+            Ok(super::kdf::hmac_sha256_mic(kck, &data))
+        }
+        _ => super::handshake4::aes_cmac(kck, &data),
+    }
 }
 
 /// FTIE subelement identifiers (802.11-2020 §9.4.2.48).
@@ -183,6 +189,7 @@ pub fn ftie_reassoc_request(
     rsne: &[u8],
     mdie: &[u8],
     rsnxe: Option<&[u8]>,
+    mic_alg: super::handshake4::WifiMicAlg,
 ) -> Result<Vec<u8>, CoreError> {
     let elem_count = 3 + u8::from(rsnxe.is_some());
     // RSNXE Used bit in the MIC Control when the RSNXE is part of the
@@ -217,7 +224,7 @@ pub fn ftie_reassoc_request(
     if let Some(rsnxe) = rsnxe {
         mic_data.extend_from_slice(rsnxe);
     }
-    let mic = ft_mic(kck, sta_addr, ap_addr, 5, &mic_data)?;
+    let mic = ft_mic(kck, sta_addr, ap_addr, 5, &mic_data, mic_alg)?;
     ftie[mic_pos..mic_pos + 16].copy_from_slice(&mic);
     Ok(ftie)
 }

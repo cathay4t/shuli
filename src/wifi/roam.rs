@@ -134,6 +134,16 @@ fn ft_reassoc_uses_rsnxe(
     ) && (sae_password_id.is_some() || sae_pwe.starts_h2e(ap_supports_h2e))
 }
 
+/// FTIE MIC algorithm selected by the roaming AKM: FT-SAE-EXT-KEY uses
+/// HMAC-SHA-256 (802.11-2024 Table 12-11), the other FT AKMs use
+/// AES-128-CMAC.
+fn ft_mic_alg(security: WifiSecurityType) -> shuli_core::WifiMicAlg {
+    match security {
+        WifiSecurityType::FtSaeExtKey => shuli_core::WifiMicAlg::HmacSha256,
+        _ => shuli_core::WifiMicAlg::AesCmac,
+    }
+}
+
 /// Duration to wait in the connected state before the next housekeeping
 /// event, or `None` for an unbounded (event-driven) wait.
 ///
@@ -1500,6 +1510,7 @@ impl WifiIface {
             &rsne,
             &mdie,
             rsnxe.as_deref(),
+            ft_mic_alg(target.security),
         )?;
 
         let mut ies =
@@ -1656,6 +1667,7 @@ impl WifiIface {
             target.bssid,
             6,
             &mic_data,
+            ft_mic_alg(target.security),
         )?;
         if expected_mic != ftie.mic {
             return Err(WifiError::new(

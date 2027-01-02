@@ -61,15 +61,6 @@ Groups 20/21 use SHA-256 instead of group-specific hashes, and P-521 HnP
 derives 528-bit pwd-values instead of 521-bit ones. Interop vectors and
 the P-521 reduction change need maintainer review.
 
-## Core: FTIE MIC uses AES-CMAC for FT-SAE-EXT-KEY
-
-Priority: high.
-
-`ft_mic()` and `ftie_reassoc_request()` always compute AES-128-CMAC.
-FT-SAE-EXT-KEY uses HMAC-SHA-256 (16-byte truncated) for the FTIE MIC, so
-FT roaming on those networks fails MIC validation against
-hostapd/wpa_supplicant.
-
 ## AP: Group, management, and beacon keys are never set as default
 
 Priority: high.
