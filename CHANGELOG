@@ -1,4 +1,49 @@
 # Changelog
+## [0.7.0] - 2027-01-02
+### Breaking changes
+- Change `shuli-core` WiFi crypto APIs: `EapolKeyFrameExt::build_group_message_2`
+  now takes key data bytes instead of a Key RSC array, and `ft_mic` and
+  `ftie_reassoc_request` require a `WifiMicAlg` argument for FT-SAE-EXT-KEY MIC
+  selection. Group Message 2 now carries a zero Key RSC and includes the OCI
+  KDE when OCV is active. (e69b13c, 64c7fc5)
+- Validate AP security configuration at load time: reject PSK BSSes without a
+  passphrase or `wpa_psk_file`, invalid PSK passphrases, empty SAE passwords, FT
+  modes without a two-octet hex mobility domain, and invalid 80 MHz center
+  channels. (b840b32, b4b3d21)
+
+### New features
+- Migrate EAP-TLS to the rustls `aws-lc-rs` provider, enabling
+  `X25519MLKEM768` hybrid key exchange and ML-DSA, while keeping IPsec
+  certificate verification on the ring provider. (2af25b5)
+- Warn when using or configuring NIST-deprecated algorithms: ECC curves below
+  384 bits, Ed25519, OWE, MODP-2048, RSA, and the rustls ring provider.
+  (89a5c02)
+- Bring WiFi interfaces up during initialization so scanning and connection
+  work when no network manager has raised the interface. (2c885d7)
+
+### Bug fixes
+- Run a full best-BSS scan after system resume and reset stale roaming and CQM
+  state, while protecting proactive scans from cancellation by CQM events.
+  (8bcd47a)
+- Route all SAE AKM variants, including SAE-EXT-KEY and FT-SAE-EXT-KEY, through
+  SAE authentication. (06cd6a3)
+- Derive FT PTKs with the specification context for 32-byte pairwise ciphers and
+  install the full key during FT reassociation. (d32e4fe)
+- Set AP group, management, and beacon keys as default with `SET_KEY` after
+  installation so GTK/IGTK/BIGTK and group rekey TX keys are activated.
+  (09f64b7)
+- Fix IPsec IKEv2 interoperability: send zero-SPI IKE SA Delete payloads per
+  RFC 7296, encode Configuration Payload CFG Type, send `CFG_REQUEST`, require a
+  `CFG_REPLY`, parse IPv6 address prefixes correctly, and retry
+  `INVALID_KE_PAYLOAD` with the full proposal set. (e2f89c2, 31c81a3, 3b53dad)
+- Handle wired DHCP renewal DNS updates when static DNS is not configured, clear
+  connected state and the DHCP session on lease failures, and preserve shared
+  default routes across lease changes. (5e00f32, 453c7d3)
+- Detach the WiFi test-bed interface from any bridge before resetting its type.
+  (c1ec5a1)
+- Adapt to `wl-nl80211` 1.0.0-rc4 by constructing SSIDs fallibly and using typed
+  channel-width variants. (8371ab1)
+
 ## [0.6.2] - 2026-12-31
 ### Breaking changes
 - N/A
